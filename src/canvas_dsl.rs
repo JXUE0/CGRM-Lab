@@ -29,6 +29,7 @@ pub struct CanvasRender {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    #[allow(dead_code)]
     pub rgb: Vec<u8>,
     pub sha256: String,
     pub render_ms: f64,
