@@ -1,0 +1,264 @@
+//! Local JSON persistence for CGRM-Lab config, chat sessions, and deterministic PNG renders.
+
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::canvas_dsl::encode_png_rgba;
+use crate::coprocessor::ModuleToggles;
+use crate::llm_client::{EndpointConfig, TokenUsage};
+use crate::orchestrator::{TraceStep, TurnStatus};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AppConfig {
+    pub endpoint: EndpointConfig,
+    pub remember_api_key: bool,
+    pub toggles: ModuleToggles,
+    pub proxy_port: u16,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            endpoint: EndpointConfig::default(),
+            remember_api_key: false,
+            toggles: ModuleToggles::default(),
+            proxy_port: 8765,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredTurn {
+    pub user_prompt: String,
+    pub assistant_reply: String,
+    pub status: TurnStatus,
+    pub usage: TokenUsage,
+    pub llm_ms: f64,
+    pub kernel_ms: f64,
+    pub canvas_ms: f64,
+    pub rounds: usize,
+    pub trace: Vec<TraceStep>,
+    pub verified_math: Option<Value>,
+    pub canvas_code: Option<String>,
+    pub canvas_sha256: Option<String>,
+    pub compare_off_reply: Option<String>,
+    pub compare_off_usage: Option<TokenUsage>,
+    pub compare_total_delta_pct: Option<f64>,
+    pub compare_out_delta_pct: Option<f64>,
+    pub compare_use_off_in_context: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSession {
+    pub id: String,
+    pub title: String,
+    pub turns: Vec<StoredTurn>,
+}
+
+pub fn app_data_dir() -> PathBuf {
+    if let Ok(appdata) = env::var("APPDATA") {
+        let p = PathBuf::from(appdata).join("cgrm-lab");
+        let _ = fs::create_dir_all(&p);
+        return p;
+    }
+    if let Ok(home) = env::var("HOME") {
+        let p = PathBuf::from(home).join(".config").join("cgrm-lab");
+        let _ = fs::create_dir_all(&p);
+        return p;
+    }
+    let p = PathBuf::from(".cgrm-lab");
+    let _ = fs::create_dir_all(&p);
+    p
+}
+
+pub fn load_config_from(dir: &Path) -> AppConfig {
+    let path = dir.join("config.json");
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_config_to(dir: &Path, cfg: &AppConfig) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("Cannot create config dir: {e}"))?;
+    let mut sanitized = cfg.clone();
+    if !sanitized.remember_api_key {
+        sanitized.endpoint.api_key.clear();
+    }
+    let json = serde_json::to_string_pretty(&sanitized)
+        .map_err(|e| format!("Failed to serialize config: {e}"))?;
+    fs::write(dir.join("config.json"), json).map_err(|e| format!("Failed to write config: {e}"))
+}
+
+pub fn load_config() -> AppConfig {
+    load_config_from(&app_data_dir())
+}
+
+pub fn save_config(cfg: &AppConfig) -> Result<(), String> {
+    save_config_to(&app_data_dir(), cfg)
+}
+
+fn sanitize_id(id: &str) -> String {
+    id.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect()
+}
+
+pub fn load_sessions_from(dir: &Path) -> Vec<ChatSession> {
+    let sdir = dir.join("sessions");
+    let Ok(entries) = fs::read_dir(sdir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.extension().and_then(|e| e.to_str()) == Some("json") {
+            if let Ok(txt) = fs::read_to_string(&p) {
+                if let Ok(sess) = serde_json::from_str::<ChatSession>(&txt) {
+                    out.push(sess);
+                }
+            }
+        }
+    }
+    out.sort_by(|a, b| b.id.cmp(&a.id));
+    out
+}
+
+pub fn save_session_to(dir: &Path, session: &ChatSession) -> Result<(), String> {
+    let sdir = dir.join("sessions");
+    fs::create_dir_all(&sdir).map_err(|e| format!("Cannot create sessions dir: {e}"))?;
+    let safe = sanitize_id(&session.id);
+    if safe.is_empty() {
+        return Err("Invalid session id.".into());
+    }
+    let json = serde_json::to_string_pretty(session)
+        .map_err(|e| format!("Failed to serialize session: {e}"))?;
+    fs::write(sdir.join(format!("{safe}.json")), json)
+        .map_err(|e| format!("Failed to write session: {e}"))
+}
+
+pub fn delete_session_in(dir: &Path, id: &str) {
+    let safe = sanitize_id(id);
+    if !safe.is_empty() {
+        let _ = fs::remove_file(dir.join("sessions").join(format!("{safe}.json")));
+    }
+}
+
+pub fn load_sessions() -> Vec<ChatSession> {
+    load_sessions_from(&app_data_dir())
+}
+
+pub fn save_session(session: &ChatSession) -> Result<(), String> {
+    save_session_to(&app_data_dir(), session)
+}
+
+pub fn delete_session(id: &str) {
+    delete_session_in(&app_data_dir(), id);
+}
+
+pub fn save_deterministic_render_in(
+    dir: &Path,
+    sha256: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<PathBuf, String> {
+    let rdir = dir.join("renders");
+    fs::create_dir_all(&rdir).map_err(|e| format!("Cannot create renders dir: {e}"))?;
+    let prefix: String = sha256
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .take(16)
+        .collect();
+    let name = if prefix.is_empty() {
+        format!("render_{width}x{height}.png")
+    } else {
+        format!("{prefix}_{width}x{height}.png")
+    };
+    let path = rdir.join(name);
+    let png_bytes = encode_png_rgba(width, height, rgba)?;
+    fs::write(&path, png_bytes).map_err(|e| format!("Failed to write PNG: {e}"))?;
+    Ok(path)
+}
+
+pub fn save_deterministic_render(
+    sha256: &str,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Result<PathBuf, String> {
+    save_deterministic_render_in(&app_data_dir(), sha256, width, height, rgba)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let p = std::env::temp_dir().join(format!("cgrm_lab_test_{tag}_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&p);
+        fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn test_config_strips_api_key_when_not_remembered() {
+        let dir = temp_dir("cfg");
+        let mut cfg = AppConfig::default();
+        cfg.endpoint.api_key = "sk-secret-123".into();
+        cfg.remember_api_key = false;
+        save_config_to(&dir, &cfg).expect("save cfg");
+        let loaded = load_config_from(&dir);
+        assert_eq!(loaded.endpoint.api_key, "");
+
+        cfg.remember_api_key = true;
+        save_config_to(&dir, &cfg).expect("save cfg remembered");
+        let loaded2 = load_config_from(&dir);
+        assert_eq!(loaded2.endpoint.api_key, "sk-secret-123");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_session_roundtrip_tempdir() {
+        let dir = temp_dir("sess");
+        let s = ChatSession {
+            id: "s1".into(),
+            title: "Pendulum test".into(),
+            turns: vec![StoredTurn {
+                user_prompt: "L = 145 cm".into(),
+                assistant_reply: "T = 2.416 s".into(),
+                status: TurnStatus::CgrmUsed(vec!["sci".into()]),
+                usage: TokenUsage {
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    total_tokens: 15,
+                    estimated: false,
+                },
+                llm_ms: 120.0,
+                kernel_ms: 0.2,
+                canvas_ms: 0.0,
+                rounds: 2,
+                trace: Vec::new(),
+                verified_math: None,
+                canvas_code: None,
+                canvas_sha256: None,
+                compare_off_reply: None,
+                compare_off_usage: None,
+                compare_total_delta_pct: None,
+                compare_out_delta_pct: None,
+                compare_use_off_in_context: false,
+            }],
+        };
+        save_session_to(&dir, &s).expect("save session");
+        let list = load_sessions_from(&dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Pendulum test");
+        delete_session_in(&dir, "s1");
+        assert!(load_sessions_from(&dir).is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
