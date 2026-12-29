@@ -263,4 +263,20 @@ mod tests {
         let unk = reg.dispatch_command(&mut ctx, &enabled, &json!({"op":"teleport"}));
         assert_eq!(unk["ok"], false);
     }
+
+    #[test]
+    fn test_sci_dual_bound_vars_exported_to_canvas_scalars() {
+        let reg = ModuleRegistry::default_scientific();
+        let mut ctx = TurnContext::new();
+        let enabled = ["sci", "canvas"];
+        let r1 = reg.dispatch_command(&mut ctx, &enabled, &json!({"op":"assert","s":"L","r":"v","o":40,"err":0.5,"unit":"cm"}));
+        assert_eq!(r1["ok"], true);
+        let r2 = reg.dispatch_command(&mut ctx, &enabled, &json!({"op":"eval","code":"rad = L * 1"}));
+        assert_eq!(r2["ok"], true);
+        assert!(
+            ctx.scalars.get("rad").map(|v| (*v - 0.4).abs() < 1e-12).unwrap_or(false),
+            "expected dimensional/dual bound var 'rad' in ctx.scalars, got {:?}",
+            ctx.scalars
+        );
+    }
 }

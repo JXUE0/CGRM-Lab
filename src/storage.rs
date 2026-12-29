@@ -1,5 +1,6 @@
 //! Local JSON persistence for CGRM-Lab config, chat sessions, and deterministic PNG renders.
 
+use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,6 +46,8 @@ pub struct StoredTurn {
     pub verified_math: Option<Value>,
     pub canvas_code: Option<String>,
     pub canvas_sha256: Option<String>,
+    #[serde(default)]
+    pub canvas_scalars: HashMap<String, f64>,
     pub compare_off_reply: Option<String>,
     pub compare_off_usage: Option<TokenUsage>,
     pub compare_total_delta_pct: Option<f64>,
@@ -246,6 +249,7 @@ mod tests {
                 verified_math: None,
                 canvas_code: None,
                 canvas_sha256: None,
+                canvas_scalars: HashMap::new(),
                 compare_off_reply: None,
                 compare_off_usage: None,
                 compare_total_delta_pct: None,

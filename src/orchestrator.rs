@@ -1,6 +1,7 @@
 //! Multi-round CGRM backpack orchestrator and parallel A/B Compare runner.
 
-use std::sync::atomic::AtomicBool;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
@@ -49,6 +50,7 @@ pub struct TurnOutcome {
     pub verified_math: Option<Value>,
     pub canvas_code: Option<String>,
     pub canvas_render: Option<CanvasRender>,
+    pub canvas_scalars: HashMap<String, f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -140,6 +142,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             verified_math: None,
             canvas_code: None,
             canvas_render: None,
+            canvas_scalars: HashMap::new(),
         });
     }
 
@@ -179,6 +182,35 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
 
         let blocks = extract_cgrm_blocks(&comp.content);
         if blocks.is_empty() {
+            // Detect truncated/empty <cgrm> tag instead of silently treating it as PassiveBypassed
+            if comp.content.contains("<cgrm>") {
+                let err = "Compiler emitted an empty or truncated <cgrm> tag.".to_string();
+                trace.push(TraceStep {
+                    round,
+                    raw_block: comp.content.clone(),
+                    results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
+                    kernel_ms: 0.0,
+                });
+                let (canvas_code, canvas_render) = ctx
+                    .latest_canvas
+                    .take()
+                    .map(|(c, r)| (Some(c), Some(r)))
+                    .unwrap_or((None, None));
+                return Ok(TurnOutcome {
+                    reply: format!("CGRM compiler output could not be parsed: {err}"),
+                    status: TurnStatus::CompilerTruncated(err),
+                    usage: total_usage,
+                    llm_ms: total_llm_ms,
+                    kernel_ms: total_kernel_ms,
+                    canvas_ms: total_canvas_ms,
+                    rounds,
+                    trace,
+                    verified_math,
+                    canvas_code,
+                    canvas_render,
+                    canvas_scalars: ctx.scalars,
+                });
+            }
             // Model answered directly without invoking CGRM
             if !comp.content.is_empty() {
                 on_event(ProgressEvent::StreamDelta(comp.content.clone()));
@@ -197,6 +229,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 verified_math,
                 canvas_code,
                 canvas_render,
+                canvas_scalars: ctx.scalars,
             });
         }
 
@@ -211,6 +244,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                         results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
                         kernel_ms: 0.0,
                     });
+                    let (canvas_code, canvas_render) = ctx
+                        .latest_canvas
+                        .take()
+                        .map(|(c, r)| (Some(c), Some(r)))
+                        .unwrap_or((None, None));
                     return Ok(TurnOutcome {
                         reply: format!("CGRM compiler output could not be parsed: {err}"),
                         status: TurnStatus::CompilerTruncated(err),
@@ -221,8 +259,9 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                         rounds,
                         trace,
                         verified_math,
-                        canvas_code: None,
-                        canvas_render: None,
+                        canvas_code,
+                        canvas_render,
+                        canvas_scalars: ctx.scalars,
                     });
                 }
             }
@@ -244,27 +283,32 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         let t_exec = Instant::now();
         let mut step_results = Vec::with_capacity(all_cmds.len());
         let mut had_error = false;
+        let mut round_canvas_ms = 0.0;
         for cmd in &all_cmds {
+            let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
             let res = registry.dispatch_command(&mut ctx, &active_ids, cmd);
             let ok = res["ok"].as_bool().unwrap_or(false);
             if !ok {
                 had_error = true;
             } else {
                 let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-                if matches!(kind, "dual" | "scalar" | "bool") {
-                    used_sci = true;
-                    verified_math = Some(res.clone());
-                } else if kind == "canvas" {
+                if kind == "canvas" {
                     used_canvas = true;
                     if let Some(ms) = res.get("render_ms").and_then(|m| m.as_f64()) {
+                        round_canvas_ms += ms;
                         total_canvas_ms += ms;
+                    }
+                } else if kind != "explain" && matches!(op_name, "assert" | "eval" | "query" | "state") {
+                    used_sci = true;
+                    if matches!(kind, "dual" | "scalar" | "bool") {
+                        verified_math = Some(res.clone());
                     }
                 }
             }
             step_results.push(res);
         }
         let step_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
-        total_kernel_ms += (step_ms - total_canvas_ms).max(0.0);
+        total_kernel_ms += (step_ms - round_canvas_ms).max(0.0);
         trace.push(TraceStep {
             round,
             raw_block: blocks.join("\n"),
@@ -285,6 +329,14 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 ),
             });
             continue;
+        } else if had_error {
+            conv.push(ChatMsg {
+                role: "user".into(),
+                content: format!(
+                    "<res>{res_json}</res>\nThe final verification round returned an error (ok=false). Report the error honestly and do NOT fabricate verified results."
+                ),
+            });
+            break;
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -323,6 +375,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         verified_math,
         canvas_code,
         canvas_render,
+        canvas_scalars: ctx.scalars,
     })
 }
 
@@ -371,11 +424,15 @@ pub fn run_compare(
             canvas: false,
             mode: RoutingMode::Off,
         };
-        run_turn(&cfg_off, &hist_off, &prompt_off, &off_toggles, &reg_off, &cancel_off, |ev| {
+        let res = run_turn(&cfg_off, &hist_off, &prompt_off, &off_toggles, &reg_off, &cancel_off, |ev| {
             if let ProgressEvent::StreamDelta(d) = ev {
                 let _ = tx_off.send(ProgressEvent::CompareDelta { is_on: false, text: d });
             }
-        })
+        });
+        if res.is_err() {
+            cancel_off.store(true, Ordering::Relaxed);
+        }
+        res
     });
 
     let cfg_on = cfg.clone();
@@ -390,11 +447,15 @@ pub fn run_compare(
     let tx_on = tx.clone();
 
     let t_on = thread::spawn(move || {
-        run_turn(&cfg_on, &hist_on, &prompt_on, &on_toggles, &reg_on, &cancel_on, |ev| {
+        let res = run_turn(&cfg_on, &hist_on, &prompt_on, &on_toggles, &reg_on, &cancel_on, |ev| {
             if let ProgressEvent::StreamDelta(d) = ev {
                 let _ = tx_on.send(ProgressEvent::CompareDelta { is_on: true, text: d });
             }
-        })
+        });
+        if res.is_err() {
+            cancel_on.store(true, Ordering::Relaxed);
+        }
+        res
     });
 
     let res_off = t_off.join().unwrap_or_else(|_| Err("Baseline thread panicked.".into()));
@@ -596,5 +657,25 @@ mod tests {
         assert_eq!(done.on.status, TurnStatus::PassiveBypassed);
         assert!(done.total_token_delta_pct.is_none());
         assert!(done.out_token_delta_pct.is_none());
+    }
+
+    #[test]
+    fn test_empty_cgrm_tag_is_truncated_and_canvas_scalars_returned() {
+        // 1. Empty / unclosed <cgrm> tag must surface CompilerTruncated, not PassiveBypassed
+        let (base1, _) = spawn_scripted_server(vec![(false, "<cgrm>".into(), 20, 5)]);
+        let cfg1 = EndpointConfig { base_url: base1, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out1 = run_turn(&cfg1, &[], "Calculate 2+2", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("empty tag");
+        assert!(matches!(out1.status, TurnStatus::CompilerTruncated(_)));
+
+        // 2. Combined turn must return canvas_scalars so export/reload reproduces exact SHA-256
+        let (base2, _) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"assert","s":"rad","r":"v","o":0.35},{"op":"canvas","code":"c=circle(x,y,0,0,rad); r=c; g=c; b=0.2"}]</cgrm>"#.into(), 40, 30),
+            (true, "Done.".into(), 70, 5),
+        ]);
+        let cfg2 = EndpointConfig { base_url: base2, ..Default::default() };
+        let out2 = run_turn(&cfg2, &[], "Compute 0.35 and draw circle", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("scalars");
+        assert!((out2.canvas_scalars["rad"] - 0.35).abs() < 1e-12);
     }
 }

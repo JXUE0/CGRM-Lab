@@ -46,6 +46,7 @@ impl ProxyHandle {
         state: Arc<RwLock<SharedProxyState>>,
         registry: Arc<ModuleRegistry>,
         telemetry_tx: Sender<ProxyTelemetryEvent>,
+        on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
     ) -> Result<Self, String> {
         let listener = TcpListener::bind(format!("127.0.0.1:{port}"))
             .map_err(|e| format!("Failed to bind local proxy on 127.0.0.1:{port}: {e}"))?;
@@ -68,8 +69,9 @@ impl ProxyHandle {
                         let reg = Arc::clone(&registry);
                         let tx = telemetry_tx.clone();
                         let stop_req = Arc::clone(&stop_c);
+                        let wake_c = on_wake.clone();
                         thread::spawn(move || {
-                            handle_client(stream, st, reg, tx, stop_req);
+                            handle_client(stream, st, reg, tx, stop_req, wake_c);
                         });
                     }
                     Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
@@ -103,11 +105,45 @@ impl Drop for ProxyHandle {
     }
 }
 
+fn is_loopback_authority(authority: &str) -> bool {
+    let low = authority.trim().to_ascii_lowercase();
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        if low == host {
+            return true;
+        }
+        if let Some(port_str) = low.strip_prefix(&format!("{host}:")) {
+            if !port_str.is_empty() && port_str.chars().all(|c| c.is_ascii_digit()) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn is_loopback_origin(origin: &str) -> bool {
     let low = origin.trim().to_ascii_lowercase();
-    low.starts_with("http://127.0.0.1")
-        || low.starts_with("http://localhost")
-        || low.starts_with("http://[::1]")
+    let Some(rest) = low.strip_prefix("http://") else {
+        return false;
+    };
+    is_loopback_authority(rest)
+}
+
+fn extract_msg_content(val: &Value) -> Option<String> {
+    if let Some(s) = val.as_str() {
+        return Some(s.to_string());
+    }
+    if let Some(arr) = val.as_array() {
+        let mut parts = Vec::new();
+        for item in arr {
+            if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
+                parts.push(t);
+            }
+        }
+        if !parts.is_empty() {
+            return Some(parts.join("\n"));
+        }
+    }
+    None
 }
 
 fn write_http(
@@ -179,6 +215,7 @@ fn handle_client(
     registry: Arc<ModuleRegistry>,
     telemetry_tx: Sender<ProxyTelemetryEvent>,
     stop_flag: Arc<AtomicBool>,
+    on_wake: Option<Arc<dyn Fn() + Send + Sync>>,
 ) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -201,6 +238,7 @@ fn handle_client(
     let mut content_length = 0usize;
     let mut caller_auth: Option<String> = None;
     let mut origin_header: Option<String> = None;
+    let mut host_header: Option<String> = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line).unwrap_or(0) == 0 {
@@ -219,7 +257,21 @@ fn handle_client(
                 caller_auth = Some(vv.to_string());
             } else if kl == "origin" {
                 origin_header = Some(vv.to_string());
+            } else if kl == "host" {
+                host_header = Some(vv.to_string());
             }
+        }
+    }
+    if let Some(ref h) = host_header {
+        if !is_loopback_authority(h) {
+            write_http(
+                &mut stream,
+                403,
+                "application/json",
+                b"{\"error\":\"Non-loopback Host header rejected (DNS rebinding protection).\"}",
+                None,
+            );
+            return;
         }
     }
     let cors = origin_header.as_deref();
@@ -325,24 +377,38 @@ fn handle_client(
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut parsed_msgs: Vec<ChatMsg> = raw_msgs
+    let parsed_msgs: Vec<ChatMsg> = raw_msgs
         .iter()
         .filter_map(|m| {
             let role = m.get("role")?.as_str()?.to_string();
-            let content = m.get("content")?.as_str()?.to_string();
+            let content = extract_msg_content(m.get("content")?)?;
             Some(ChatMsg { role, content })
         })
         .collect();
-    let last_user_prompt = parsed_msgs
-        .pop()
-        .map(|m| m.content)
-        .unwrap_or_default();
+    let Some(last_user_idx) = parsed_msgs.iter().rposition(|m| m.role == "user") else {
+        write_http(
+            &mut stream,
+            400,
+            "application/json",
+            b"{\"error\":\"Request must contain at least one user message.\"}",
+            cors,
+        );
+        return;
+    };
+    let last_user_prompt = parsed_msgs[last_user_idx].content.clone();
+    let history: Vec<ChatMsg> = parsed_msgs
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, m)| if i == last_user_idx { None } else { Some(m) })
+        .collect();
 
-    match run_turn(&cfg, &parsed_msgs, &last_user_prompt, &snapshot.toggles, &registry, &stop_flag, |_| {}) {
+    match run_turn(&cfg, &history, &last_user_prompt, &snapshot.toggles, &registry, &stop_flag, |_| {}) {
         Ok(out) => {
-            let (cgrm_used, ops) = match &out.status {
-                TurnStatus::CgrmUsed(o) => (true, o.clone()),
-                _ => (false, Vec::new()),
+            let (cgrm_used, ops, status_str, parse_err) = match &out.status {
+                TurnStatus::CgrmUsed(o) => (true, o.clone(), "cgrm_used", None),
+                TurnStatus::PassiveBypassed => (false, Vec::new(), "passive_bypassed", None),
+                TurnStatus::OffUnassisted => (false, Vec::new(), "off_unassisted", None),
+                TurnStatus::CompilerTruncated(e) => (false, Vec::new(), "compiler_truncated", Some(e.clone())),
             };
             let canvas_meta = if let Some(ref render) = out.canvas_render {
                 let saved_path = save_deterministic_render(
@@ -373,6 +439,9 @@ fn handle_client(
                 kernel_ms: out.kernel_ms,
                 canvas_ms: out.canvas_ms,
             });
+            if let Some(ref wake) = on_wake {
+                wake();
+            }
 
             let resp_json = json!({
                 "id": "chatcmpl-cgrm-lab",
@@ -390,6 +459,9 @@ fn handle_client(
                 },
                 "x_cgrm_backpack": {
                     "cgrm_used": cgrm_used,
+                    "status": status_str,
+                    "parse_error": parse_err,
+                    "usage_estimated": out.usage.estimated,
                     "ops": ops,
                     "rounds": out.rounds,
                     "kernel_ms": out.kernel_ms,
@@ -427,7 +499,7 @@ mod tests {
         }));
         let reg = Arc::new(ModuleRegistry::default_scientific());
         let (tx, _rx) = std::sync::mpsc::channel();
-        let mut handle = ProxyHandle::start(0, state, reg, tx).expect("start proxy");
+        let mut handle = ProxyHandle::start(0, state, reg, tx, None).expect("start proxy");
         let port = handle.port;
 
         let resp = ureq::get(&format!("http://127.0.0.1:{port}/health")).call().expect("health");
@@ -534,7 +606,7 @@ mod tests {
         }));
         let reg = Arc::new(ModuleRegistry::default_scientific());
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut handle = ProxyHandle::start(0, state, reg, tx).expect("start proxy");
+        let mut handle = ProxyHandle::start(0, state, reg, tx, None).expect("start proxy");
 
         let resp = ureq::post(&format!("http://127.0.0.1:{}/v1/chat/completions", handle.port))
             .set("Authorization", "Bearer sk-local")
@@ -554,6 +626,42 @@ mod tests {
         let ev = rx.recv().expect("telemetry event");
         assert!(ev.cgrm_used);
         assert_eq!(ev.total_tokens, 118);
+
+        handle.stop();
+    }
+
+    #[test]
+    fn test_proxy_rejects_cors_prefix_bypass_and_parses_multipart_messages() {
+        let state = Arc::new(RwLock::new(SharedProxyState {
+            endpoint: EndpointConfig::default(),
+            toggles: ModuleToggles::default(),
+        }));
+        let reg = Arc::new(ModuleRegistry::default_scientific());
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut handle = ProxyHandle::start(0, state, reg, tx, None).expect("start proxy");
+        let port = handle.port;
+
+        // Prefix bypass origin MUST be rejected with 403
+        let evil1 = ureq::get(&format!("http://127.0.0.1:{port}/health"))
+            .set("Origin", "http://localhost.attacker.example")
+            .call();
+        assert!(matches!(evil1, Err(ureq::Error::Status(403, _))));
+
+        let evil2 = ureq::get(&format!("http://127.0.0.1:{port}/health"))
+            .set("Origin", "http://127.0.0.1.nip.io")
+            .call();
+        assert!(matches!(evil2, Err(ureq::Error::Status(403, _))));
+
+        // DNS rebinding Host header MUST be rejected with 403
+        let rebind = ureq::get(&format!("http://127.0.0.1:{port}/health"))
+            .set("Host", "evil.example:8765")
+            .call();
+        assert!(matches!(rebind, Err(ureq::Error::Status(403, _))));
+
+        // Empty messages MUST return 400
+        let empty = ureq::post(&format!("http://127.0.0.1:{port}/v1/chat/completions"))
+            .send_json(json!({"model":"test","messages":[]}));
+        assert!(matches!(empty, Err(ureq::Error::Status(400, _))));
 
         handle.stop();
     }

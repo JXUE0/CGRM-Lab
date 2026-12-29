@@ -80,11 +80,16 @@ struct TelemetryStats {
     ui_cgrm_active: usize,
     proxy_calls: usize,
     proxy_cgrm_active: usize,
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    total_tokens: u64,
-    kernel_ms_sum: f64,
-    canvas_ms_sum: f64,
+    ui_prompt_tokens: u64,
+    ui_completion_tokens: u64,
+    ui_total_tokens: u64,
+    ui_kernel_ms_sum: f64,
+    ui_canvas_ms_sum: f64,
+    proxy_prompt_tokens: u64,
+    proxy_completion_tokens: u64,
+    proxy_total_tokens: u64,
+    proxy_kernel_ms_sum: f64,
+    proxy_canvas_ms_sum: f64,
     last_compare_total_delta: Option<f64>,
     last_compare_out_delta: Option<f64>,
 }
@@ -96,15 +101,28 @@ impl Default for TelemetryStats {
             ui_cgrm_active: 0,
             proxy_calls: 0,
             proxy_cgrm_active: 0,
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            total_tokens: 0,
-            kernel_ms_sum: 0.0,
-            canvas_ms_sum: 0.0,
+            ui_prompt_tokens: 0,
+            ui_completion_tokens: 0,
+            ui_total_tokens: 0,
+            ui_kernel_ms_sum: 0.0,
+            ui_canvas_ms_sum: 0.0,
+            proxy_prompt_tokens: 0,
+            proxy_completion_tokens: 0,
+            proxy_total_tokens: 0,
+            proxy_kernel_ms_sum: 0.0,
+            proxy_canvas_ms_sum: 0.0,
             last_compare_total_delta: None,
             last_compare_out_delta: None,
         }
     }
+}
+
+impl TelemetryStats {
+    fn prompt_tokens(&self) -> u64 { self.ui_prompt_tokens + self.proxy_prompt_tokens }
+    fn completion_tokens(&self) -> u64 { self.ui_completion_tokens + self.proxy_completion_tokens }
+    fn total_tokens(&self) -> u64 { self.ui_total_tokens + self.proxy_total_tokens }
+    fn kernel_ms(&self) -> f64 { self.ui_kernel_ms_sum + self.proxy_kernel_ms_sum }
+    fn canvas_ms(&self) -> f64 { self.ui_canvas_ms_sum + self.proxy_canvas_ms_sum }
 }
 
 pub struct CgrmLabApp {
@@ -210,29 +228,32 @@ impl CgrmLabApp {
     }
 
     fn recompute_session_stats(&mut self) {
-        let mut st = TelemetryStats {
-            proxy_calls: self.stats.proxy_calls,
-            proxy_cgrm_active: self.stats.proxy_cgrm_active,
-            ..Default::default()
-        };
+        self.stats.ui_turns = 0;
+        self.stats.ui_cgrm_active = 0;
+        self.stats.ui_prompt_tokens = 0;
+        self.stats.ui_completion_tokens = 0;
+        self.stats.ui_total_tokens = 0;
+        self.stats.ui_kernel_ms_sum = 0.0;
+        self.stats.ui_canvas_ms_sum = 0.0;
+        self.stats.last_compare_total_delta = None;
+        self.stats.last_compare_out_delta = None;
         if let Some(sess) = self.sessions.get(self.active_session_idx) {
             for t in &sess.turns {
-                st.ui_turns += 1;
+                self.stats.ui_turns += 1;
                 if matches!(t.status, TurnStatus::CgrmUsed(_)) {
-                    st.ui_cgrm_active += 1;
+                    self.stats.ui_cgrm_active += 1;
                 }
-                st.prompt_tokens += t.usage.prompt_tokens;
-                st.completion_tokens += t.usage.completion_tokens;
-                st.total_tokens += t.usage.total_tokens;
-                st.kernel_ms_sum += t.kernel_ms;
-                st.canvas_ms_sum += t.canvas_ms;
+                self.stats.ui_prompt_tokens += t.usage.prompt_tokens;
+                self.stats.ui_completion_tokens += t.usage.completion_tokens;
+                self.stats.ui_total_tokens += t.usage.total_tokens;
+                self.stats.ui_kernel_ms_sum += t.kernel_ms;
+                self.stats.ui_canvas_ms_sum += t.canvas_ms;
                 if t.compare_total_delta_pct.is_some() {
-                    st.last_compare_total_delta = t.compare_total_delta_pct;
-                    st.last_compare_out_delta = t.compare_out_delta_pct;
+                    self.stats.last_compare_total_delta = t.compare_total_delta_pct;
+                    self.stats.last_compare_out_delta = t.compare_out_delta_pct;
                 }
             }
         }
-        self.stats = st;
     }
 
     fn build_history(&self) -> Vec<ChatMsg> {
@@ -333,10 +354,24 @@ impl CgrmLabApp {
 
     fn cancel_active(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
-        self.status_banner = "Cancelling request (closing upstream socket)...".into();
+        // Immediately unlock the UI so blocking upstream reads never freeze the composer
+        self.is_running = false;
+        self.turn_rx = None;
+        self.streaming_user_prompt.clear();
+        self.streaming_reply.clear();
+        self.streaming_compare_off.clear();
+        self.streaming_compare_on.clear();
+        self.status_banner = "Request cancelled.".into();
     }
 
-    fn export_canvas_png(&mut self, code: String, width: u32, height: u32, ctx: &Context) {
+    fn export_canvas_png(
+        &mut self,
+        code: String,
+        scalars: HashMap<String, f64>,
+        width: u32,
+        height: u32,
+        ctx: &Context,
+    ) {
         let Some(path) = rfd::FileDialog::new()
             .add_filter("PNG Image", &["png"])
             .set_file_name(&format!("cgrm-canvas-{width}x{height}.png"))
@@ -349,7 +384,7 @@ impl CgrmLabApp {
         self.export_status = format!("Rendering deterministic {width}×{height} PNG...");
         let egui_ctx = ctx.clone();
         thread::spawn(move || {
-            let res = render_canvas_code(&code, width, height, &HashMap::new())
+            let res = render_canvas_code(&code, width, height, &scalars)
                 .and_then(|r| {
                     let bytes = encode_png_rgba(r.width, r.height, &r.rgba)?;
                     std::fs::write(&path, bytes).map_err(|e| format!("Write error: {e}"))?;
@@ -367,9 +402,15 @@ impl CgrmLabApp {
         });
     }
 
-    fn ensure_canvas_texture(&mut self, ctx: &Context, code: &str, key: &str) -> Option<&TextureHandle> {
+    fn ensure_canvas_texture(
+        &mut self,
+        ctx: &Context,
+        code: &str,
+        scalars: &HashMap<String, f64>,
+        key: &str,
+    ) -> Option<&TextureHandle> {
         if !self.textures.contains_key(key) {
-            if let Ok(r) = render_canvas_code(code, 480, 270, &HashMap::new()) {
+            if let Ok(r) = render_canvas_code(code, 480, 270, scalars) {
                 let img = ColorImage::from_rgba_unmultiplied(
                     [r.width as usize, r.height as usize],
                     &r.rgba,
@@ -384,70 +425,95 @@ impl CgrmLabApp {
     fn poll_background(&mut self, ctx: &Context) {
         // Model fetch
         if let Some(rx) = &self.model_rx {
-            if let Ok(res) = rx.try_recv() {
-                match res {
-                    Ok(list) => {
-                        self.model_status = format!("{} model(s) loaded", list.len());
-                        if !list.is_empty() && self.config.endpoint.model.trim().is_empty() {
-                            self.config.endpoint.model = list[0].clone();
+            match rx.try_recv() {
+                Ok(res) => {
+                    match res {
+                        Ok(list) => {
+                            self.model_status = format!("{} model(s) loaded", list.len());
+                            if !list.is_empty() && self.config.endpoint.model.trim().is_empty() {
+                                self.config.endpoint.model = list[0].clone();
+                            }
+                            self.available_models = list;
                         }
-                        self.available_models = list;
+                        Err(e) => self.model_status = e,
                     }
-                    Err(e) => self.model_status = e,
+                    self.model_rx = None;
                 }
-                self.model_rx = None;
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.model_status = "Model fetch worker disconnected.".into();
+                    self.model_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
         // Export PNG status
         if let Some(rx) = &self.export_rx {
-            if let Ok(res) = rx.try_recv() {
-                self.export_status = match res {
-                    Ok(msg) => msg,
-                    Err(e) => format!("Export failed: {e}"),
-                };
-                self.export_rx = None;
+            match rx.try_recv() {
+                Ok(res) => {
+                    self.export_status = match res {
+                        Ok(msg) => msg,
+                        Err(e) => format!("Export failed: {e}"),
+                    };
+                    self.export_rx = None;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.export_status = "PNG export worker disconnected.".into();
+                    self.export_rx = None;
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
             }
         }
 
-        // Proxy telemetry events
+        // Proxy telemetry events (stored separately so session switches never wipe proxy stats)
         while let Ok(ev) = self.proxy_telemetry_rx.try_recv() {
             self.stats.proxy_calls += 1;
             if ev.cgrm_used {
                 self.stats.proxy_cgrm_active += 1;
             }
-            self.stats.prompt_tokens += ev.prompt_tokens;
-            self.stats.completion_tokens += ev.completion_tokens;
-            self.stats.total_tokens += ev.total_tokens;
-            self.stats.kernel_ms_sum += ev.kernel_ms;
-            self.stats.canvas_ms_sum += ev.canvas_ms;
+            self.stats.proxy_prompt_tokens += ev.prompt_tokens;
+            self.stats.proxy_completion_tokens += ev.completion_tokens;
+            self.stats.proxy_total_tokens += ev.total_tokens;
+            self.stats.proxy_kernel_ms_sum += ev.kernel_ms;
+            self.stats.proxy_canvas_ms_sum += ev.canvas_ms;
             let _ = ev.ops;
         }
 
         // Active chat/compare events
         let mut finished = false;
+        let mut disconnected_err = false;
         let mut turn_result: Option<Result<TurnOutcome, String>> = None;
         let mut compare_result: Option<Result<CompareOutcome, String>> = None;
 
         if let Some(rx) = &self.turn_rx {
-            while let Ok(ev) = rx.try_recv() {
-                match ev {
-                    ProgressEvent::StatusText(s) => self.status_banner = s,
-                    ProgressEvent::StreamDelta(d) => self.streaming_reply.push_str(&d),
-                    ProgressEvent::CompareDelta { is_on, text } => {
-                        if is_on {
-                            self.streaming_compare_on.push_str(&text);
-                        } else {
-                            self.streaming_compare_off.push_str(&text);
+            loop {
+                match rx.try_recv() {
+                    Ok(ev) => match ev {
+                        ProgressEvent::StatusText(s) => self.status_banner = s,
+                        ProgressEvent::StreamDelta(d) => self.streaming_reply.push_str(&d),
+                        ProgressEvent::CompareDelta { is_on, text } => {
+                            if is_on {
+                                self.streaming_compare_on.push_str(&text);
+                            } else {
+                                self.streaming_compare_off.push_str(&text);
+                            }
                         }
-                    }
-                    ProgressEvent::TurnDone(r) => {
-                        turn_result = Some(r);
+                        ProgressEvent::TurnDone(r) => {
+                            turn_result = Some(r);
+                            finished = true;
+                            break;
+                        }
+                        ProgressEvent::CompareDone(r) => {
+                            compare_result = Some(r);
+                            finished = true;
+                            break;
+                        }
+                    },
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => {
                         finished = true;
-                    }
-                    ProgressEvent::CompareDone(r) => {
-                        compare_result = Some(r);
-                        finished = true;
+                        disconnected_err = true;
+                        break;
                     }
                 }
             }
@@ -456,7 +522,9 @@ impl CgrmLabApp {
         if finished {
             self.is_running = false;
             self.turn_rx = None;
-            if let Some(res) = turn_result {
+            if disconnected_err && turn_result.is_none() && compare_result.is_none() {
+                self.status_banner = "Worker thread exited unexpectedly.".into();
+            } else if let Some(res) = turn_result {
                 match res {
                     Ok(out) => {
                         if let Some((ref code, ref render)) = out.canvas_code.as_ref().zip(out.canvas_render.as_ref()) {
@@ -482,6 +550,7 @@ impl CgrmLabApp {
                             verified_math: out.verified_math,
                             canvas_code: out.canvas_code,
                             canvas_sha256: out.canvas_render.map(|r| r.sha256),
+                            canvas_scalars: out.canvas_scalars,
                             compare_off_reply: None,
                             compare_off_usage: None,
                             compare_total_delta_pct: None,
@@ -520,6 +589,7 @@ impl CgrmLabApp {
                             verified_math: cmp.on.verified_math,
                             canvas_code: cmp.on.canvas_code,
                             canvas_sha256: cmp.on.canvas_render.map(|r| r.sha256),
+                            canvas_scalars: cmp.on.canvas_scalars,
                             compare_off_reply: Some(cmp.off.reply),
                             compare_off_usage: Some(cmp.off.usage),
                             compare_total_delta_pct: cmp.total_token_delta_pct,
@@ -557,18 +627,23 @@ impl CgrmLabApp {
         self.recompute_session_stats();
     }
 
-    fn toggle_proxy(&mut self) {
+    fn toggle_proxy(&mut self, ctx: &Context) {
         if let Some(mut handle) = self.proxy_handle.take() {
             handle.stop();
             self.proxy_error.clear();
             return;
         }
         self.sync_proxy_state();
+        let egui_ctx = ctx.clone();
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            egui_ctx.request_repaint();
+        });
         match ProxyHandle::start(
             self.config.proxy_port,
             Arc::clone(&self.proxy_state),
             Arc::clone(&self.registry),
             self.proxy_telemetry_tx.clone(),
+            Some(wake),
         ) {
             Ok(h) => {
                 self.proxy_handle = Some(h);
@@ -844,11 +919,11 @@ impl eframe::App for CgrmLabApp {
                         panel_card(ui, |ui| {
                             metric_row(ui, "UI Turns (CGRM active)", &format!("{} / {}", self.stats.ui_cgrm_active, self.stats.ui_turns));
                             metric_row(ui, "Proxy Calls (active)", &format!("{} / {}", self.stats.proxy_cgrm_active, self.stats.proxy_calls));
-                            metric_row(ui, "Prompt Tokens", &format!("{}", self.stats.prompt_tokens));
-                            metric_row(ui, "Completion Tokens", &format!("{}", self.stats.completion_tokens));
-                            metric_row(ui, "Total Tokens", &format!("{}", self.stats.total_tokens));
-                            metric_row(ui, "Total Kernel Time", &format!("{:.2} ms", self.stats.kernel_ms_sum));
-                            metric_row(ui, "Total Canvas Time", &format!("{:.1} ms", self.stats.canvas_ms_sum));
+                            metric_row(ui, "Prompt Tokens", &format!("{}", self.stats.prompt_tokens()));
+                            metric_row(ui, "Completion Tokens", &format!("{}", self.stats.completion_tokens()));
+                            metric_row(ui, "Total Tokens", &format!("{}", self.stats.total_tokens()));
+                            metric_row(ui, "Total Kernel Time", &format!("{:.2} ms", self.stats.kernel_ms()));
+                            metric_row(ui, "Total Canvas Time", &format!("{:.1} ms", self.stats.canvas_ms()));
                             if let Some(td) = self.stats.last_compare_total_delta {
                                 let od = self.stats.last_compare_out_delta.unwrap_or(0.0);
                                 metric_row(ui, "Last A/B Total Δ", &format!("{td:+.1}% (out {od:+.1}%)"));
@@ -892,7 +967,7 @@ impl eframe::App for CgrmLabApp {
                                 )
                                 .clicked()
                             {
-                                self.toggle_proxy();
+                                self.toggle_proxy(ctx);
                             }
                             if let Some(ref h) = self.proxy_handle {
                                 ui.label(
@@ -981,7 +1056,7 @@ impl eframe::App for CgrmLabApp {
         egui::CentralPanel::default()
             .frame(Frame::none().fill(BG_APP).inner_margin(Margin::same(14.0)))
             .show(ctx, |ui| {
-                let mut export_req: Option<(String, u32, u32)> = None;
+                let mut export_req: Option<(String, HashMap<String, f64>, u32, u32)> = None;
                 let mut context_toggle: Option<(usize, bool)> = None;
 
                 ScrollArea::vertical()
@@ -1074,7 +1149,7 @@ impl eframe::App for CgrmLabApp {
                                             .as_deref()
                                             .map(|s| &s[..s.len().min(14)])
                                             .unwrap_or("deterministic");
-                                        if let Some(tex) = self.ensure_canvas_texture(ctx, code, &key) {
+                                        if let Some(tex) = self.ensure_canvas_texture(ctx, code, &turn.canvas_scalars, &key) {
                                             let max_w = ui.available_width().min(540.0);
                                             let sz = Vec2::new(max_w, max_w * (270.0 / 480.0));
                                             Frame::none()
@@ -1096,13 +1171,13 @@ impl eframe::App for CgrmLabApp {
                                                             .color(INK_MUTED),
                                                         );
                                                         if ui.small_button("Save 480p").clicked() {
-                                                            export_req = Some((code.clone(), 480, 270));
+                                                            export_req = Some((code.clone(), turn.canvas_scalars.clone(), 480, 270));
                                                         }
                                                         if ui.small_button("Export 1080p").clicked() {
-                                                            export_req = Some((code.clone(), 1920, 1080));
+                                                            export_req = Some((code.clone(), turn.canvas_scalars.clone(), 1920, 1080));
                                                         }
                                                         if ui.small_button("Export 4K").clicked() {
-                                                            export_req = Some((code.clone(), 3840, 2160));
+                                                            export_req = Some((code.clone(), turn.canvas_scalars.clone(), 3840, 2160));
                                                         }
                                                     });
                                                 });
@@ -1133,8 +1208,9 @@ impl eframe::App for CgrmLabApp {
                                                 .inner_margin(Margin::same(8.0))
                                                 .show(&mut cols[0], |ui| {
                                                     let u = turn.compare_off_usage.unwrap_or_default();
+                                                    let est_off = if u.estimated { "~" } else { "" };
                                                     ui.label(
-                                                        RichText::new(format!("UNASSISTED (OFF) · {} tot ({} out)", u.total_tokens, u.completion_tokens))
+                                                        RichText::new(format!("UNASSISTED (OFF) · {est_off}{} tot ({est_off}{} out)", u.total_tokens, u.completion_tokens))
                                                             .monospace()
                                                             .size(11.0)
                                                             .color(INK_MUTED),
@@ -1148,8 +1224,9 @@ impl eframe::App for CgrmLabApp {
                                                 .rounding(Rounding::same(6.0))
                                                 .inner_margin(Margin::same(8.0))
                                                 .show(&mut cols[1], |ui| {
+                                                    let est_on = if turn.usage.estimated { "~" } else { "" };
                                                     ui.label(
-                                                        RichText::new(format!("WITH CGRM BACKPACK · {} tot ({} out)", turn.usage.total_tokens, turn.usage.completion_tokens))
+                                                        RichText::new(format!("WITH CGRM BACKPACK · {est_on}{} tot ({est_on}{} out)", turn.usage.total_tokens, turn.usage.completion_tokens))
                                                             .monospace()
                                                             .size(11.0)
                                                             .color(TEAL_ACCENT),
@@ -1229,8 +1306,8 @@ impl eframe::App for CgrmLabApp {
                         }
                     });
 
-                if let Some((code, w, h)) = export_req {
-                    self.export_canvas_png(code, w, h, ctx);
+                if let Some((code, scalars, w, h)) = export_req {
+                    self.export_canvas_png(code, scalars, w, h, ctx);
                 }
                 if let Some((t_idx, use_off)) = context_toggle {
                     if let Some(sess) = self.sessions.get_mut(self.active_session_idx) {
@@ -1272,6 +1349,24 @@ fn render_status_badge(ui: &mut Ui, status: &TurnStatus) {
         });
 }
 
+pub fn format_sci_num(v: f64, sig_decimals: usize) -> String {
+    if !v.is_finite() {
+        return format!("{v}");
+    }
+    let av = v.abs();
+    if av != 0.0 && (av < 1e-4 || av >= 1e9) {
+        format!("{v:.6e}")
+    } else {
+        let s = format!("{v:.prec$}", prec = sig_decimals);
+        if s.contains('.') {
+            let trimmed = s.trim_end_matches('0').trim_end_matches('.');
+            trimmed.to_string()
+        } else {
+            s
+        }
+    }
+}
+
 fn render_verified_math_card(ui: &mut Ui, vm: &serde_json::Value) {
     let kind = vm.get("kind").and_then(|v| v.as_str()).unwrap_or("scalar");
     let unit = vm.get("unit").and_then(|v| v.as_str()).unwrap_or("");
@@ -1294,15 +1389,32 @@ fn render_verified_math_card(ui: &mut Ui, vm: &serde_json::Value) {
                         .color(TEAL_ACCENT),
                 );
                 ui.label(
-                    RichText::new(format!("{val:.10} ± {err:.6}{unit_sfx}"))
-                        .monospace()
-                        .strong()
-                        .size(17.0)
-                        .color(INK_PRIMARY),
+                    RichText::new(format!(
+                        "{} ± {}{unit_sfx}",
+                        format_sci_num(val, 10),
+                        format_sci_num(err, 6)
+                    ))
+                    .monospace()
+                    .strong()
+                    .size(17.0)
+                    .color(INK_PRIMARY),
                 );
+                let mut meta_parts = Vec::new();
                 if let Some(rel) = vm.get("rel_err").and_then(|v| v.as_f64()) {
+                    meta_parts.push(format!("Rel. err: {:.4}%", rel * 100.0));
+                }
+                if let Some(budget) = vm.get("error_budget").and_then(|v| v.as_object()) {
+                    if let Some((dom_k, dom_v)) = budget
+                        .iter()
+                        .filter_map(|(k, v)| Some((k, v.as_f64()?)))
+                        .max_by(|a, b| a.1.total_cmp(&b.1))
+                    {
+                        meta_parts.push(format!("Dominant source: {dom_k} (±{})", format_sci_num(dom_v, 5)));
+                    }
+                }
+                if !meta_parts.is_empty() {
                     ui.label(
-                        RichText::new(format!("Relative uncertainty: {:.4}%", rel * 100.0))
+                        RichText::new(meta_parts.join(" · "))
                             .monospace()
                             .size(11.0)
                             .color(INK_MUTED),
@@ -1330,7 +1442,7 @@ fn render_verified_math_card(ui: &mut Ui, vm: &serde_json::Value) {
                         .color(TEAL_ACCENT),
                 );
                 ui.label(
-                    RichText::new(format!("{val:.12}{unit_sfx}"))
+                    RichText::new(format!("{}{unit_sfx}", format_sci_num(val, 12)))
                         .monospace()
                         .strong()
                         .size(17.0)
@@ -1338,6 +1450,19 @@ fn render_verified_math_card(ui: &mut Ui, vm: &serde_json::Value) {
                 );
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_sci_num;
+
+    #[test]
+    fn test_format_sci_num_handles_planck_and_normal_values() {
+        assert!(format_sci_num(6.62607015e-34, 10).contains("e-34"));
+        assert!(format_sci_num(2.99792458e9, 10).contains("e9"));
+        assert_eq!(format_sci_num(2.416036726, 10), "2.416036726");
+        assert_eq!(format_sci_num(0.0, 10), "0");
+    }
 }
 
 fn panel_card(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) {

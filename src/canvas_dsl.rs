@@ -355,15 +355,24 @@ impl Parser {
     }
 
     fn parse_ternary(&mut self) -> Result<Expr, String> {
-        let cond = self.parse_or()?;
-        if matches!(self.peek(0), Tok::Op(op) if op == "?") {
-            self.eat();
-            let tr = self.parse_ternary()?;
-            self.expect_op(":")?;
-            let fl = self.parse_ternary()?;
-            return Ok(Expr::Ter(TerOp::Cond, Box::new(cond), Box::new(tr), Box::new(fl)));
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(format!("Canvas nesting depth limit ({MAX_DEPTH}) exceeded."));
         }
-        Ok(cond)
+        let res = (|| {
+            let cond = self.parse_or()?;
+            if matches!(self.peek(0), Tok::Op(op) if op == "?") {
+                self.eat();
+                let tr = self.parse_ternary()?;
+                self.expect_op(":")?;
+                let fl = self.parse_ternary()?;
+                return Ok(Expr::Ter(TerOp::Cond, Box::new(cond), Box::new(tr), Box::new(fl)));
+            }
+            Ok(cond)
+        })();
+        self.depth -= 1;
+        res
     }
 
     fn parse_or(&mut self) -> Result<Expr, String> {
@@ -437,7 +446,12 @@ impl Parser {
     }
 
     fn parse_unary(&mut self) -> Result<Expr, String> {
-        match self.peek(0) {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            self.depth -= 1;
+            return Err(format!("Canvas nesting depth limit ({MAX_DEPTH}) exceeded."));
+        }
+        let res = match self.peek(0) {
             Tok::Op(s) if s == "-" => {
                 self.eat();
                 Ok(Expr::Un(UnOp::Neg, Box::new(self.parse_unary()?)))
@@ -451,7 +465,9 @@ impl Parser {
                 Ok(Expr::Un(UnOp::Not, Box::new(self.parse_unary()?)))
             }
             _ => self.parse_pow(),
-        }
+        };
+        self.depth -= 1;
+        res
     }
 
     fn parse_pow(&mut self) -> Result<Expr, String> {
@@ -916,5 +932,13 @@ mod tests {
         let res = render_canvas_code("r=0.5; g=0.2; b=0.8", 8, 8, &HashMap::new()).expect("render");
         let bytes = encode_png_rgba(res.width, res.height, &res.rgba).expect("png");
         assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn test_unary_and_ternary_depth_bounds() {
+        let deep_unary = format!("r={}1", "-".repeat(60));
+        assert!(compile_canvas_dsl(&deep_unary).is_err(), "deep unary chain must be rejected");
+        let deep_ternary = format!("r={}1{}", "1?".repeat(40), ":0".repeat(40));
+        assert!(compile_canvas_dsl(&deep_ternary).is_err(), "deep ternary chain must be rejected");
     }
 }

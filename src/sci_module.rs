@@ -50,7 +50,10 @@ impl Coprocessor for CgrmSciModule {
                 }
                 if let Some(obj) = res.get("bound_vars").and_then(|v| v.as_object()) {
                     for (k, v) in obj {
-                        if let Some(f) = v.as_f64() {
+                        if let Some(f) = v
+                            .as_f64()
+                            .or_else(|| v.get("value").and_then(|x| x.as_f64()))
+                        {
                             ctx.scalars.insert(k.to_ascii_lowercase(), f);
                         }
                     }
