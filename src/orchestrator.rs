@@ -1,0 +1,600 @@
+//! Multi-round CGRM backpack orchestrator and parallel A/B Compare runner.
+
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::thread;
+use std::time::Instant;
+
+use cgrm::proxy::extract_cgrm_blocks;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::canvas_dsl::CanvasRender;
+use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
+use crate::llm_client::{
+    chat_completion, chat_completion_stream, ChatMsg, EndpointConfig, TokenUsage,
+};
+
+const MAX_TOOL_ROUNDS: usize = 3;
+const COMPILER_MAX_TOKENS: u32 = 900;
+const FINAL_MAX_TOKENS: u32 = 1400;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TurnStatus {
+    CgrmUsed(Vec<String>),
+    PassiveBypassed,
+    OffUnassisted,
+    CompilerTruncated(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TraceStep {
+    pub round: usize,
+    pub raw_block: String,
+    pub results: Vec<Value>,
+    pub kernel_ms: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct TurnOutcome {
+    pub reply: String,
+    pub status: TurnStatus,
+    pub usage: TokenUsage,
+    pub llm_ms: f64,
+    pub kernel_ms: f64,
+    pub canvas_ms: f64,
+    pub rounds: usize,
+    pub trace: Vec<TraceStep>,
+    pub verified_math: Option<Value>,
+    pub canvas_code: Option<String>,
+    pub canvas_render: Option<CanvasRender>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CompareOutcome {
+    pub off: TurnOutcome,
+    pub on: TurnOutcome,
+    pub total_token_delta_pct: Option<f64>,
+    pub out_token_delta_pct: Option<f64>,
+}
+
+#[derive(Debug)]
+pub enum ProgressEvent {
+    StatusText(String),
+    StreamDelta(String),
+    CompareDelta { is_on: bool, text: String },
+    TurnDone(Result<TurnOutcome, String>),
+    CompareDone(Result<CompareOutcome, String>),
+}
+
+fn parse_cgrm_block_json(raw: &str) -> Result<Vec<Value>, String> {
+    let cleaned = raw
+        .trim()
+        .trim_start_matches("```json")
+        .trim_start_matches("```")
+        .trim_end_matches("```")
+        .trim();
+    if cleaned.is_empty() || cleaned == "[]" {
+        return Ok(Vec::new());
+    }
+    if let Ok(val) = serde_json::from_str::<Value>(cleaned) {
+        return match val {
+            Value::Array(arr) => Ok(arr),
+            Value::Object(_) => Ok(vec![val]),
+            _ => Err("CGRM block JSON must be an array or command object.".into()),
+        };
+    }
+    // Try extracting outermost [...] if trailing text slipped into block
+    if let (Some(a), Some(b)) = (cleaned.find('['), cleaned.rfind(']')) {
+        if a < b {
+            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&cleaned[a..=b]) {
+                return Ok(arr);
+            }
+        }
+    }
+    if cleaned.contains('[') && !cleaned.trim_end().ends_with(']') {
+        Err("Compiler JSON truncated before closing ']' (max_tokens reached).".into())
+    } else {
+        Err("Compiler emitted invalid JSON inside <cgrm> block.".into())
+    }
+}
+
+pub fn run_turn<F: FnMut(ProgressEvent)>(
+    cfg: &EndpointConfig,
+    history: &[ChatMsg],
+    prompt: &str,
+    toggles: &ModuleToggles,
+    registry: &ModuleRegistry,
+    cancel: &Arc<AtomicBool>,
+    mut on_event: F,
+) -> Result<TurnOutcome, String> {
+    let active_ids = registry.active_ids_for_prompt(prompt, toggles);
+
+    // Passive / Off fast-path: zero system injection, direct SSE streaming
+    if active_ids.is_empty() {
+        let mut msgs = history.to_vec();
+        msgs.push(ChatMsg {
+            role: "user".into(),
+            content: prompt.to_string(),
+        });
+        let status = if toggles.mode == RoutingMode::Off {
+            on_event(ProgressEvent::StatusText("Running baseline LLM (CGRM Off)...".into()));
+            TurnStatus::OffUnassisted
+        } else {
+            on_event(ProgressEvent::StatusText("Passive fast-path (CGRM bypassed, 0 overhead)...".into()));
+            TurnStatus::PassiveBypassed
+        };
+        let comp = chat_completion_stream(cfg, &msgs, FINAL_MAX_TOKENS, cancel, |delta| {
+            on_event(ProgressEvent::StreamDelta(delta.to_string()));
+        })?;
+        return Ok(TurnOutcome {
+            reply: comp.content,
+            status,
+            usage: comp.usage,
+            llm_ms: comp.latency_ms,
+            kernel_ms: 0.0,
+            canvas_ms: 0.0,
+            rounds: 1,
+            trace: Vec::new(),
+            verified_math: None,
+            canvas_code: None,
+            canvas_render: None,
+        });
+    }
+
+    // Active backpack loop
+    let sys_prompt = registry.build_system_prompt(&active_ids);
+    let mut conv = Vec::with_capacity(history.len() + 6);
+    conv.push(ChatMsg {
+        role: "system".into(),
+        content: sys_prompt,
+    });
+    conv.extend_from_slice(history);
+    conv.push(ChatMsg {
+        role: "user".into(),
+        content: prompt.to_string(),
+    });
+
+    let mut ctx = TurnContext::new();
+    let mut total_usage = TokenUsage::default();
+    let mut total_llm_ms = 0.0;
+    let mut total_kernel_ms = 0.0;
+    let mut total_canvas_ms = 0.0;
+    let mut trace: Vec<TraceStep> = Vec::new();
+    let mut verified_math: Option<Value> = None;
+    let mut used_sci = false;
+    let mut used_canvas = false;
+    let mut rounds = 0usize;
+
+    for round in 1..=MAX_TOOL_ROUNDS {
+        rounds = round;
+        on_event(ProgressEvent::StatusText(format!(
+            "Backpack round {round}/{MAX_TOOL_ROUNDS}: compiling to CGRM ({})...",
+            active_ids.join("+")
+        )));
+        let comp = chat_completion(cfg, &conv, COMPILER_MAX_TOKENS, cancel)?;
+        total_usage.add(&comp.usage);
+        total_llm_ms += comp.latency_ms;
+
+        let blocks = extract_cgrm_blocks(&comp.content);
+        if blocks.is_empty() {
+            // Model answered directly without invoking CGRM
+            if !comp.content.is_empty() {
+                on_event(ProgressEvent::StreamDelta(comp.content.clone()));
+            }
+            let status = build_used_status(used_sci, used_canvas);
+            let (canvas_code, canvas_render) = ctx.latest_canvas.take().map(|(c, r)| (Some(c), Some(r))).unwrap_or((None, None));
+            return Ok(TurnOutcome {
+                reply: comp.content,
+                status,
+                usage: total_usage,
+                llm_ms: total_llm_ms,
+                kernel_ms: total_kernel_ms,
+                canvas_ms: total_canvas_ms,
+                rounds,
+                trace,
+                verified_math,
+                canvas_code,
+                canvas_render,
+            });
+        }
+
+        let mut all_cmds = Vec::new();
+        for b in &blocks {
+            match parse_cgrm_block_json(b) {
+                Ok(mut cmds) => all_cmds.append(&mut cmds),
+                Err(err) => {
+                    trace.push(TraceStep {
+                        round,
+                        raw_block: b.clone(),
+                        results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
+                        kernel_ms: 0.0,
+                    });
+                    return Ok(TurnOutcome {
+                        reply: format!("CGRM compiler output could not be parsed: {err}"),
+                        status: TurnStatus::CompilerTruncated(err),
+                        usage: total_usage,
+                        llm_ms: total_llm_ms,
+                        kernel_ms: total_kernel_ms,
+                        canvas_ms: total_canvas_ms,
+                        rounds,
+                        trace,
+                        verified_math,
+                        canvas_code: None,
+                        canvas_render: None,
+                    });
+                }
+            }
+        }
+
+        if all_cmds.is_empty() {
+            // Explicit empty <cgrm>[]</cgrm> -> bypass to clean final streamed answer
+            conv.push(ChatMsg {
+                role: "assistant".into(),
+                content: comp.content,
+            });
+            conv.push(ChatMsg {
+                role: "user".into(),
+                content: "No tool commands were needed. Please write your concise final answer directly.".into(),
+            });
+            break;
+        }
+
+        let t_exec = Instant::now();
+        let mut step_results = Vec::with_capacity(all_cmds.len());
+        let mut had_error = false;
+        for cmd in &all_cmds {
+            let res = registry.dispatch_command(&mut ctx, &active_ids, cmd);
+            let ok = res["ok"].as_bool().unwrap_or(false);
+            if !ok {
+                had_error = true;
+            } else {
+                let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+                if matches!(kind, "dual" | "scalar" | "bool") {
+                    used_sci = true;
+                    verified_math = Some(res.clone());
+                } else if kind == "canvas" {
+                    used_canvas = true;
+                    if let Some(ms) = res.get("render_ms").and_then(|m| m.as_f64()) {
+                        total_canvas_ms += ms;
+                    }
+                }
+            }
+            step_results.push(res);
+        }
+        let step_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
+        total_kernel_ms += (step_ms - total_canvas_ms).max(0.0);
+        trace.push(TraceStep {
+            round,
+            raw_block: blocks.join("\n"),
+            results: step_results.clone(),
+            kernel_ms: (step_ms * 1000.0).round() / 1000.0,
+        });
+
+        conv.push(ChatMsg {
+            role: "assistant".into(),
+            content: comp.content,
+        });
+        let res_json = serde_json::to_string(&step_results).unwrap_or_else(|_| "[]".into());
+        if had_error && round < MAX_TOOL_ROUNDS {
+            conv.push(ChatMsg {
+                role: "user".into(),
+                content: format!(
+                    "<res>{res_json}</res>\nOne or more commands returned ok=false. Emit a corrected <cgrm>[...]</cgrm> JSON array and STOP."
+                ),
+            });
+            continue;
+        } else {
+            conv.push(ChatMsg {
+                role: "user".into(),
+                content: format!(
+                    "<res>{res_json}</res>\nWrite your well-structured final answer (theory, equations, instructions or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> tags."
+                ),
+            });
+            break;
+        }
+    }
+
+    // Stream final synthesis turn
+    on_event(ProgressEvent::StatusText("Synthesizing verified response...".into()));
+    rounds += 1;
+    let final_comp = chat_completion_stream(cfg, &conv, FINAL_MAX_TOKENS, cancel, |delta| {
+        on_event(ProgressEvent::StreamDelta(delta.to_string()));
+    })?;
+    total_usage.add(&final_comp.usage);
+    total_llm_ms += final_comp.latency_ms;
+
+    let (canvas_code, canvas_render) = ctx
+        .latest_canvas
+        .take()
+        .map(|(c, r)| (Some(c), Some(r)))
+        .unwrap_or((None, None));
+
+    Ok(TurnOutcome {
+        reply: final_comp.content,
+        status: build_used_status(used_sci, used_canvas),
+        usage: total_usage,
+        llm_ms: total_llm_ms,
+        kernel_ms: total_kernel_ms,
+        canvas_ms: total_canvas_ms,
+        rounds,
+        trace,
+        verified_math,
+        canvas_code,
+        canvas_render,
+    })
+}
+
+fn build_used_status(used_sci: bool, used_canvas: bool) -> TurnStatus {
+    let mut ops = Vec::new();
+    if used_sci {
+        ops.push("sci".to_string());
+    }
+    if used_canvas {
+        ops.push("canvas".to_string());
+    }
+    if ops.is_empty() {
+        TurnStatus::PassiveBypassed
+    } else {
+        TurnStatus::CgrmUsed(ops)
+    }
+}
+
+fn pct_delta(baseline: u64, with_cgrm: u64) -> Option<f64> {
+    if baseline == 0 {
+        return None;
+    }
+    let diff = (with_cgrm as f64 - baseline as f64) / (baseline as f64) * 100.0;
+    Some((diff * 10.0).round() / 10.0)
+}
+
+pub fn run_compare(
+    cfg: &EndpointConfig,
+    history: &[ChatMsg],
+    prompt: &str,
+    toggles: &ModuleToggles,
+    registry: &Arc<ModuleRegistry>,
+    cancel: &Arc<AtomicBool>,
+    tx: Sender<ProgressEvent>,
+) {
+    let cfg_off = cfg.clone();
+    let hist_off = history.to_vec();
+    let prompt_off = prompt.to_string();
+    let reg_off = Arc::clone(registry);
+    let cancel_off = Arc::clone(cancel);
+    let tx_off = tx.clone();
+
+    let t_off = thread::spawn(move || {
+        let off_toggles = ModuleToggles {
+            sci: false,
+            canvas: false,
+            mode: RoutingMode::Off,
+        };
+        run_turn(&cfg_off, &hist_off, &prompt_off, &off_toggles, &reg_off, &cancel_off, |ev| {
+            if let ProgressEvent::StreamDelta(d) = ev {
+                let _ = tx_off.send(ProgressEvent::CompareDelta { is_on: false, text: d });
+            }
+        })
+    });
+
+    let cfg_on = cfg.clone();
+    let hist_on = history.to_vec();
+    let prompt_on = prompt.to_string();
+    let mut on_toggles = toggles.clone();
+    if on_toggles.mode == RoutingMode::Off {
+        on_toggles.mode = RoutingMode::Auto;
+    }
+    let reg_on = Arc::clone(registry);
+    let cancel_on = Arc::clone(cancel);
+    let tx_on = tx.clone();
+
+    let t_on = thread::spawn(move || {
+        run_turn(&cfg_on, &hist_on, &prompt_on, &on_toggles, &reg_on, &cancel_on, |ev| {
+            if let ProgressEvent::StreamDelta(d) = ev {
+                let _ = tx_on.send(ProgressEvent::CompareDelta { is_on: true, text: d });
+            }
+        })
+    });
+
+    let res_off = t_off.join().unwrap_or_else(|_| Err("Baseline thread panicked.".into()));
+    let res_on = t_on.join().unwrap_or_else(|_| Err("Backpack thread panicked.".into()));
+
+    let outcome = match (res_off, res_on) {
+        (Ok(off), Ok(on)) => {
+            let cgrm_used = matches!(on.status, TurnStatus::CgrmUsed(_));
+            let total_delta = if cgrm_used {
+                pct_delta(off.usage.total_tokens, on.usage.total_tokens)
+            } else {
+                None
+            };
+            let out_delta = if cgrm_used {
+                pct_delta(off.usage.completion_tokens, on.usage.completion_tokens)
+            } else {
+                None
+            };
+            Ok(CompareOutcome {
+                off,
+                on,
+                total_token_delta_pct: total_delta,
+                out_token_delta_pct: out_delta,
+            })
+        }
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    };
+    let _ = tx.send(ProgressEvent::CompareDone(outcome));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::Mutex;
+
+    fn spawn_scripted_server(responses: Vec<(bool, String, u64, u64)>) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let reqs = Arc::new(Mutex::new(Vec::new()));
+        let reqs_c = Arc::clone(&reqs);
+        let queue = Arc::new(Mutex::new(responses));
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut s = stream;
+                let mut raw = Vec::new();
+                let mut tmp = [0u8; 4096];
+                let mut expected_total: Option<usize> = None;
+                loop {
+                    let n = s.read(&mut tmp).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    raw.extend_from_slice(&tmp[..n]);
+                    if expected_total.is_none() {
+                        if let Some(pos) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let hdr = String::from_utf8_lossy(&raw[..pos]);
+                            let cl = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    if k.trim().eq_ignore_ascii_case("content-length") {
+                                        v.trim().parse::<usize>().ok()
+                                    } else {
+                                        None
+                                    }
+                                })
+                                .unwrap_or(0);
+                            expected_total = Some(pos + 4 + cl);
+                        }
+                    }
+                    if let Some(tot) = expected_total {
+                        if raw.len() >= tot {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&raw).to_string();
+                reqs_c.lock().unwrap().push(req);
+                let next = {
+                    let mut q = queue.lock().unwrap();
+                    if q.is_empty() {
+                        (false, "done".to_string(), 10, 5)
+                    } else {
+                        q.remove(0)
+                    }
+                };
+                let (as_sse, text, pt, ct) = next;
+                let resp = if as_sse {
+                    let c_json = serde_json::to_string(&text).unwrap();
+                    let body = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":{c_json}}}}}]}}\n\ndata: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":{pt},\"completion_tokens\":{ct},\"total_tokens\":{}}}}}\n\ndata: [DONE]\n\n",
+                        pt + ct
+                    );
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                } else {
+                    let body = json!({
+                        "choices": [{"message": {"role": "assistant", "content": text}}],
+                        "usage": {"prompt_tokens": pt, "completion_tokens": ct, "total_tokens": pt + ct}
+                    })
+                    .to_string();
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                };
+                let _ = s.write_all(resp.as_bytes());
+                let _ = s.flush();
+            }
+        });
+        (format!("http://{addr}/v1"), reqs)
+    }
+
+    #[test]
+    fn test_passive_bypass_zero_system_injection() {
+        let (base, reqs) = spawn_scripted_server(vec![(true, "Entropy measures disorder.".into(), 20, 6)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "What is entropy in one sentence?", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("passive");
+        assert_eq!(out.status, TurnStatus::PassiveBypassed);
+        assert_eq!(out.usage.total_tokens, 26);
+        let captured = reqs.lock().unwrap();
+        assert!(!captured[0].contains("<cgrm>"));
+    }
+
+    #[test]
+    fn test_multi_round_self_correction_and_token_sum() {
+        let (base, _) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"assert","s":"d","r":"v","o":10,"unit":"m"},{"op":"assert","s":"t","r":"v","o":2,"unit":"s"},{"op":"eval","code":"d+t"}]</cgrm>"#.into(), 50, 30),
+            (false, r#"<cgrm>[{"op":"assert","s":"d","r":"v","o":10,"unit":"m"},{"op":"assert","s":"t","r":"v","o":2,"unit":"s"},{"op":"eval","code":"d/t"}]</cgrm>"#.into(), 90, 28),
+            (true, "Verified velocity is 5 m/s.".into(), 130, 10),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "Compute d = 10 m, t = 2 s velocity", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("self-correct");
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into()]));
+        assert_eq!(out.usage.prompt_tokens, 270);
+        assert_eq!(out.usage.completion_tokens, 68);
+        assert_eq!(out.usage.total_tokens, 338);
+        assert_eq!(out.verified_math.as_ref().unwrap()["unit"], "m/s");
+    }
+
+    #[test]
+    fn test_combined_sci_and_canvas_turn() {
+        let (base, _) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"assert","s":"rad","r":"v","o":0.35},{"op":"eval","code":"2*pi*rad"},{"op":"canvas","code":"c=circle(x,y,0,0,rad); r=c; g=c*0.8; b=0.2"}]</cgrm>"#.into(), 60, 40),
+            (true, "Circumference computed and circle drawn.".into(), 110, 12),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "Compute 2*pi*0.35 and draw the circle", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("combined");
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into(), "canvas".into()]));
+        assert!(out.verified_math.is_some());
+        assert!(out.canvas_render.is_some());
+    }
+
+    #[test]
+    fn test_truncated_cgrm_json_surfaces_error() {
+        let (base, _) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"canvas","code":"r=x"#.into(), 60, 450),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "Draw the solar system", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("trunc");
+        assert!(matches!(out.status, TurnStatus::CompilerTruncated(_)));
+        assert!(!out.trace.is_empty());
+    }
+
+    #[test]
+    fn test_compare_honest_token_deltas() {
+        let (base, _) = spawn_scripted_server(vec![
+            (true, "Passive reply 1".into(), 20, 40),
+            (true, "Passive reply 2".into(), 20, 40),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = Arc::new(ModuleRegistry::default_scientific());
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let toggles = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Auto };
+        run_compare(&cfg, &[], "What is entropy?", &toggles, &reg, &cancel, tx);
+        let done = rx
+            .into_iter()
+            .find_map(|e| match e {
+                ProgressEvent::CompareDone(r) => Some(r),
+                _ => None,
+            })
+            .unwrap()
+            .expect("compare");
+        assert_eq!(done.on.status, TurnStatus::PassiveBypassed);
+        assert!(done.total_token_delta_pct.is_none());
+        assert!(done.out_token_delta_pct.is_none());
+    }
+}
