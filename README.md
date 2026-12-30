@@ -1,3 +1,7 @@
+<p align="left">
+  <img src="icons/cgrm-lab-logo.svg" alt="CGRM-Lab Logo" width="56" height="56" align="left" style="margin-right: 14px;" />
+</p>
+
 # CGRM-Lab — Exact-Science Spatial Blackboard & Backpack Studio
 
 [![Rust](https://img.shields.io/badge/Rust-Tauri%20v2%20%2B%20WebView2-0F766E?style=flat-square)](Cargo.toml)
