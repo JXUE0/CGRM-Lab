@@ -73,7 +73,6 @@ pub enum ProgressEvent {
         render: CanvasRender,
     },
     CompareDelta { is_on: bool, text: String },
-    TurnDone(Result<TurnOutcome, String>),
     CompareDone(Result<CompareOutcome, String>),
 }
 

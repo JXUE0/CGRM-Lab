@@ -1,4 +1,6 @@
 /target
+/gen/schemas
 .cargo/config.toml
 *.log
 *.png
+!icons/icon.png

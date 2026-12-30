@@ -1,0 +1,385 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CGRM-Lab — Exact-Science Blackboard Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css" crossorigin="anonymous" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <div id="appShell" class="app-shell">
+    <!-- Top Header -->
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btnToggleSidebar" class="icon-btn" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="9" y1="4" x2="9" y2="20" />
+          </svg>
+        </button>
+        <div class="brand">
+          <svg class="brand-emblem" width="22" height="22" viewBox="0 0 32 32" fill="none">
+            <rect x="2" y="2" width="28" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-width="1.5" />
+            <polygon points="16,6 26,16 16,26 6,16" stroke="var(--accent)" stroke-width="1.8" fill="none" />
+            <circle cx="16" cy="16" r="3" fill="var(--accent)" />
+            <circle cx="16" cy="6" r="1.7" fill="var(--accent-bright)" />
+            <circle cx="26" cy="16" r="1.7" fill="var(--accent-bright)" />
+            <circle cx="16" cy="26" r="1.7" fill="var(--accent-bright)" />
+            <circle cx="6" cy="16" r="1.7" fill="var(--accent-bright)" />
+          </svg>
+          <span class="brand-name">CGRM-Lab</span>
+          <span id="versionTag" class="version-tag">v0.2</span>
+        </div>
+      </div>
+
+      <!-- View Mode Switcher -->
+      <div class="view-switcher" role="tablist" aria-label="Workspace view">
+        <button id="tabBoard" class="seg-btn active" role="tab" aria-selected="true" title="Spatial professor blackboard view">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="3" width="7" height="7" rx="1.5" />
+            <rect x="14" y="14" width="7" height="7" rx="1.5" />
+            <rect x="3" y="14" width="7" height="7" rx="1.5" />
+          </svg>
+          <span>Blackboard</span>
+        </button>
+        <button id="tabChat" class="seg-btn" role="tab" aria-selected="false" title="Linear chat and A/B comparison view">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Chat &amp; A/B</span>
+        </button>
+      </div>
+
+      <!-- Right Status Pills -->
+      <div class="topbar-right">
+        <button id="btnTheme" class="icon-btn" title="Switch Dark Lab / Paper Notebook theme" aria-label="Switch theme">
+          <svg id="themeIconSun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <circle cx="12" cy="12" r="4" />
+            <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+          </svg>
+          <svg id="themeIconMoon" class="hidden" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+          </svg>
+        </button>
+
+        <button id="pillSandbox" class="pill pill-sandbox" title="Inspect sandbox isolation & active permissions">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+          </svg>
+          <span>Sandbox: Strict</span>
+        </button>
+
+        <button id="pillEndpoint" class="pill pill-endpoint" title="Configure LLM endpoint & model">
+          <span id="endpointDot" class="status-dot probing"></span>
+          <span id="endpointPillText">Probing endpoint...</span>
+        </button>
+
+        <button id="btnToggleInspector" class="icon-btn active" title="Toggle right inspector" aria-label="Toggle right inspector">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="15" y1="4" x2="15" y2="20" />
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 3-Column Body -->
+    <div class="workspace-body">
+      <!-- Left Sidebar -->
+      <aside id="leftSidebar" class="sidebar">
+        <button id="btnNewSession" class="btn-primary-outline full-width">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
+            <line x1="12" y1="5" x2="12" y2="19" />
+            <line x1="5" y1="12" x2="19" y2="12" />
+          </svg>
+          <span>New Board</span>
+        </button>
+
+        <!-- Compact Live Connection Card -->
+        <div class="sidebar-card">
+          <div class="sidebar-conn-head">
+            <span id="sideConnDot" class="status-dot probing"></span>
+            <span id="sideConnSummary" class="sidebar-conn-title">Checking endpoint...</span>
+          </div>
+          <div id="sideConnHost" class="sidebar-conn-sub">127.0.0.1:1337</div>
+          <div class="sidebar-conn-actions">
+            <button id="btnSideConfig" class="btn-ghost-xs">Configure</button>
+            <button id="btnSideRefresh" class="btn-ghost-xs">Refresh</button>
+            <button id="btnSidePerms" class="btn-ghost-xs">Permissions</button>
+          </div>
+        </div>
+
+        <div class="sidebar-section-label">RECENT BOARDS</div>
+        <div id="sessionList" class="session-list"></div>
+      </aside>
+
+      <!-- Center Stage -->
+      <main class="center-stage">
+        <!-- Spatial Blackboard View -->
+        <section id="boardView" class="board-view">
+          <div id="boardViewport" class="board-viewport" tabindex="0">
+            <div id="boardWorld" class="board-world">
+              <svg id="boardEdges" class="board-edges" width="4000" height="4000" aria-hidden="true">
+                <defs>
+                  <marker id="edgeArrow" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1.2 L 8.5 5 L 0 8.8 z" fill="var(--edge-stroke)" />
+                  </marker>
+                </defs>
+                <g id="boardEdgeGroup"></g>
+              </svg>
+              <div id="boardNodes" class="board-nodes"></div>
+            </div>
+
+            <!-- Empty Board Welcome Overlay -->
+            <div id="boardEmpty" class="welcome-overlay">
+              <div class="welcome-hero">
+                <div class="welcome-badge">Deterministic float64 Kernel + Spatial Canvas</div>
+                <h1>CGRM-Lab Scientific Blackboard</h1>
+                <p>
+                  Ask any physics, chemistry, math, or engineering question. Your LLM acts as the narrator while
+                  pure-Rust <strong>CGRM-Sci</strong> and <strong>CGRM-Canvas</strong> verify exact SI quantities,
+                  render deterministic diagrams, and organize the lesson into connected spatial cards.
+                </p>
+              </div>
+              <div id="presetGrid" class="preset-grid"></div>
+            </div>
+
+            <!-- Live Thinking / Drawing Floating Card on Board -->
+            <div id="boardLiveCard" class="live-floating-card hidden"></div>
+          </div>
+
+          <!-- Board Zoom & Layout Controls -->
+          <div id="boardControls" class="board-controls">
+            <button id="btnZoomOut" class="ctrl-btn" title="Zoom out">−</button>
+            <span id="zoomReadout" class="zoom-readout">100%</span>
+            <button id="btnZoomIn" class="ctrl-btn" title="Zoom in">+</button>
+            <div class="ctrl-divider"></div>
+            <button id="btnBoardFit" class="ctrl-btn-text" title="Fit all cards into view">Fit</button>
+            <button id="btnBoardReset" class="ctrl-btn-text" title="Reset auto-layout positions">Auto-Layout</button>
+          </div>
+        </section>
+
+        <!-- Synchronized Linear Chat & A/B View -->
+        <section id="chatView" class="chat-view hidden">
+          <div id="chatScroll" class="chat-scroll">
+            <div id="chatThread" class="chat-thread"></div>
+            <div id="chatLiveCard" class="chat-live-card hidden"></div>
+          </div>
+        </section>
+
+        <!-- Floating Bottom Composer -->
+        <div class="composer-dock">
+          <div id="composerStatusLine" class="composer-status-line hidden"></div>
+          <div class="composer-box">
+            <textarea
+              id="promptInput"
+              class="composer-input"
+              rows="1"
+              placeholder="Ask a physics/math question, request a labeled diagram or schematic, or chat normally... (Enter to send, Shift+Enter newline)"
+            ></textarea>
+            <div class="composer-toolbar">
+              <div class="composer-left-pills">
+                <button id="btnCompSandbox" class="mini-pill" title="View sandbox & permissions">Sandbox</button>
+                <button id="btnCompSci" class="mini-pill active" title="Toggle CGRM-Sci exact math coprocessor">Sci: ON</button>
+                <button id="btnCompCanvas" class="mini-pill active" title="Toggle CGRM-Canvas deterministic shader">Canvas: ON</button>
+                <button id="btnCompMode" class="mini-pill" title="Cycle routing mode: Auto / Always / Off">Mode: Auto</button>
+              </div>
+              <div class="composer-right-actions">
+                <select id="modelSelect" class="model-select" title="Active LLM model"></select>
+                <button id="btnCompare" class="btn-secondary-sm" title="Run Unassisted vs CGRM side-by-side">Compare A/B</button>
+                <button id="btnSend" class="btn-send" title="Send prompt (Enter)">
+                  <span id="btnSendLabel">Send</span>
+                  <svg id="btnSendIcon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                    <line x1="22" y1="2" x2="11" y2="13" />
+                    <polygon points="22 2 15 22 11 13 2 9 22 2" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <!-- Right Collapsible Inspector -->
+      <aside id="rightInspector" class="inspector">
+        <div class="insp-section">
+          <div class="insp-heading">BACKPACK COPROCESSORS</div>
+          <label class="toggle-row">
+            <input type="checkbox" id="chkSci" checked />
+            <span>CGRM-Sci <small>(SI + Cl(0,0,1))</small></span>
+          </label>
+          <label class="toggle-row">
+            <input type="checkbox" id="chkCanvas" checked />
+            <span>CGRM-Canvas <small>(f64 SDF + Labels)</small></span>
+          </label>
+          <div class="mode-seg" role="group" aria-label="Routing mode">
+            <button data-mode="Auto" class="mode-btn active">Auto</button>
+            <button data-mode="Always" class="mode-btn">Always</button>
+            <button data-mode="Off" class="mode-btn">Off</button>
+          </div>
+        </div>
+
+        <div class="insp-section">
+          <div class="insp-heading">SANDBOX &amp; PERMISSIONS</div>
+          <div class="kv-grid">
+            <span class="kv-k">Shell / Eval</span><span class="kv-v danger">BLOCKED</span>
+            <span class="kv-k">Disk Access</span><span class="kv-v warn">Manual PNG only</span>
+            <span class="kv-k">Active Tools</span><span id="inspActiveTools" class="kv-v accent">Sci + Canvas</span>
+          </div>
+        </div>
+
+        <div class="insp-section">
+          <div class="insp-heading">SESSION TELEMETRY</div>
+          <div class="kv-grid">
+            <span class="kv-k">UI Turns (active)</span><span id="telUiTurns" class="kv-v mono">0 / 0</span>
+            <span class="kv-k">Proxy Calls (active)</span><span id="telProxyCalls" class="kv-v mono">0 / 0</span>
+            <span class="kv-k">Prompt Tokens</span><span id="telPromptTok" class="kv-v mono">0</span>
+            <span class="kv-k">Completion Tokens</span><span id="telCompTok" class="kv-v mono">0</span>
+            <span class="kv-k">Total Tokens</span><span id="telTotalTok" class="kv-v mono">0</span>
+            <span class="kv-k">Total Kernel Time</span><span id="telKernelMs" class="kv-v mono accent">0.00 ms</span>
+            <span class="kv-k">Total Canvas Time</span><span id="telCanvasMs" class="kv-v mono accent">0.0 ms</span>
+          </div>
+        </div>
+
+        <div class="insp-section">
+          <div class="insp-heading">DETERMINISTIC KERNEL</div>
+          <div class="kv-grid">
+            <span class="kv-k">SI Units</span><span class="kv-v mono">7-base dim</span>
+            <span class="kv-k">CODATA 2022</span><span class="kv-v mono">17 const</span>
+            <span class="kv-k">IUPAC Table</span><span class="kv-v mono">118 elem</span>
+            <span class="kv-k">Dual Cl(0,0,1)</span><span class="kv-v mono">exact f64</span>
+            <span class="kv-k">Canvas SDF</span><span class="kv-v mono">f64 + rayon</span>
+          </div>
+        </div>
+
+        <div class="insp-section">
+          <div class="insp-heading">LOCAL LOOPBACK PROXY</div>
+          <div class="proxy-port-row">
+            <span class="mono muted">127.0.0.1 :</span>
+            <input id="inputProxyPort" type="number" min="1024" max="65535" value="8765" class="port-input mono" />
+          </div>
+          <button id="btnProxyToggle" class="btn-secondary full-width">Start Proxy</button>
+          <div id="proxyUrlBadge" class="proxy-url hidden"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Endpoint Configuration Modal -->
+  <div id="modalEndpoint" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalEndpointTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modalEndpointTitle">LLM Endpoint &amp; Model Configuration</h2>
+        <button class="modal-close" data-close-modal="modalEndpoint" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <div class="preset-chips">
+          <button class="chip-btn" data-ep-preset="foundry">Foundry Local (:1337)</button>
+          <button class="chip-btn" data-ep-preset="ollama">Ollama (:11434)</button>
+          <button class="chip-btn" data-ep-preset="llamacpp">llama.cpp (:8080)</button>
+          <button class="chip-btn" data-ep-preset="openai">OpenAI Cloud</button>
+        </div>
+
+        <label class="field">
+          <span>Base URL (OpenAI-compatible)</span>
+          <input id="epBaseUrl" type="text" class="text-input mono" placeholder="http://127.0.0.1:1337/v1" />
+        </label>
+
+        <label class="field">
+          <span>Model ID</span>
+          <input id="epModel" type="text" class="text-input mono" placeholder="qwen3.5-9b-generic-gpu" />
+        </label>
+
+        <div id="epDiscoveredWrap" class="discovered-wrap hidden">
+          <div class="discovered-label">Discovered models (click to select):</div>
+          <div id="epDiscoveredChips" class="discovered-chips"></div>
+        </div>
+
+        <label class="field">
+          <span>API Key (optional for local servers)</span>
+          <input id="epApiKey" type="password" class="text-input mono" placeholder="sk-..." autocomplete="off" />
+        </label>
+
+        <label class="toggle-row">
+          <input id="epRememberKey" type="checkbox" />
+          <span>Remember API key in local config <small>(opt-in; cleared on disk when unchecked)</small></span>
+        </label>
+
+        <label class="field">
+          <span>Temperature: <strong id="epTempVal" class="mono">0.0</strong></span>
+          <input id="epTemp" type="range" min="0" max="1" step="0.05" value="0" />
+        </label>
+
+        <div id="epProbeStatus" class="probe-status"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnEpProbe" class="btn-secondary">Test Connection</button>
+        <div class="spacer"></div>
+        <button class="btn-ghost" data-close-modal="modalEndpoint">Cancel</button>
+        <button id="btnEpSave" class="btn-primary">Save &amp; Connect</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sandbox & Permissions Modal -->
+  <div id="modalSandbox" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modalSandboxTitle">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="modalSandboxTitle">Sandbox Isolation &amp; Permissions</h2>
+        <button class="modal-close" data-close-modal="modalSandbox" aria-label="Close">×</button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-intro">
+          CGRM-Lab runs every mathematical and visual coprocessor strictly inside a pure-Rust zero-eval sandbox.
+          Connected LLMs can never execute shell commands, access arbitrary files, or inject scripts.
+        </p>
+        <div class="perm-table">
+          <div class="perm-row">
+            <div><strong>Shell / Process Execution</strong><small>cmd, PowerShell, bash, subprocesses</small></div>
+            <span class="perm-badge blocked">BLOCKED</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Dynamic Code Eval</strong><small>JS eval(), Python exec(), arbitrary AST</small></div>
+            <span class="perm-badge blocked">BLOCKED</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Filesystem Read</strong><small>Workspace or OS file reads by LLM</small></div>
+            <span class="perm-badge blocked">NONE</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Filesystem Write</strong><small>User-triggered PNG export &amp; local session JSON</small></div>
+            <span class="perm-badge limited">MANUAL ONLY</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Network Egress</strong><small>Configured OpenAI-compatible LLM endpoint only</small></div>
+            <span class="perm-badge allowed">CONFIGURED URL</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Local Proxy Bridge</strong><small>Loopback 127.0.0.1 only + strict Host/Origin checks</small></div>
+            <span class="perm-badge allowed">OPT-IN</span>
+          </div>
+          <div class="perm-row">
+            <div><strong>Active Coprocessors</strong><small>Pure-Rust CGRM-Sci &amp; CGRM-Canvas kernels</small></div>
+            <span id="modalActiveTools" class="perm-badge allowed">SCI + CANVAS</span>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <div class="spacer"></div>
+        <button class="btn-primary" data-close-modal="modalSandbox">Understood</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

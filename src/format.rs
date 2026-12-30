@@ -1,8 +1,9 @@
-//! Unbreakable pure-Rust scientific Markdown, Unicode math, instruction list & ASCII schematic renderer.
+//! Pure-Rust scientific Markdown, Unicode math, instruction list & ASCII schematic parser.
+#![allow(dead_code)]
 
-use egui::{Color32, FontId, Frame, Margin, RichText, Rounding, ScrollArea, Stroke, Ui};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RichBlock {
     Heading { level: u8, text: String },
     Paragraph(String),
@@ -105,7 +106,6 @@ pub fn clean_scientific_math(text: &str) -> String {
         (r"\leq", "≤"),
         (r"\geq", "≥"),
         (r"\rightarrow", "→"),
-        (r"\to", "→"),
         (r"\Rightarrow", "⇒"),
         (r"\infty", "∞"),
         (r"\pi", "π"),
@@ -191,7 +191,7 @@ pub fn parse_rich_blocks(markdown: &str) -> Vec<RichBlock> {
         if trimmed.starts_with('#') {
             let level = trimmed.chars().take_while(|&c| c == '#').count().min(4) as u8;
             let rest = trimmed[level as usize..].trim();
-            if !rest.is_empty() {
+            if !rest.is_empty() && trimmed.as_bytes().get(level as usize) == Some(&b' ') {
                 flush_para(&mut blocks, &mut para_buf);
                 blocks.push(RichBlock::Heading {
                     level,
@@ -227,155 +227,6 @@ pub fn parse_rich_blocks(markdown: &str) -> Vec<RichBlock> {
     }
     flush_para(&mut blocks, &mut para_buf);
     blocks
-}
-
-fn render_inline_text(ui: &mut Ui, text: &str, base_color: Color32) {
-    // Simple zero-panic inline formatting for **bold** and `code` spans wrapped in a LayoutJob
-    let mut job = egui::text::LayoutJob::default();
-    job.wrap.max_width = ui.available_width().max(120.0);
-
-    let chars: Vec<char> = text.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
-    let mut buf = String::new();
-
-    let flush_plain = |job: &mut egui::text::LayoutJob, buf: &mut String| {
-        if !buf.is_empty() {
-            job.append(
-                buf,
-                0.0,
-                egui::TextFormat {
-                    font_id: FontId::proportional(14.0),
-                    color: base_color,
-                    ..Default::default()
-                },
-            );
-            buf.clear();
-        }
-    };
-
-    while i < n {
-        if i + 1 < n && chars[i] == '*' && chars[i + 1] == '*' {
-            if let Some(rel_end) = chars[i + 2..].windows(2).position(|w| w == ['*', '*']) {
-                flush_plain(&mut job, &mut buf);
-                let bold_str: String = chars[i + 2..i + 2 + rel_end].iter().collect();
-                job.append(
-                    &bold_str,
-                    0.0,
-                    egui::TextFormat {
-                        font_id: FontId::proportional(14.2),
-                        color: Color32::from_rgb(241, 245, 249),
-                        ..Default::default()
-                    },
-                );
-                i = i + 4 + rel_end;
-                continue;
-            }
-        }
-        if chars[i] == '`' {
-            if let Some(rel_end) = chars[i + 1..].iter().position(|&c| c == '`') {
-                flush_plain(&mut job, &mut buf);
-                let code_str: String = chars[i + 1..i + 1 + rel_end].iter().collect();
-                job.append(
-                    &code_str,
-                    0.0,
-                    egui::TextFormat {
-                        font_id: FontId::monospace(12.8),
-                        color: Color32::from_rgb(94, 234, 212),
-                        background: Color32::from_rgb(20, 30, 38),
-                        ..Default::default()
-                    },
-                );
-                i = i + 2 + rel_end;
-                continue;
-            }
-        }
-        buf.push(chars[i]);
-        i += 1;
-    }
-    flush_plain(&mut job, &mut buf);
-    ui.label(job);
-}
-
-pub fn render_rich_blocks(ui: &mut Ui, markdown: &str, id_salt: &str) {
-    let blocks = parse_rich_blocks(markdown);
-    for (idx, block) in blocks.iter().enumerate() {
-        match block {
-            RichBlock::Heading { level, text } => {
-                ui.add_space(4.0);
-                let size = match level {
-                    1 => 18.0,
-                    2 => 16.5,
-                    _ => 15.0,
-                };
-                ui.label(
-                    RichText::new(text)
-                        .size(size)
-                        .strong()
-                        .color(Color32::from_rgb(240, 246, 252)),
-                );
-                ui.add_space(2.0);
-            }
-            RichBlock::Paragraph(text) => {
-                render_inline_text(ui, text, Color32::from_rgb(214, 222, 235));
-                ui.add_space(4.0);
-            }
-            RichBlock::BulletItem { marker, text } => {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(marker)
-                            .monospace()
-                            .strong()
-                            .color(Color32::from_rgb(20, 184, 166)),
-                    );
-                    ui.vertical(|ui| {
-                        render_inline_text(ui, text, Color32::from_rgb(214, 222, 235));
-                    });
-                });
-                ui.add_space(2.0);
-            }
-            RichBlock::CodeBlock { lang, code } => {
-                ui.add_space(3.0);
-                Frame::none()
-                    .fill(Color32::from_rgb(13, 16, 23))
-                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(42, 50, 65)))
-                    .rounding(Rounding::same(6.0))
-                    .inner_margin(Margin::same(8.0))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let title = if lang.is_empty() { "schematic / code" } else { lang.as_str() };
-                            ui.label(
-                                RichText::new(title)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(Color32::from_rgb(148, 163, 184)),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("Copy").clicked() {
-                                    ui.output_mut(|o| o.copied_text = code.clone());
-                                }
-                            });
-                        });
-                        ui.separator();
-                        ScrollArea::horizontal()
-                            .id_salt(format!("{id_salt}_code_{idx}"))
-                            .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(code)
-                                            .monospace()
-                                            .size(12.5)
-                                            .color(Color32::from_rgb(203, 213, 225)),
-                                    )
-                                    .wrap_mode(egui::TextWrapMode::Extend),
-                                );
-                            });
-                    });
-                ui.add_space(4.0);
-            }
-        }
-    }
 }
 
 #[cfg(test)]
