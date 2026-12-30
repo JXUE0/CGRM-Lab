@@ -125,7 +125,11 @@ pub fn compare(text: &str, results: &[Known], question: &[Written]) -> NumberChe
         .collect();
     let mut check = NumberCheck::default();
     for number in scan(text).iter().filter(|n| n.is_worth_comparing()) {
-        let copied = question.iter().flat_map(Written::si).any(|(value, dims)| number.matches(&Known { value, dims }));
+        let copied = question.iter().flat_map(Written::si).any(|(value, dims)| match dims {
+            Some(_) => number.matches(&Known { value, dims }),
+            // Without a unit there is nothing to convert.
+            None => number.shows(value),
+        });
         if copied {
             check.from_question += 1;
         } else if results.iter().chain(&constants).any(|k| number.matches(k)) {
@@ -390,6 +394,9 @@ pub fn scan(text: &str) -> Vec<Written> {
     let c = normalize(text);
     let mut s = Scanner { c: &c, i: 0 };
     let mut out: Vec<Written> = Vec::new();
+    // How many numbers of a list, such as `1, 2, 3 s`, wait for the unit of the last one.
+    let mut in_list = 0;
+    let mut last_end = 0;
     // Set after `±`, when the first number takes the unit written after the second.
     let mut waits_for_unit = false;
     while s.i < c.len() {
@@ -436,6 +443,17 @@ pub fn scan(text: &str) -> Vec<Written> {
         if negative {
             shown.insert(0, '-');
         }
+        let between = &c[last_end..start];
+        let goes_on = between.contains(&',') && between.iter().all(|c| matches!(c, ',' | ' ' | '\u{202f}'));
+        in_list = if goes_on { in_list } else { 0 };
+        if let Some((_, u)) = &unit {
+            let n = out.len();
+            out[n - in_list.min(n)..].iter_mut().for_each(|w| w.unit = Some(*u));
+            in_list = 0;
+        } else {
+            in_list += 1;
+        }
+        last_end = s.i;
         let mut ahead = s.i;
         while matches!(s.at(ahead), ' ' | '\u{202f}') {
             ahead += 1;
@@ -528,6 +546,14 @@ mod tests {
         for text in ["299,792,458 m/s", "299\u{202f}792\u{202f}458 m/s", "2.998·10⁸ m/s", "2.998e8 m/s", "299.792.458 m/s", "515 m/s", "0.515 km/s"] {
             assert!(compare(text, &known, &[]).unmatched.is_empty(), "{text}");
         }
+    }
+
+    #[test]
+    fn a_list_shares_its_unit() {
+        let question = scan("t = 1, 2, 3, 4 s and d = 2.1, 3.9 m");
+        assert_eq!(compare("7.2 km/h", &[], &question).unmatched, ["7.2 km/h"]);
+        assert_eq!(compare("2.0 s, 210 cm and 3.9 m", &[], &question).from_question, 3);
+        assert_eq!(compare("4.0 m", &[], &question).unmatched, ["4.0 m"]);
     }
 
     #[test]

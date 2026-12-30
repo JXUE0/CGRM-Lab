@@ -120,7 +120,7 @@ mod tests {
             {"op": "eval", "code": "T = 2*pi*sqrt(L/g_0)"}
         ]))];
         let question = "A pendulum of L = 145 +/- 0.4 cm. Period?";
-        let right = check_reply("The period is T = 2.4161 ± 0.0033 s.", &trace, question);
+        let right = check_reply("The period is T = 2.4160 ± 0.0033 s.", &trace, question);
         assert_eq!((right.from_engine, right.unmatched.len(), right.assumed.len()), (2, 0, 0), "{right:?}");
         let wrong = check_reply("The period is T = 2.46 s.", &trace, question);
         assert_eq!(wrong.unmatched, ["2.46 s"]);
@@ -132,7 +132,7 @@ mod tests {
         let trace = [step(json!([
             {"op": "assert", "s": "T", "r": "v", "o": 25, "unit": "degC"},
             {"op": "assert", "s": "M", "r": "v", "o": 0.028, "unit": "kg/mol"},
-            {"op": "eval", "code": "sqrt(3*8.314*T/M)"}
+            {"op": "eval", "code": "3*8.314*T/M"}
         ]))];
         assert_eq!(check_reply("", &trace, "RMS speed of N2 at 25 °C").assumed, ["M = 0.028 kg/mol", "8.314"]);
     }

@@ -1,7 +1,7 @@
 // Opens the real app on Windows, answers it as a model would, and looks at what the window shows.
 //   node tests/window.mjs path/to/cgrm-lab.exe folder-for-screenshots
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -61,10 +61,13 @@ writeFileSync(
     proxy_port: 8765,
   })
 );
+// Windows ignores the variable below when the app runs as administrator, as it does in CI, which sets the same
+// flag in the registry.
 const app = spawn(exe, {
   env: { ...process.env, APPDATA: home, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${DEBUG_PORT}` },
   stdio: "inherit",
 });
+app.on("exit", (code) => console.log(`The app ended with code ${code}.`));
 
 async function connect() {
   for (let i = 0; i < 60; i++) {
@@ -77,7 +80,9 @@ async function connect() {
     }
     await pause(1000);
   }
-  throw new Error("The window did not open.");
+  const list = "Get-CimInstance Win32_Process | ? Name -match 'cgrm|webview' | % { $_.Name + ' ' + $_.CommandLine }";
+  console.log(spawnSync("powershell", ["-NoProfile", "-Command", list], { encoding: "utf8" }).stdout);
+  throw new Error("The window did not open, or it doesn't accept the test's connection.");
 }
 
 try {
