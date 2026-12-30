@@ -8,7 +8,7 @@ use crate::coprocessor::{Coprocessor, TurnContext};
 
 /// Mistakes that small models make when they write commands.
 const RULES: &str = "\
-Declare each quantity of the question with assert, then write ONE eval with the formula that it asks for.\n\
+Declare each quantity of the question with assert, then write one eval with its formula for each result that it asks for.\n\
 - Copy numbers and units as the question gives them. CGRM converts them, so NEVER write a conversion factor such as 1000, 60 or 3600.\n\
 - \"err\" only when the question gives an uncertainty. CGRM adds the uncertainty to every result, so NEVER write a formula for it.\n\
 - \"unit\" only when the question gives one. Leave it out for plain numbers, counts and money.\n\
