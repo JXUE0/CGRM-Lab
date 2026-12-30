@@ -9,7 +9,7 @@
 
 > **CGRM Ecosystem:** [`JXUE0/CGRM`](https://github.com/JXUE0/CGRM) (Headless Rust `cgrm` Engine & Crate) · [`JXUE0/CGRM-Canvas`](https://github.com/JXUE0/CGRM-Canvas) (Deterministic Math Image Synthesis) · [`JXUE0/CGRM-Sci-LoRA`](https://github.com/JXUE0/CGRM-Sci-LoRA) (3B Scientific LoRA Adapter)
 
-**CGRM-Lab v0.2** is a lightweight desktop studio powered by **Tauri v2** and a **100% pure-Rust deterministic backend** (zero Python, zero Node bundler required). It connects to **any OpenAI-compatible LLM** (Foundry Local, Ollama, `llama.cpp`, vLLM, OpenRouter, OpenAI) and acts as a transparent **CGRM backpack/harness**—keeping the core engine repos free of UI code.
+**CGRM-Lab v0.2** is a lightweight desktop studio powered by **Tauri v2** and a **100% pure-Rust deterministic backend** (zero Python, zero Node bundler required). It connects to **any OpenAI-compatible LLM** (Foundry Local, Ollama, `llama.cpp`, OpenCode Zen, vLLM, OpenRouter, OpenAI) and acts as a transparent **CGRM backpack/harness**—keeping the core engine repos free of UI code.
 
 > Looking for the ultra-minimal `egui/eframe` build (`v0.1.0`)? It is preserved on branch [`legacy/egui`](https://github.com/JXUE0/CGRM-Lab/tree/legacy/egui).
 
@@ -24,6 +24,29 @@
 - **Strict Zero-Eval Sandbox & Permissions Inspector:** Click **`Sandbox: Strict`** in the top bar to inspect exact isolation boundaries (`Shell: BLOCKED`, `Dynamic eval(): BLOCKED`, `FS Read: NONE`, `FS Write: Manual PNG & local sessions only`).
 - **Honest Per-Turn Telemetry & On-Demand A/B Compare:** Every reply shows **`CGRM USED · ...`**, **`PASSIVE · CGRM Bypassed`**, **`OFF · Unassisted`**, or **`COMPILER TRUNCATED`** alongside cumulative `prompt / completion / total` token usage across all rounds. Run **`Compare A/B`** to benchmark Unassisted vs CGRM side-by-side with honest token deltas.
 - **Optional Loopback Proxy (`127.0.0.1:8765/v1`):** Start/stop an OpenAI-compatible local loopback proxy with strict `Host`/`Origin` checks, shared live module toggles, and real-time telemetry updates.
+
+---
+
+## Level-2 `CGRM-Canvas` Showcase (`1920×1080` · Pure-Rust `rayon` Engine)
+
+The four Full HD (`1920×1080`) figures below were **compiled strictly as mathematical `<cgrm>` DSL by a frontier LLM (Antigravity / AGY — zero diffusion model)** and rendered directly by `CGRM-Lab`'s embedded Rust engine ([`src/canvas_dsl.rs`](src/canvas_dsl.rs)) with 100% bit-exact `SHA-256` parity:
+
+| RC Low-Pass Filter + Exact `τ = 0.47 s` Curve (`1,556 BPE tok` · `677.6 ms`) | Simple Pendulum FBD + RSS Error (`1,219 BPE tok` · `509.7 ms`) |
+| :---: | :---: |
+| ![RC Low-Pass Filter 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_rc_circuit_1080p.png) | ![Simple Pendulum FBD 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_pendulum_fbd_1080p.png) |
+
+| Solar System + Kepler 3rd Law (`1,029 BPE tok` · `499.8 ms`) | Procedural `fbm` Mountain & Ocean Horizon (`924 BPE tok` · `602.3 ms`) |
+| :---: | :---: |
+| ![Solar System Kepler 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_solar_kepler_1080p.png) | ![Procedural fbm Horizon 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_procedural_fbm_1080p.png) |
+
+| Scene (`1920×1080`) | Compiler | Shader DSL (`Qwen2.5 BPE`) | Full `<cgrm>` JSON (incl. `labels` + `Sci`) | CPU `1080p` Time | Compression vs `1080p` / `4K` | `SHA-256` |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **1. RC Filter + `τ = 0.47 s`** | AGY (Frontier LLM) | `1,043 tok` (`1,519 B`) | **`1,556 tok`** (`2,538 B`) | `677.6 ms` | `2,451×` / `9,804×` | `016e14ddf24bbd3a` |
+| **2. Pendulum FBD + Vectors** | AGY (Frontier LLM) | `784 tok` (`1,088 B`) | **`1,219 tok`** (`1,914 B`) | `509.7 ms` | `3,250×` / `13,001×` | `a04c9e37a6a8f35a` |
+| **3. Solar System + Kepler** | AGY (Frontier LLM) | `730 tok` (`1,010 B`) | **`1,029 tok`** (`1,591 B`) | `499.8 ms` | `3,910×` / `15,640×` | `d98d80412e32e01f` |
+| **4. Procedural `fbm` Horizon** | AGY (Frontier LLM) | `810 tok` (`1,190 B`) | **`924 tok`** (`1,426 B`) | `602.3 ms` | `4,362×` / `17,450×` | `1f645fc0ac2fbf1e` |
+
+To give fast local 7B models the same one-shot `Sci + Canvas` compilation capability, see **[`JXUE0/CGRM-Sci-LoRA`](https://github.com/JXUE0/CGRM-Sci-LoRA)** (`CGRM-Unified-LoRA v2` on `Qwen2.5-Coder-7B-Instruct`).
 
 ---
 
