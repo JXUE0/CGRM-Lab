@@ -181,6 +181,42 @@ fn delete_session_cmd(state: State<'_, AppState>, id: String) -> Vec<ChatSession
 }
 
 #[tauri::command]
+fn delete_turn_cmd(
+    state: State<'_, AppState>,
+    session_id: String,
+    turn_index: usize,
+) -> Result<Value, String> {
+    let mut list = state.sessions.lock().unwrap();
+    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
+        if turn_index < sess.turns.len() {
+            sess.turns.remove(turn_index);
+            if sess.turns.is_empty() {
+                sess.title = "New scientific board".into();
+                delete_session(&sess.id);
+            } else {
+                save_session(sess)?;
+            }
+            let board = build_session_board(&sess.turns);
+            return Ok(json!({"session": sess.clone(), "board": board}));
+        }
+    }
+    Err("Turn not found.".into())
+}
+
+#[tauri::command]
+fn clear_session_cmd(state: State<'_, AppState>, session_id: String) -> Result<Value, String> {
+    let mut list = state.sessions.lock().unwrap();
+    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
+        sess.turns.clear();
+        sess.title = "New scientific board".into();
+        delete_session(&sess.id);
+        let board = build_session_board(&sess.turns);
+        return Ok(json!({"session": sess.clone(), "board": board}));
+    }
+    Err("Session not found.".into())
+}
+
+#[tauri::command]
 fn toggle_compare_context_cmd(
     state: State<'_, AppState>,
     session_id: String,
@@ -558,8 +594,8 @@ fn persist_turn_to_state(
 fn main() {
     let config = load_config();
     let mut sessions = load_sessions();
-    if sessions.is_empty() {
-        sessions.push(new_session());
+    if sessions.is_empty() || !sessions[0].turns.is_empty() {
+        sessions.insert(0, new_session());
     }
     let proxy_state = Arc::new(RwLock::new(SharedProxyState {
         endpoint: config.endpoint.clone(),
@@ -582,6 +618,8 @@ fn main() {
             save_app_config,
             create_session_cmd,
             delete_session_cmd,
+            delete_turn_cmd,
+            clear_session_cmd,
             toggle_compare_context_cmd,
             get_session_board,
             render_canvas_preview,

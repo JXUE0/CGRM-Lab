@@ -93,6 +93,7 @@ const dom = {
   zoomReadout: el("zoomReadout"),
   btnBoardFit: el("btnBoardFit"),
   btnBoardReset: el("btnBoardReset"),
+  btnBoardClear: el("btnBoardClear"),
 
   chatView: el("chatView"),
   chatScroll: el("chatScroll"),
@@ -677,13 +678,52 @@ function renderBoard() {
     headLeft.appendChild(sub);
     head.appendChild(headLeft);
 
-    if (node.status && node.kind === "prompt") {
-      head.appendChild(buildStatusBadge(node.status));
+    if (node.kind === "prompt") {
+      const right = document.createElement("div");
+      right.className = "card-head-right";
+      if (node.status) {
+        right.appendChild(buildStatusBadge(node.status));
+      }
+      const rerunBtn = document.createElement("button");
+      rerunBtn.className = "card-action-btn";
+      rerunBtn.title = "Re-run this prompt";
+      rerunBtn.textContent = "↻";
+      rerunBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      rerunBtn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        sendPrompt(node.body, false);
+      });
+      const delBtn = document.createElement("button");
+      delBtn.className = "card-action-btn danger";
+      delBtn.title = "Remove this lesson from the board";
+      delBtn.textContent = "×";
+      delBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+      delBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        try {
+          const res = await invokeCmd("delete_turn_cmd", {
+            sessionId: state.activeSessionId,
+            turnIndex: node.turn_index,
+          });
+          const idx = state.sessions.findIndex((s) => s.id === res.session.id);
+          if (idx >= 0) state.sessions[idx] = res.session;
+          state.board = res.board;
+          renderSessionsList();
+          syncTogglesAndTelemetry();
+          renderBoard();
+          renderChat();
+        } catch (err) {
+          showToast(`Failed to remove card: ${err}`, true);
+        }
+      });
+      right.appendChild(rerunBtn);
+      right.appendChild(delBtn);
+      head.appendChild(right);
     }
 
     // Drag card by header
     head.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0) return;
+      if (e.button !== 0 || e.target.closest("button")) return;
       e.stopPropagation();
       card.classList.add("dragging");
       head.setPointerCapture(e.pointerId);
@@ -708,9 +748,13 @@ function renderBoard() {
         card.classList.remove("dragging");
         head.removeEventListener("pointermove", onMove);
         head.removeEventListener("pointerup", onUp);
+        head.removeEventListener("pointercancel", onUp);
+        head.removeEventListener("lostpointercapture", onUp);
       };
       head.addEventListener("pointermove", onMove);
       head.addEventListener("pointerup", onUp);
+      head.addEventListener("pointercancel", onUp);
+      head.addEventListener("lostpointercapture", onUp);
     });
 
     card.appendChild(head);
@@ -1515,9 +1559,19 @@ function setupBoardPanZoom() {
       dom.boardViewport.classList.remove("panning");
       dom.boardViewport.removeEventListener("pointermove", onMove);
       dom.boardViewport.removeEventListener("pointerup", onUp);
+      dom.boardViewport.removeEventListener("pointercancel", onUp);
+      dom.boardViewport.removeEventListener("lostpointercapture", onUp);
     };
     dom.boardViewport.addEventListener("pointermove", onMove);
     dom.boardViewport.addEventListener("pointerup", onUp);
+    dom.boardViewport.addEventListener("pointercancel", onUp);
+    dom.boardViewport.addEventListener("lostpointercapture", onUp);
+  });
+
+  // Double-click empty blackboard to jump directly into typing
+  dom.boardViewport.addEventListener("dblclick", (e) => {
+    if (e.target.closest(".board-card")) return;
+    dom.promptInput.focus();
   });
 
   dom.boardViewport.addEventListener(
@@ -1680,6 +1734,7 @@ function wireEvents() {
     state.sessions.unshift(s);
     state.activeSessionId = s.id;
     await refreshActiveSessionViews();
+    dom.promptInput.focus();
   });
 
   // Board zoom & layout controls
@@ -1696,6 +1751,29 @@ function wireEvents() {
     if (state.activeSessionId) delete state.customNodePos[state.activeSessionId];
     renderBoard();
     setTimeout(fitBoardToView, 60);
+  });
+  dom.btnBoardClear.addEventListener("click", async () => {
+    if (!state.activeSessionId) return;
+    try {
+      const res = await invokeCmd("clear_session_cmd", { sessionId: state.activeSessionId });
+      const idx = state.sessions.findIndex((s) => s.id === res.session.id);
+      if (idx >= 0) state.sessions[idx] = res.session;
+      state.board = res.board;
+      renderSessionsList();
+      syncTogglesAndTelemetry();
+      renderBoard();
+      renderChat();
+      dom.promptInput.focus();
+    } catch (err) {
+      showToast(`Clear failed: ${err}`, true);
+    }
+  });
+
+  // Click anywhere in composer box focuses the prompt textarea
+  document.querySelector(".composer-box")?.addEventListener("click", (e) => {
+    if (!e.target.closest("button, select, option")) {
+      dom.promptInput.focus();
+    }
   });
 
   // Composer & Coprocessor pills
@@ -1854,6 +1932,7 @@ async function init() {
   await refreshActiveSessionViews();
   syncConnectionUi();
   probeCurrentEndpoint(false);
+  dom.promptInput.focus();
 }
 
 init().catch((err) => {
