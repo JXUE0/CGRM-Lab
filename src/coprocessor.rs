@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
-use crate::sci_module::CgrmSciModule;
+use crate::sci_module::{CgrmSciModule, WORKED};
 
 pub const PREVIEW_WIDTH: u32 = 480;
 pub const PREVIEW_HEIGHT: u32 = 270;
@@ -227,6 +227,8 @@ impl ModuleRegistry {
             examples.push(format!("Example (math): <cgrm>{EXAMPLE}</cgrm>"));
             if data {
                 examples.push(format!("Example (data): <cgrm>{DATA_EXAMPLE}</cgrm>"));
+            } else {
+                examples.extend(WORKED.iter().map(|(q, c)| format!("Question: {q}\n<cgrm>{c}</cgrm>")));
             }
         }
         if active_ids.contains(&"sci") && active_ids.contains(&"canvas") && asks_for_plot(prompt) {
@@ -303,7 +305,7 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let ids = ["sci", "canvas"];
         let plain = reg.build_system_prompt(&["sci"], "Compute 2+2");
-        assert!(plain.contains("case-sensitive") && !plain.contains("fit_line") && !plain.contains("figure"));
+        assert!(plain.contains("case-sensitive") && plain.contains(WORKED[0].1) && !plain.contains("fit_line") && !plain.contains("figure"));
         let data = reg.build_system_prompt(&ids, "Fit a line to these measurements and plot them");
         assert!(data.contains("fit_line") && data.contains("residuals(f)") && data.contains(DATA_EXAMPLE));
     }
