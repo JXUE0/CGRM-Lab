@@ -13,13 +13,11 @@ use serde_json::{json, Value};
 
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
-use crate::llm_client::{
-    chat_completion, chat_completion_stream, ChatMsg, EndpointConfig, TokenUsage,
-};
+use crate::llm_client::{chat_completion_stream_ex, ChatMsg, EndpointConfig, TokenUsage};
 
 const MAX_TOOL_ROUNDS: usize = 3;
-const COMPILER_MAX_TOKENS: u32 = 900;
-const FINAL_MAX_TOKENS: u32 = 1400;
+const COMPILER_MAX_TOKENS: u32 = 2048;
+const FINAL_MAX_TOKENS: u32 = 1600;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnStatus {
@@ -52,6 +50,8 @@ pub struct TurnOutcome {
     pub canvas_labels: Vec<CanvasLabel>,
     pub canvas_render: Option<CanvasRender>,
     pub canvas_scalars: HashMap<String, f64>,
+    pub thinking: String,
+    pub process_log: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -65,7 +65,13 @@ pub struct CompareOutcome {
 #[derive(Debug)]
 pub enum ProgressEvent {
     StatusText(String),
+    ProcessStep(String),
+    ThinkingDelta(String),
     StreamDelta(String),
+    LiveMath(Value),
+    LiveCanvas {
+        render: CanvasRender,
+    },
     CompareDelta { is_on: bool, text: String },
     TurnDone(Result<TurnOutcome, String>),
     CompareDone(Result<CompareOutcome, String>),
@@ -121,15 +127,25 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             role: "user".into(),
             content: prompt.to_string(),
         });
-        let status = if toggles.mode == RoutingMode::Off {
-            on_event(ProgressEvent::StatusText("Running baseline LLM (CGRM Off)...".into()));
-            TurnStatus::OffUnassisted
+        let (status, step_msg) = if toggles.mode == RoutingMode::Off {
+            (
+                TurnStatus::OffUnassisted,
+                "Router: OFF — running unassisted baseline LLM".to_string(),
+            )
         } else {
-            on_event(ProgressEvent::StatusText("Passive fast-path (CGRM bypassed, 0 overhead)...".into()));
-            TurnStatus::PassiveBypassed
+            (
+                TurnStatus::PassiveBypassed,
+                "Router: Passive fast-path (no math/canvas needed, 0 overhead)".to_string(),
+            )
         };
-        let comp = chat_completion_stream(cfg, &msgs, FINAL_MAX_TOKENS, cancel, |delta| {
-            on_event(ProgressEvent::StreamDelta(delta.to_string()));
+        on_event(ProgressEvent::StatusText(step_msg.clone()));
+        on_event(ProgressEvent::ProcessStep(step_msg.clone()));
+        let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, &[], cancel, |delta, is_r| {
+            if is_r {
+                on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
+            } else {
+                on_event(ProgressEvent::StreamDelta(delta.to_string()));
+            }
         })?;
         return Ok(TurnOutcome {
             reply: comp.content,
@@ -145,6 +161,8 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             canvas_labels: Vec::new(),
             canvas_render: None,
             canvas_scalars: HashMap::new(),
+            thinking: comp.reasoning,
+            process_log: vec![step_msg],
         });
     }
 
@@ -171,22 +189,52 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     let mut used_sci = false;
     let mut used_canvas = false;
     let mut rounds = 0usize;
+    let mut all_thinking = String::new();
+    let mut process_log: Vec<String> = Vec::new();
+
+    let route_step = format!("Router matched active modules: {}", active_ids.join(" + "));
+    process_log.push(route_step.clone());
+    on_event(ProgressEvent::ProcessStep(route_step));
 
     for round in 1..=MAX_TOOL_ROUNDS {
         rounds = round;
-        on_event(ProgressEvent::StatusText(format!(
-            "Backpack round {round}/{MAX_TOOL_ROUNDS}: compiling to CGRM ({})...",
+        let step_lbl = format!(
+            "Round {round}/{MAX_TOOL_ROUNDS}: thinking & compiling <cgrm> ({})...",
             active_ids.join("+")
-        )));
-        let comp = chat_completion(cfg, &conv, COMPILER_MAX_TOKENS, cancel)?;
+        );
+        process_log.push(step_lbl.clone());
+        on_event(ProgressEvent::StatusText(step_lbl.clone()));
+        on_event(ProgressEvent::ProcessStep(step_lbl));
+
+        let comp = chat_completion_stream_ex(
+            cfg,
+            &conv,
+            COMPILER_MAX_TOKENS,
+            &["</cgrm>"],
+            cancel,
+            |delta, is_r| {
+                if is_r {
+                    on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
+                } else {
+                    // Show compiler stream inside thinking/process preview so user sees <cgrm> forming live
+                    on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
+                }
+            },
+        )?;
+        if !comp.reasoning.is_empty() {
+            if !all_thinking.is_empty() {
+                all_thinking.push('\n');
+            }
+            all_thinking.push_str(&comp.reasoning);
+        }
         total_usage.add(&comp.usage);
         total_llm_ms += comp.latency_ms;
 
         let blocks = extract_cgrm_blocks(&comp.content);
         if blocks.is_empty() {
-            // Detect truncated/empty <cgrm> tag instead of silently treating it as PassiveBypassed
             if comp.content.contains("<cgrm>") {
                 let err = "Compiler emitted an empty or truncated <cgrm> tag.".to_string();
+                process_log.push(format!("Error: {err}"));
                 trace.push(TraceStep {
                     round,
                     raw_block: comp.content.clone(),
@@ -212,9 +260,10 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     canvas_labels,
                     canvas_render,
                     canvas_scalars: ctx.scalars,
+                    thinking: all_thinking,
+                    process_log,
                 });
             }
-            // Model answered directly without invoking CGRM
             if !comp.content.is_empty() {
                 on_event(ProgressEvent::StreamDelta(comp.content.clone()));
             }
@@ -238,6 +287,8 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 canvas_labels,
                 canvas_render,
                 canvas_scalars: ctx.scalars,
+                thinking: all_thinking,
+                process_log,
             });
         }
 
@@ -246,6 +297,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             match parse_cgrm_block_json(b) {
                 Ok(mut cmds) => all_cmds.append(&mut cmds),
                 Err(err) => {
+                    process_log.push(format!("Error: {err}"));
                     trace.push(TraceStep {
                         round,
                         raw_block: b.clone(),
@@ -271,13 +323,17 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                         canvas_labels,
                         canvas_render,
                         canvas_scalars: ctx.scalars,
+                        thinking: all_thinking,
+                        process_log,
                     });
                 }
             }
         }
 
         if all_cmds.is_empty() {
-            // Explicit empty <cgrm>[]</cgrm> -> bypass to clean final streamed answer
+            let s = "Model emitted <cgrm>[]</cgrm> — switching to direct answer.".to_string();
+            process_log.push(s.clone());
+            on_event(ProgressEvent::ProcessStep(s));
             conv.push(ChatMsg {
                 role: "assistant".into(),
                 content: comp.content,
@@ -295,6 +351,13 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         let mut round_canvas_ms = 0.0;
         for cmd in &all_cmds {
             let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
+            if op_name == "canvas" {
+                let draw_msg = "Drawing deterministic 480x270 image on CGRM-Canvas...".to_string();
+                on_event(ProgressEvent::StatusText(draw_msg.clone()));
+                on_event(ProgressEvent::ProcessStep(draw_msg));
+            } else if matches!(op_name, "assert" | "eval") {
+                on_event(ProgressEvent::StatusText("Computing exact float64 / SI verification in CGRM-Sci...".into()));
+            }
             let res = registry.dispatch_command(&mut ctx, &active_ids, cmd);
             let ok = res["ok"].as_bool().unwrap_or(false);
             if !ok {
@@ -306,11 +369,23 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     if let Some(ms) = res.get("render_ms").and_then(|m| m.as_f64()) {
                         round_canvas_ms += ms;
                         total_canvas_ms += ms;
+                        let done_msg = format!("CGRM-Canvas rendered 480x270 in {ms:.1} ms");
+                        process_log.push(done_msg.clone());
+                        on_event(ProgressEvent::ProcessStep(done_msg));
+                    }
+                    if let Some((ref _c, ref _l, ref r)) = ctx.latest_canvas {
+                        on_event(ProgressEvent::LiveCanvas {
+                            render: r.clone(),
+                        });
                     }
                 } else if kind != "explain" && matches!(op_name, "assert" | "eval" | "query" | "state") {
                     used_sci = true;
                     if matches!(kind, "dual" | "scalar" | "bool") {
                         verified_math = Some(res.clone());
+                        on_event(ProgressEvent::LiveMath(res.clone()));
+                        let m_msg = format!("CGRM-Sci verified {kind} result");
+                        process_log.push(m_msg.clone());
+                        on_event(ProgressEvent::ProcessStep(m_msg));
                     }
                 }
             }
@@ -331,6 +406,9 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         });
         let res_json = serde_json::to_string(&step_results).unwrap_or_else(|_| "[]".into());
         if had_error && round < MAX_TOOL_ROUNDS {
+            let retry_msg = format!("Guardrail triggered in round {round} — requesting self-correction...");
+            process_log.push(retry_msg.clone());
+            on_event(ProgressEvent::ProcessStep(retry_msg));
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
@@ -358,11 +436,24 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     }
 
     // Stream final synthesis turn
-    on_event(ProgressEvent::StatusText("Synthesizing verified response...".into()));
+    let synth_msg = "Writing verified explanation & theory...".to_string();
+    process_log.push(synth_msg.clone());
+    on_event(ProgressEvent::StatusText(synth_msg.clone()));
+    on_event(ProgressEvent::ProcessStep(synth_msg));
     rounds += 1;
-    let final_comp = chat_completion_stream(cfg, &conv, FINAL_MAX_TOKENS, cancel, |delta| {
-        on_event(ProgressEvent::StreamDelta(delta.to_string()));
+    let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, &[], cancel, |delta, is_r| {
+        if is_r {
+            on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
+        } else {
+            on_event(ProgressEvent::StreamDelta(delta.to_string()));
+        }
     })?;
+    if !final_comp.reasoning.is_empty() {
+        if !all_thinking.is_empty() {
+            all_thinking.push('\n');
+        }
+        all_thinking.push_str(&final_comp.reasoning);
+    }
     total_usage.add(&final_comp.usage);
     total_llm_ms += final_comp.latency_ms;
 
@@ -386,6 +477,8 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         canvas_labels,
         canvas_render,
         canvas_scalars: ctx.scalars,
+        thinking: all_thinking,
+        process_log,
     })
 }
 

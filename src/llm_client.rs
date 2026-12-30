@@ -53,6 +53,7 @@ impl TokenUsage {
 #[derive(Debug, Clone)]
 pub struct CompletionResult {
     pub content: String,
+    pub reasoning: String,
     pub usage: TokenUsage,
     pub latency_ms: f64,
 }
@@ -132,6 +133,7 @@ pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
+#[allow(dead_code)]
 pub fn chat_completion(
     cfg: &EndpointConfig,
     messages: &[ChatMsg],
@@ -172,9 +174,16 @@ pub fn chat_completion(
         .and_then(|c| c.as_str())
         .unwrap_or("")
         .to_string();
+    let reasoning = val
+        .pointer("/choices/0/message/reasoning_content")
+        .or_else(|| val.pointer("/choices/0/message/reasoning"))
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
     let usage = parse_usage_obj(&val).unwrap_or_else(|| estimate_usage(messages, &content));
     Ok(CompletionResult {
         content,
+        reasoning,
         usage,
         latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
     })
@@ -187,6 +196,7 @@ fn post_stream_request(
     messages: &[ChatMsg],
     max_tokens: u32,
     include_stream_options: bool,
+    stop: &[&str],
 ) -> Result<ureq::Response, ureq::Error> {
     let mut payload = json!({
         "model": cfg.model,
@@ -198,6 +208,9 @@ fn post_stream_request(
     if include_stream_options {
         payload["stream_options"] = json!({"include_usage": true});
     }
+    if !stop.is_empty() {
+        payload["stop"] = json!(stop);
+    }
     let mut req = agent.post(url).set("Content-Type", "application/json");
     if !cfg.api_key.trim().is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
@@ -205,10 +218,28 @@ fn post_stream_request(
     req.send_json(payload)
 }
 
+#[allow(dead_code)]
 pub fn chat_completion_stream<F: FnMut(&str)>(
     cfg: &EndpointConfig,
     messages: &[ChatMsg],
     max_tokens: u32,
+    cancel: &Arc<AtomicBool>,
+    mut on_delta: F,
+) -> Result<CompletionResult, String> {
+    chat_completion_stream_ex(cfg, messages, max_tokens, &[], cancel, |txt, is_reasoning| {
+        if !is_reasoning {
+            on_delta(txt);
+        }
+    })
+}
+
+/// Streams OpenAI-compatible SSE chunks, separating `reasoning_content` / `<think>...</think>`
+/// (`is_reasoning = true`) from visible `content` (`is_reasoning = false`).
+pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
+    cfg: &EndpointConfig,
+    messages: &[ChatMsg],
+    max_tokens: u32,
+    stop: &[&str],
     cancel: &Arc<AtomicBool>,
     mut on_delta: F,
 ) -> Result<CompletionResult, String> {
@@ -219,11 +250,10 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
     let agent = build_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/chat/completions");
 
-    let resp = match post_stream_request(&agent, cfg, &url, messages, max_tokens, true) {
+    let resp = match post_stream_request(&agent, cfg, &url, messages, max_tokens, true, stop) {
         Ok(r) => r,
         Err(ureq::Error::Status(400 | 422, _)) => {
-            // Automatic fallback for local servers that reject `stream_options`
-            match post_stream_request(&agent, cfg, &url, messages, max_tokens, false) {
+            match post_stream_request(&agent, cfg, &url, messages, max_tokens, false, stop) {
                 Ok(r) => r,
                 Err(ureq::Error::Status(code, r)) => {
                     let txt = r.into_string().unwrap_or_default();
@@ -242,17 +272,34 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
     let content_type = resp.content_type().to_ascii_lowercase();
     if content_type.contains("application/json") {
         let val: Value = resp.into_json().map_err(|e| format!("Invalid JSON response: {e}"))?;
-        let content = val
+        let raw_content = val
             .pointer("/choices/0/message/content")
             .and_then(|c| c.as_str())
             .unwrap_or("")
             .to_string();
-        if !content.is_empty() {
-            on_delta(&content);
+        let mut reasoning = val
+            .pointer("/choices/0/message/reasoning_content")
+            .or_else(|| val.pointer("/choices/0/message/reasoning"))
+            .and_then(|c| c.as_str())
+            .unwrap_or("")
+            .to_string();
+        let (clean_content, inline_think) = split_inline_think(&raw_content);
+        if !inline_think.is_empty() {
+            if !reasoning.is_empty() {
+                reasoning.push('\n');
+            }
+            reasoning.push_str(&inline_think);
         }
-        let usage = parse_usage_obj(&val).unwrap_or_else(|| estimate_usage(messages, &content));
+        if !reasoning.is_empty() {
+            on_delta(&reasoning, true);
+        }
+        if !clean_content.is_empty() {
+            on_delta(&clean_content, false);
+        }
+        let usage = parse_usage_obj(&val).unwrap_or_else(|| estimate_usage(messages, &raw_content));
         return Ok(CompletionResult {
-            content,
+            content: clean_content,
+            reasoning,
             usage,
             latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
         });
@@ -260,8 +307,11 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
 
     let mut reader = BufReader::new(resp.into_reader());
     let mut full = String::new();
+    let mut full_reasoning = String::new();
     let mut usage: Option<TokenUsage> = None;
     let mut line = String::new();
+    let mut in_think_tag = false;
+    let mut tag_buf = String::new();
 
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -293,10 +343,82 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
             if let Some(u) = parse_usage_obj(&val) {
                 usage = Some(u);
             }
+            if let Some(rdelta) = val
+                .pointer("/choices/0/delta/reasoning_content")
+                .or_else(|| val.pointer("/choices/0/delta/reasoning"))
+                .and_then(|c| c.as_str())
+            {
+                if !rdelta.is_empty() {
+                    full_reasoning.push_str(rdelta);
+                    on_delta(rdelta, true);
+                }
+            }
             if let Some(delta) = val.pointer("/choices/0/delta/content").and_then(|c| c.as_str()) {
                 if !delta.is_empty() {
-                    full.push_str(delta);
-                    on_delta(delta);
+                    tag_buf.push_str(delta);
+                    loop {
+                        if !in_think_tag {
+                            if let Some(pos) = tag_buf.find("<think>") {
+                                let before = &tag_buf[..pos];
+                                if !before.is_empty() {
+                                    full.push_str(before);
+                                    on_delta(before, false);
+                                }
+                                tag_buf.drain(..pos + 7);
+                                in_think_tag = true;
+                            } else if let Some(lt_pos) = tag_buf.rfind('<') {
+                                let tail = &tag_buf[lt_pos..];
+                                if "<think>".starts_with(tail) {
+                                    if lt_pos > 0 {
+                                        let emit = tag_buf[..lt_pos].to_string();
+                                        full.push_str(&emit);
+                                        on_delta(&emit, false);
+                                        tag_buf.drain(..lt_pos);
+                                    }
+                                    break;
+                                } else {
+                                    let emit = std::mem::take(&mut tag_buf);
+                                    full.push_str(&emit);
+                                    on_delta(&emit, false);
+                                    break;
+                                }
+                            } else {
+                                let emit = std::mem::take(&mut tag_buf);
+                                full.push_str(&emit);
+                                on_delta(&emit, false);
+                                break;
+                            }
+                        } else if let Some(pos) = tag_buf.find("</think>") {
+                            let think_part = &tag_buf[..pos];
+                            if !think_part.is_empty() {
+                                full_reasoning.push_str(think_part);
+                                on_delta(think_part, true);
+                            }
+                            tag_buf.drain(..pos + 8);
+                            in_think_tag = false;
+                        } else if let Some(lt_pos) = tag_buf.rfind('<') {
+                            let tail = &tag_buf[lt_pos..];
+                            if "</think>".starts_with(tail) {
+                                if lt_pos > 0 {
+                                    let emit = tag_buf[..lt_pos].to_string();
+                                    full_reasoning.push_str(&emit);
+                                    on_delta(&emit, true);
+                                    tag_buf.drain(..lt_pos);
+                                }
+                                break;
+                            } else {
+                                let emit = std::mem::take(&mut tag_buf);
+                                full_reasoning.push_str(&emit);
+                                on_delta(&emit, true);
+                                break;
+                            }
+                        } else {
+                            let emit = std::mem::take(&mut tag_buf);
+                            full_reasoning.push_str(&emit);
+                            on_delta(&emit, true);
+                            break;
+                        }
+                    }
                     if cancel.load(Ordering::Relaxed) {
                         drop(reader);
                         return Err("Cancelled by user.".into());
@@ -306,12 +428,44 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
         }
     }
 
-    let final_usage = usage.unwrap_or_else(|| estimate_usage(messages, &full));
+    if !tag_buf.is_empty() {
+        if in_think_tag {
+            full_reasoning.push_str(&tag_buf);
+            on_delta(&tag_buf, true);
+        } else {
+            full.push_str(&tag_buf);
+            on_delta(&tag_buf, false);
+        }
+    }
+
+    let combined_for_est = format!("{full_reasoning}{full}");
+    let final_usage = usage.unwrap_or_else(|| estimate_usage(messages, &combined_for_est));
     Ok(CompletionResult {
         content: full,
+        reasoning: full_reasoning,
         usage: final_usage,
         latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
     })
+}
+
+fn split_inline_think(raw: &str) -> (String, String) {
+    let mut visible = String::new();
+    let mut think = String::new();
+    let mut rest = raw;
+    while let Some(s) = rest.find("<think>") {
+        visible.push_str(&rest[..s]);
+        let after = &rest[s + 7..];
+        if let Some(e) = after.find("</think>") {
+            think.push_str(&after[..e]);
+            rest = &after[e + 8..];
+        } else {
+            think.push_str(after);
+            rest = "";
+            break;
+        }
+    }
+    visible.push_str(rest);
+    (visible.trim().to_string(), think.trim().to_string())
 }
 
 #[cfg(test)]
@@ -483,5 +637,37 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let models = fetch_models(&cfg).expect("models");
         assert_eq!(models, vec!["qwen3.5-9b", "llama-3.1-8b"]);
+    }
+
+    #[test]
+    fn test_sse_streaming_reasoning_and_inline_think() {
+        let base = spawn_mock_server(|_| {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Step 1: plan\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<think>inner</think>Final answer\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        });
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut r_out = String::new();
+        let mut c_out = String::new();
+        let res = chat_completion_stream_ex(
+            &cfg,
+            &[ChatMsg { role: "user".into(), content: "hi".into() }],
+            128,
+            &[],
+            &cancel,
+            |txt, is_r| if is_r { r_out.push_str(txt) } else { c_out.push_str(txt) },
+        )
+        .expect("stream ex");
+        assert_eq!(c_out, "Final answer");
+        assert!(r_out.contains("Step 1: plan") && r_out.contains("inner"));
+        assert_eq!(res.content, "Final answer");
     }
 }

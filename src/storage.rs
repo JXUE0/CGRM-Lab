@@ -50,6 +50,10 @@ pub struct StoredTurn {
     pub canvas_scalars: HashMap<String, f64>,
     #[serde(default)]
     pub canvas_labels: Vec<CanvasLabel>,
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
+    pub process_log: Vec<String>,
     pub compare_off_reply: Option<String>,
     pub compare_off_usage: Option<TokenUsage>,
     pub compare_total_delta_pct: Option<f64>,
@@ -253,6 +257,8 @@ mod tests {
                 canvas_sha256: None,
                 canvas_scalars: HashMap::new(),
                 canvas_labels: Vec::new(),
+                thinking: String::new(),
+                process_log: Vec::new(),
                 compare_off_reply: None,
                 compare_off_usage: None,
                 compare_total_delta_pct: None,

@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{
     self, Align, Color32, ColorImage, Context, Frame, Layout, Margin, RichText, Rounding,
@@ -165,11 +165,16 @@ pub struct CgrmLabApp {
 
     registry: Arc<ModuleRegistry>,
     is_running: bool,
+    run_started_at: Option<Instant>,
     status_banner: String,
     cancel_flag: Arc<AtomicBool>,
     turn_rx: Option<Receiver<ProgressEvent>>,
     streaming_user_prompt: String,
     streaming_reply: String,
+    live_process_steps: Vec<String>,
+    live_thinking: String,
+    live_math: Option<serde_json::Value>,
+    live_canvas_preview: Option<(TextureHandle, f64, String)>,
     streaming_compare_mode: bool,
     streaming_compare_off: String,
     streaming_compare_on: String,
@@ -246,11 +251,16 @@ impl CgrmLabApp {
             show_permissions_modal: false,
             registry: Arc::new(ModuleRegistry::default_scientific()),
             is_running: false,
+            run_started_at: None,
             status_banner: String::new(),
             cancel_flag: Arc::new(AtomicBool::new(false)),
             turn_rx: None,
             streaming_user_prompt: String::new(),
             streaming_reply: String::new(),
+            live_process_steps: Vec::new(),
+            live_thinking: String::new(),
+            live_math: None,
+            live_canvas_preview: None,
             streaming_compare_mode: false,
             streaming_compare_off: String::new(),
             streaming_compare_on: String::new(),
@@ -352,8 +362,13 @@ impl CgrmLabApp {
         self.sync_proxy_state(true);
         self.prompt_input.clear();
         self.is_running = true;
+        self.run_started_at = Some(Instant::now());
         self.streaming_user_prompt = prompt.clone();
         self.streaming_reply.clear();
+        self.live_process_steps.clear();
+        self.live_thinking.clear();
+        self.live_math = None;
+        self.live_canvas_preview = None;
         self.streaming_compare_mode = compare;
         self.streaming_compare_off.clear();
         self.streaming_compare_on.clear();
@@ -406,9 +421,14 @@ impl CgrmLabApp {
     fn cancel_active(&mut self) {
         self.cancel_flag.store(true, Ordering::Relaxed);
         self.is_running = false;
+        self.run_started_at = None;
         self.turn_rx = None;
         self.streaming_user_prompt.clear();
         self.streaming_reply.clear();
+        self.live_process_steps.clear();
+        self.live_thinking.clear();
+        self.live_math = None;
+        self.live_canvas_preview = None;
         self.streaming_compare_off.clear();
         self.streaming_compare_on.clear();
         self.status_banner = "Request cancelled.".into();
@@ -556,7 +576,20 @@ impl CgrmLabApp {
                 match rx.try_recv() {
                     Ok(ev) => match ev {
                         ProgressEvent::StatusText(s) => self.status_banner = s,
+                        ProgressEvent::ProcessStep(s) => self.live_process_steps.push(s),
+                        ProgressEvent::ThinkingDelta(d) => self.live_thinking.push_str(&d),
                         ProgressEvent::StreamDelta(d) => self.streaming_reply.push_str(&d),
+                        ProgressEvent::LiveMath(v) => self.live_math = Some(v),
+                        ProgressEvent::LiveCanvas { render, .. } => {
+                            let img = ColorImage::from_rgba_unmultiplied(
+                                [render.width as usize, render.height as usize],
+                                &render.rgba,
+                            );
+                            let key = format!("live_sha_{}", render.sha256);
+                            let tex = ctx.load_texture(&key, img, TextureOptions::LINEAR);
+                            let sha_short: String = render.sha256.chars().take(14).collect();
+                            self.live_canvas_preview = Some((tex, render.render_ms, sha_short));
+                        }
                         ProgressEvent::CompareDelta { is_on, text } => {
                             if is_on {
                                 self.streaming_compare_on.push_str(&text);
@@ -587,6 +620,7 @@ impl CgrmLabApp {
 
         if finished {
             self.is_running = false;
+            self.run_started_at = None;
             self.turn_rx = None;
             if disconnected_err && turn_result.is_none() && compare_result.is_none() {
                 self.status_banner = "Worker thread exited unexpectedly.".into();
@@ -619,6 +653,8 @@ impl CgrmLabApp {
                             canvas_sha256: out.canvas_render.map(|r| r.sha256),
                             canvas_scalars: out.canvas_scalars,
                             canvas_labels: out.canvas_labels,
+                            thinking: out.thinking,
+                            process_log: out.process_log,
                             compare_off_reply: None,
                             compare_off_usage: None,
                             compare_total_delta_pct: None,
@@ -659,6 +695,8 @@ impl CgrmLabApp {
                             canvas_sha256: cmp.on.canvas_render.map(|r| r.sha256),
                             canvas_scalars: cmp.on.canvas_scalars,
                             canvas_labels: cmp.on.canvas_labels,
+                            thinking: cmp.on.thinking,
+                            process_log: cmp.on.process_log,
                             compare_off_reply: Some(cmp.off.reply),
                             compare_off_usage: Some(cmp.off.usage),
                             compare_total_delta_pct: cmp.total_token_delta_pct,
@@ -675,6 +713,10 @@ impl CgrmLabApp {
             }
             self.streaming_user_prompt.clear();
             self.streaming_reply.clear();
+            self.live_process_steps.clear();
+            self.live_thinking.clear();
+            self.live_math = None;
+            self.live_canvas_preview = None;
             self.streaming_compare_off.clear();
             self.streaming_compare_on.clear();
         }
@@ -749,8 +791,9 @@ impl CgrmLabApp {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 let (dot_col, status_txt) = self.connection_dot_and_text();
+                let filled = !matches!(self.conn_state, ConnectionState::Offline(_));
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("●").color(dot_col).size(13.0));
+                    paint_dot(ui, dot_col, filled);
                     ui.label(RichText::new(status_txt).strong().color(INK_PRIMARY));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.button("Test / Refresh").clicked() {
@@ -920,15 +963,11 @@ impl eframe::App for CgrmLabApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(self.show_left, "☰").clicked() {
+                    if ui.selectable_label(self.show_left, "Menu").clicked() {
                         self.show_left = !self.show_left;
                     }
                     ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("◆")
-                            .size(15.0)
-                            .color(TEAL_ACCENT),
-                    );
+                    paint_diamond(ui, 13.0, TEAL_ACCENT);
                     ui.label(
                         RichText::new("CGRM-Lab")
                             .strong()
@@ -947,7 +986,6 @@ impl eframe::App for CgrmLabApp {
                             self.show_right = !self.show_right;
                         }
                         ui.add_space(6.0);
-                        // Live connection status pill (clickable to open endpoint modal)
                         let (dot_col, _) = self.connection_dot_and_text();
                         let conn_bg = match self.conn_state {
                             ConnectionState::Connected { .. } => GREEN_BG,
@@ -956,13 +994,13 @@ impl eframe::App for CgrmLabApp {
                         };
                         let conn_lbl = match &self.conn_state {
                             ConnectionState::Connected { .. } => format!(
-                                "● {} · {}",
+                                "ON · {} · {}",
                                 short_endpoint_label(&self.config.endpoint.base_url),
                                 self.config.endpoint.model
                             ),
-                            ConnectionState::Checking => "● Checking endpoint...".into(),
+                            ConnectionState::Checking => "Checking endpoint...".into(),
                             ConnectionState::Offline(_) => format!(
-                                "○ Offline ({})",
+                                "OFF · {}",
                                 short_endpoint_label(&self.config.endpoint.base_url)
                             ),
                         };
@@ -1032,8 +1070,9 @@ impl eframe::App for CgrmLabApp {
                     // Compact live connection card
                     panel_card(ui, |ui| {
                         let (dot_col, status_txt) = self.connection_dot_and_text();
+                        let filled = !matches!(self.conn_state, ConnectionState::Offline(_));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("●").color(dot_col).size(11.0));
+                            paint_dot(ui, dot_col, filled);
                             ui.label(RichText::new(status_txt).size(11.2).strong().color(INK_PRIMARY));
                         });
                         ui.label(
@@ -1231,12 +1270,15 @@ impl eframe::App for CgrmLabApp {
                             }
                             if let Some(ref h) = self.proxy_handle {
                                 ui.add_space(3.0);
-                                ui.label(
-                                    RichText::new(format!("● http://127.0.0.1:{}/v1", h.port))
-                                        .monospace()
-                                        .size(11.0)
-                                        .color(GREEN_ONLINE),
-                                );
+                                ui.horizontal(|ui| {
+                                    paint_dot(ui, GREEN_ONLINE, true);
+                                    ui.label(
+                                        RichText::new(format!("http://127.0.0.1:{}/v1", h.port))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(GREEN_ONLINE),
+                                    );
+                                });
                             }
                             if !self.proxy_error.is_empty() {
                                 ui.label(RichText::new(&self.proxy_error).size(11.0).color(RED_ACCENT));
@@ -1387,7 +1429,7 @@ impl eframe::App for CgrmLabApp {
                                             if ui
                                                 .add(
                                                     egui::Button::new(
-                                                        RichText::new("Send ↑").strong().size(12.5).color(BG_APP),
+                                                        RichText::new("Send").strong().size(12.5).color(BG_APP),
                                                     )
                                                     .fill(TEAL_ACCENT)
                                                     .rounding(Rounding::same(12.0)),
@@ -1412,7 +1454,7 @@ impl eframe::App for CgrmLabApp {
                                         } else if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new("Cancel ■").strong().size(12.0).color(INK_PRIMARY),
+                                                    RichText::new("Stop").strong().size(12.0).color(INK_PRIMARY),
                                                 )
                                                 .fill(RED_BG)
                                                 .stroke(Stroke::new(1.0_f32, RED_ACCENT))
@@ -1423,12 +1465,11 @@ impl eframe::App for CgrmLabApp {
                                             self.cancel_active();
                                         }
 
-                                        // Direct model switcher with live dot
                                         let (dot_col, _) = self.connection_dot_and_text();
                                         if !self.available_models.is_empty() {
                                             egui::ComboBox::from_id_salt("composer_model_picker")
                                                 .selected_text(
-                                                    RichText::new(format!("● {}", self.config.endpoint.model))
+                                                    RichText::new(&self.config.endpoint.model)
                                                         .size(11.5)
                                                         .color(dot_col),
                                                 )
@@ -1449,7 +1490,7 @@ impl eframe::App for CgrmLabApp {
                                         } else if ui
                                             .add(
                                                 egui::Button::new(
-                                                    RichText::new(format!("● {}", self.config.endpoint.model))
+                                                    RichText::new(&self.config.endpoint.model)
                                                         .size(11.5)
                                                         .color(dot_col),
                                                 )
@@ -1501,7 +1542,7 @@ impl eframe::App for CgrmLabApp {
                                 if turns_snapshot.is_empty() && !self.is_running {
                                     ui.add_space(44.0);
                                     ui.vertical_centered(|ui| {
-                                        ui.label(RichText::new("◆").size(30.0).color(TEAL_ACCENT));
+                                        paint_diamond(ui, 26.0, TEAL_ACCENT);
                                         ui.add_space(6.0);
                                         ui.label(
                                             RichText::new("CGRM-Lab · Exact-Science Studio")
@@ -1600,6 +1641,53 @@ impl eframe::App for CgrmLabApp {
                                                 );
                                             });
                                             ui.add_space(8.0);
+
+                                            // Collapsible Thinking & Process Timeline for completed turn
+                                            if !turn.process_log.is_empty() || !turn.thinking.is_empty() {
+                                                let lbl = format!(
+                                                    "Thinking & Process ({} step(s){})",
+                                                    turn.process_log.len(),
+                                                    if !turn.thinking.is_empty() {
+                                                        format!(" · {} chars reasoning", turn.thinking.chars().count())
+                                                    } else {
+                                                        String::new()
+                                                    }
+                                                );
+                                                egui::CollapsingHeader::new(
+                                                    RichText::new(lbl).monospace().size(11.2).color(INK_MUTED),
+                                                )
+                                                .id_salt(format!("think_hist_{t_idx}"))
+                                                .show(ui, |ui| {
+                                                    for step in &turn.process_log {
+                                                        ui.horizontal(|ui| {
+                                                            paint_dot(ui, TEAL_ACCENT, true);
+                                                            ui.label(RichText::new(step).monospace().size(11.0).color(INK_SECONDARY));
+                                                        });
+                                                    }
+                                                    if !turn.thinking.is_empty() {
+                                                        ui.add_space(4.0);
+                                                        Frame::none()
+                                                            .fill(Color32::from_rgb(15, 18, 25))
+                                                            .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                            .rounding(Rounding::same(6.0))
+                                                            .inner_margin(Margin::same(8.0))
+                                                            .show(ui, |ui| {
+                                                                ScrollArea::vertical()
+                                                                    .id_salt(format!("think_body_{t_idx}"))
+                                                                    .max_height(150.0)
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(
+                                                                            RichText::new(&turn.thinking)
+                                                                                .monospace()
+                                                                                .size(11.0)
+                                                                                .color(INK_MUTED),
+                                                                        );
+                                                                    });
+                                                            });
+                                                    }
+                                                });
+                                                ui.add_space(6.0);
+                                            }
 
                                             if let Some(ref vm) = turn.verified_math {
                                                 render_verified_math_card(ui, vm);
@@ -1798,8 +1886,12 @@ impl eframe::App for CgrmLabApp {
                                     ui.add_space(12.0);
                                 }
 
-                                // Live streaming preview
+                                // Live Thinking, Process Timeline & Instant Preview
                                 if self.is_running {
+                                    let elapsed_s = self
+                                        .run_started_at
+                                        .map(|t| t.elapsed().as_secs_f64())
+                                        .unwrap_or(0.0);
                                     Frame::none()
                                         .fill(BG_USER)
                                         .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
@@ -1825,12 +1917,107 @@ impl eframe::App for CgrmLabApp {
                                             ui.horizontal(|ui| {
                                                 ui.spinner();
                                                 ui.label(
-                                                    RichText::new(&self.status_banner)
-                                                        .monospace()
-                                                        .size(11.5)
-                                                        .color(TEAL_ACCENT),
+                                                    RichText::new(format!(
+                                                        "{} ({elapsed_s:.1} s)",
+                                                        if self.status_banner.is_empty() {
+                                                            "Working..."
+                                                        } else {
+                                                            &self.status_banner
+                                                        }
+                                                    ))
+                                                    .monospace()
+                                                    .strong()
+                                                    .size(11.8)
+                                                    .color(TEAL_ACCENT),
                                                 );
                                             });
+
+                                            // Live Process Steps Timeline
+                                            if !self.live_process_steps.is_empty() {
+                                                ui.add_space(6.0);
+                                                for (si, step) in self.live_process_steps.iter().enumerate() {
+                                                    let is_last = si + 1 == self.live_process_steps.len();
+                                                    ui.horizontal(|ui| {
+                                                        paint_dot(
+                                                            ui,
+                                                            if is_last { AMBER_ACCENT } else { GREEN_ONLINE },
+                                                            true,
+                                                        );
+                                                        ui.label(
+                                                            RichText::new(step)
+                                                                .monospace()
+                                                                .size(11.0)
+                                                                .color(if is_last { INK_PRIMARY } else { INK_MUTED }),
+                                                        );
+                                                    });
+                                                }
+                                            }
+
+                                            // Live Thinking / Compiling Stream Drawer
+                                            if !self.live_thinking.is_empty() {
+                                                ui.add_space(6.0);
+                                                let think_chars = self.live_thinking.chars().count();
+                                                egui::CollapsingHeader::new(
+                                                    RichText::new(format!(
+                                                        "Live Thinking / Compiling (~{} tok)",
+                                                        (think_chars + 3) / 4
+                                                    ))
+                                                    .monospace()
+                                                    .size(11.2)
+                                                    .color(AMBER_ACCENT),
+                                                )
+                                                .default_open(true)
+                                                .id_salt("live_thinking_box")
+                                                .show(ui, |ui| {
+                                                    Frame::none()
+                                                        .fill(Color32::from_rgb(13, 16, 23))
+                                                        .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                        .rounding(Rounding::same(6.0))
+                                                        .inner_margin(Margin::same(8.0))
+                                                        .show(ui, |ui| {
+                                                            ScrollArea::vertical()
+                                                                .id_salt("live_think_scroll")
+                                                                .max_height(130.0)
+                                                                .stick_to_bottom(true)
+                                                                .show(ui, |ui| {
+                                                                    ui.label(
+                                                                        RichText::new(&self.live_thinking)
+                                                                            .monospace()
+                                                                            .size(11.0)
+                                                                            .color(INK_MUTED),
+                                                                    );
+                                                                });
+                                                        });
+                                                });
+                                            }
+
+                                            // Instant Verified Math & Live Canvas Preview while theory streams!
+                                            if let Some(ref vm) = self.live_math {
+                                                ui.add_space(6.0);
+                                                render_verified_math_card(ui, vm);
+                                            }
+                                            if let Some((ref tex, ms, ref sha)) = self.live_canvas_preview {
+                                                ui.add_space(6.0);
+                                                let max_w = ui.available_width().min(560.0);
+                                                let sz = Vec2::new(max_w, max_w * (270.0 / 480.0));
+                                                Frame::none()
+                                                    .fill(Color32::from_rgb(10, 12, 16))
+                                                    .stroke(Stroke::new(1.0_f32, BORDER_SUBTLE))
+                                                    .rounding(Rounding::same(8.0))
+                                                    .inner_margin(Margin::same(8.0))
+                                                    .show(ui, |ui| {
+                                                        ui.image((tex.id(), sz));
+                                                        ui.label(
+                                                            RichText::new(format!(
+                                                                "CGRM-Canvas 480×270 ready · {ms:.1} ms · SHA-256 {sha}..."
+                                                            ))
+                                                            .monospace()
+                                                            .size(11.0)
+                                                            .color(TEAL_ACCENT),
+                                                        );
+                                                    });
+                                            }
+
                                             ui.add_space(6.0);
                                             if self.streaming_compare_mode {
                                                 ui.columns(2, |cols| {
@@ -2034,6 +2221,31 @@ fn metric_row(ui: &mut Ui, label: &str, value: &str) {
             ui.label(RichText::new(value).monospace().size(11.5).color(INK_PRIMARY));
         });
     });
+}
+
+fn paint_dot(ui: &mut Ui, color: Color32, filled: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), egui::Sense::hover());
+    let c = rect.center();
+    if filled {
+        ui.painter().circle_filled(c, 4.0, color);
+    } else {
+        ui.painter().circle_stroke(c, 4.0, Stroke::new(1.5_f32, color));
+    }
+}
+
+fn paint_diamond(ui: &mut Ui, size: f32, color: Color32) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
+    let c = rect.center();
+    let r = size * 0.45;
+    let pts = vec![
+        egui::pos2(c.x, c.y - r),
+        egui::pos2(c.x + r, c.y),
+        egui::pos2(c.x, c.y + r),
+        egui::pos2(c.x - r, c.y),
+    ];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(pts, color.gamma_multiply(0.22), Stroke::new(1.6_f32, color)));
+    ui.painter().circle_filled(c, size * 0.14, color);
 }
 
 fn perm_row(ui: &mut Ui, label: &str, status: &str, color: Color32) {

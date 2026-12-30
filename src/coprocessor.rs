@@ -171,15 +171,28 @@ impl ModuleRegistry {
                 specs.push(format!("[{}]\n{}", m.display_name(), m.system_spec()));
             }
         }
+        let mut examples = Vec::new();
+        if active_ids.contains(&"sci") {
+            examples.push(
+                "Example (math): <cgrm>[{\"op\":\"assert\",\"s\":\"L\",\"r\":\"v\",\"o\":145,\"err\":0.4,\"unit\":\"cm\"},{\"op\":\"eval\",\"code\":\"2*pi*sqrt(L/g_0)\"}]</cgrm>",
+            );
+        }
+        if active_ids.contains(&"canvas") {
+            examples.push(
+                "Example (canvas): <cgrm>[{\"op\":\"canvas\",\"code\":\"rad=hypot(x,y); sun=circle(x,y,0,0,0.16); o1=ring(x,y,0,0,0.38,0.008); p1=circle(x,y,0.38,0,0.05); r=clamp(sun+0.25*o1+0.9*p1,0,1); g=clamp(0.78*sun+0.35*o1+0.55*p1,0,1); b=clamp(0.18*sun+0.6*o1+0.95*p1,0,1)\",\"labels\":[{\"text\":\"Sun\",\"x\":0,\"y\":-0.25,\"color\":\"#FDE047\",\"scale\":1.0}]}]</cgrm>",
+            );
+        }
         format!(
             "You have deterministic CGRM scientific coprocessors attached.\n\
-             NEVER do mental arithmetic and NEVER write <res> tags.\n\
-             On turn 1, output a compact single-line JSON array inside <cgrm>[...]</cgrm> and STOP immediately.\n\
-             If the prompt requires neither calculation nor visual diagram, output <cgrm>[]</cgrm> or answer directly.\n\
-             Available commands:\n{}\n\
-             After receiving <res>...</res>, write a clear, well-structured scientific answer in the user's language \
-             (using headings, numbered instructions, ASCII/text schematics when helpful, and ONLY the verified numbers and SI units).",
-            specs.join("\n")
+             STRICT TURN-1 PROTOCOL:\n\
+             - NEVER do mental arithmetic, NEVER write <res> tags, and NEVER draw ASCII art as a substitute for CGRM-Canvas.\n\
+             - On turn 1, output ONLY a compact single-line JSON array inside <cgrm>[...]</cgrm> and STOP immediately.\n\
+             - Keep any internal thinking brief so you emit <cgrm>[...]</cgrm> quickly.\n\
+             Available commands:\n{}\n{}\n\
+             After the system sends back <res>...</res>, write your clear, well-structured scientific answer \
+             in the user's language using ONLY the verified numbers and SI units.",
+            specs.join("\n"),
+            examples.join("\n")
         )
     }
 
