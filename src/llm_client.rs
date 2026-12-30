@@ -65,6 +65,13 @@ fn build_agent() -> ureq::Agent {
         .build()
 }
 
+fn build_probe_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(3))
+        .timeout_read(Duration::from_secs(5))
+        .build()
+}
+
 pub fn endpoint_url(base_url: &str, path: &str) -> String {
     let base = base_url.trim().trim_end_matches('/');
     let rel = if base.ends_with("/v1") && path.starts_with("/v1/") {
@@ -114,7 +121,7 @@ pub fn probe_endpoint(cfg: &EndpointConfig) -> Result<(Vec<String>, f64), String
 }
 
 pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
-    let agent = build_agent();
+    let agent = build_probe_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/models");
     let mut req = agent.get(&url);
     if !cfg.api_key.trim().is_empty() {

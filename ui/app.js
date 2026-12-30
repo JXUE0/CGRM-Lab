@@ -1821,7 +1821,6 @@ async function init() {
   const savedTheme = localStorage.getItem("cgrm_lab_theme") || "dark";
   setTheme(savedTheme);
   wireEvents();
-  await bindTauriEvents();
 
   const boot = await invokeCmd("get_bootstrap");
   state.version = boot.version || "0.2.0";
@@ -1851,6 +1850,7 @@ async function init() {
     dom.presetGrid.appendChild(card);
   }
 
+  await bindTauriEvents();
   await refreshActiveSessionViews();
   syncConnectionUi();
   probeCurrentEndpoint(false);
@@ -1858,5 +1858,9 @@ async function init() {
 
 init().catch((err) => {
   console.error("Bootstrap error:", err);
+  dom.endpointDot.className = "status-dot offline";
+  dom.sideConnDot.className = "status-dot offline";
+  dom.endpointPillText.textContent = "IPC Error";
+  dom.sideConnSummary.textContent = String(err);
   showToast(`Startup error: ${err}`, true);
 });
