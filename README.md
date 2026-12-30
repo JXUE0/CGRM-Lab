@@ -1,4 +1,9 @@
-<p><img src="icons/cgrm-lab-logo.svg" alt="CGRM-Lab" width="72" height="72" /></p>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="icons/cgrm-lab-dark.svg" />
+    <img src="icons/cgrm-lab.svg" alt="CGRM-Lab" width="72" height="72" />
+  </picture>
+</p>
 
 # CGRM-Lab: try CGRM with your own model
 

@@ -238,6 +238,14 @@ body {
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.18);
 }
 
+.brand-area {
+  fill: #edb32e;
+}
+
+[data-theme="light"] .brand-area {
+  fill: #1d49b0;
+}
+
 [data-theme="light"] .seg-btn.active {
   color: var(--accent);
 }
