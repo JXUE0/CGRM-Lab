@@ -1,6 +1,6 @@
 [package]
 name = "cgrm-lab"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 authors = ["Xue Studios (JXUE0) <103237662+JXUE0@users.noreply.github.com>"]
 license = "MIT"
@@ -12,7 +12,10 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
-cgrm = { git = "https://github.com/JXUE0/CGRM.git", branch = "main" }
+# Pinned: a new engine can change a number, so it has to be a visible change here.
+cgrm = { git = "https://github.com/JXUE0/CGRM.git", rev = "9c71f772731b9b6f77545304f6502ae1cd41e22f" }
+# Without its own copy of the engine: Lab passes the one above.
+cgrm-figure = { git = "https://github.com/JXUE0/CGRM-Canvas.git", rev = "8f5ff7abfaf971ccc9cf40b87e036a876848cebc", default-features = false }
 png = "0.17"
 rayon = "1.10"
 rfd = "0.15"

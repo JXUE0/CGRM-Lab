@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
+use crate::check::{check_reply, describe};
 use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
-use crate::llm_client::{chat_completion_stream_ex, ChatMsg, EndpointConfig, TokenUsage};
+use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, TokenUsage};
+use crate::numbers::NumberCheck;
 
 const MAX_TOOL_ROUNDS: usize = 3;
 const COMPILER_MAX_TOKENS: u32 = 2048;
@@ -31,8 +33,19 @@ pub enum TurnStatus {
 pub struct TraceStep {
     pub round: usize,
     pub raw_block: String,
+    /// The command that each result answers. Empty in sessions saved before 0.3.
+    #[serde(default)]
+    pub commands: Vec<Value>,
     pub results: Vec<Value>,
     pub kernel_ms: f64,
+}
+
+/// A figure and the payload that draws it again at any width.
+#[derive(Debug, Clone)]
+pub struct FigureOutcome {
+    pub payload: Value,
+    pub svg: String,
+    pub sha256: String,
 }
 
 #[derive(Debug, Clone)]
@@ -45,7 +58,11 @@ pub struct TurnOutcome {
     pub canvas_ms: f64,
     pub rounds: usize,
     pub trace: Vec<TraceStep>,
+    /// The last calculation of the engine, without the values that it was given.
     pub verified_math: Option<Value>,
+    /// Where the numbers of the reply come from. `None` when the engine wasn't used.
+    pub number_check: Option<NumberCheck>,
+    pub figure: Option<FigureOutcome>,
     pub canvas_code: Option<String>,
     pub canvas_labels: Vec<CanvasLabel>,
     pub canvas_render: Option<CanvasRender>,
@@ -58,6 +75,8 @@ pub struct TurnOutcome {
 pub struct CompareOutcome {
     pub off: TurnOutcome,
     pub on: TurnOutcome,
+    /// The numbers of the unassisted reply against the engine's results of the other one.
+    pub off_check: Option<NumberCheck>,
     pub total_token_delta_pct: Option<f64>,
     pub out_token_delta_pct: Option<f64>,
 }
@@ -72,6 +91,7 @@ pub enum ProgressEvent {
     LiveCanvas {
         render: CanvasRender,
     },
+    LiveFigure(FigureOutcome),
     CompareDelta { is_on: bool, text: String },
     CompareDone(Result<CompareOutcome, String>),
 }
@@ -101,7 +121,7 @@ fn extract_fallback_json_commands(content: &str) -> Option<String> {
     if arr.is_empty() {
         return None;
     }
-    let valid_ops = ["assert", "eval", "query", "state", "canvas", "explain"];
+    let valid_ops = ["assert", "eval", "query", "state", "canvas", "figure", "explain"];
     let all_valid = arr.iter().all(|item| {
         item.get("op")
             .and_then(|v| v.as_str())
@@ -147,6 +167,108 @@ fn parse_cgrm_block_json(raw: &str) -> Result<Vec<Value>, String> {
     }
 }
 
+/// What a turn has gathered so far.
+struct Turn {
+    ctx: TurnContext,
+    usage: TokenUsage,
+    llm_ms: f64,
+    kernel_ms: f64,
+    canvas_ms: f64,
+    rounds: usize,
+    trace: Vec<TraceStep>,
+    verified_math: Option<Value>,
+    used_sci: bool,
+    used_canvas: bool,
+    thinking: String,
+    process_log: Vec<String>,
+}
+
+impl Turn {
+    fn new() -> Self {
+        Self {
+            ctx: TurnContext::new(),
+            usage: TokenUsage::default(),
+            llm_ms: 0.0,
+            kernel_ms: 0.0,
+            canvas_ms: 0.0,
+            rounds: 0,
+            trace: Vec::new(),
+            verified_math: None,
+            used_sci: false,
+            used_canvas: false,
+            thinking: String::new(),
+            process_log: Vec::new(),
+        }
+    }
+
+    fn add_completion(&mut self, comp: &CompletionResult) {
+        self.rounds += 1;
+        self.usage.add(&comp.usage);
+        self.llm_ms += comp.latency_ms;
+        if !comp.reasoning.is_empty() {
+            if !self.thinking.is_empty() {
+                self.thinking.push('\n');
+            }
+            self.thinking.push_str(&comp.reasoning);
+        }
+    }
+
+    fn used_status(&self) -> TurnStatus {
+        build_used_status(self.used_sci, self.used_canvas)
+    }
+
+    /// Ends the turn. `question` is the conversation so far, whose numbers the reply may repeat.
+    fn finish(mut self, reply: String, status: TurnStatus, question: &str) -> TurnOutcome {
+        let number_check = self.used_sci.then(|| check_reply(&reply, &self.trace, question));
+        if let Some(check) = &number_check {
+            self.process_log.push(format!("{}.", describe(check)));
+        }
+        let (canvas_code, canvas_labels, canvas_render) = match self.ctx.latest_canvas {
+            Some((code, labels, render)) => (Some(code), labels, Some(render)),
+            None => (None, Vec::new(), None),
+        };
+        TurnOutcome {
+            reply,
+            status,
+            usage: self.usage,
+            llm_ms: self.llm_ms,
+            kernel_ms: self.kernel_ms,
+            canvas_ms: self.canvas_ms,
+            rounds: self.rounds,
+            trace: self.trace,
+            verified_math: self.verified_math,
+            number_check,
+            figure: self.ctx.latest_figure.map(figure_outcome),
+            canvas_code,
+            canvas_labels,
+            canvas_render,
+            canvas_scalars: self.ctx.scalars,
+            thinking: self.thinking,
+            process_log: self.process_log,
+        }
+    }
+
+    fn unreadable(mut self, round: usize, raw_block: String, err: String, question: &str) -> TurnOutcome {
+        self.process_log.push(format!("Error: {err}"));
+        self.trace.push(TraceStep {
+            round,
+            raw_block,
+            commands: Vec::new(),
+            results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
+            kernel_ms: 0.0,
+        });
+        self.finish(format!("CGRM compiler output could not be parsed: {err}"), TurnStatus::CompilerTruncated(err), question)
+    }
+}
+
+fn figure_outcome((payload, figure): (Value, cgrm_figure::Figure)) -> FigureOutcome {
+    FigureOutcome { payload, sha256: figure.sha256(), svg: figure.svg }
+}
+
+fn conversation(history: &[ChatMsg], prompt: &str) -> String {
+    history.iter().map(|m| m.content.as_str()).chain([prompt]).collect::<Vec<_>>().join("\n")
+}
+
 pub fn run_turn<F: FnMut(ProgressEvent)>(
     cfg: &EndpointConfig,
     history: &[ChatMsg],
@@ -157,6 +279,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     mut on_event: F,
 ) -> Result<TurnOutcome, String> {
     let active_ids = registry.active_ids_for_prompt(prompt, toggles);
+    let mut turn = Turn::new();
 
     // Passive / Off fast-path: zero system injection, direct SSE streaming
     if active_ids.is_empty() {
@@ -178,6 +301,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         };
         on_event(ProgressEvent::StatusText(step_msg.clone()));
         on_event(ProgressEvent::ProcessStep(step_msg.clone()));
+        turn.process_log.push(step_msg);
         let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
             if is_r {
                 on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
@@ -185,27 +309,15 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 on_event(ProgressEvent::StreamDelta(delta.to_string()));
             }
         })?;
-        return Ok(TurnOutcome {
-            reply: comp.content,
-            status,
-            usage: comp.usage,
-            llm_ms: comp.latency_ms,
-            kernel_ms: 0.0,
-            canvas_ms: 0.0,
-            rounds: 1,
-            trace: Vec::new(),
-            verified_math: None,
-            canvas_code: None,
-            canvas_labels: Vec::new(),
-            canvas_render: None,
-            canvas_scalars: HashMap::new(),
-            thinking: comp.reasoning,
-            process_log: vec![step_msg],
-        });
+        turn.add_completion(&comp);
+        return Ok(turn.finish(comp.content, status, prompt));
     }
 
+    // Numbers from earlier in the conversation are not the model's invention.
+    let question = conversation(history, prompt);
+
     // Active backpack loop
-    let sys_prompt = registry.build_system_prompt(&active_ids);
+    let sys_prompt = registry.build_system_prompt(&active_ids, prompt);
     let mut conv = Vec::with_capacity(history.len() + 6);
     conv.push(ChatMsg {
         role: "system".into(),
@@ -217,30 +329,16 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         content: prompt.to_string(),
     });
 
-    let mut ctx = TurnContext::new();
-    let mut total_usage = TokenUsage::default();
-    let mut total_llm_ms = 0.0;
-    let mut total_kernel_ms = 0.0;
-    let mut total_canvas_ms = 0.0;
-    let mut trace: Vec<TraceStep> = Vec::new();
-    let mut verified_math: Option<Value> = None;
-    let mut used_sci = false;
-    let mut used_canvas = false;
-    let mut rounds = 0usize;
-    let mut all_thinking = String::new();
-    let mut process_log: Vec<String> = Vec::new();
-
     let route_step = format!("Router matched active modules: {}", active_ids.join(" + "));
-    process_log.push(route_step.clone());
+    turn.process_log.push(route_step.clone());
     on_event(ProgressEvent::ProcessStep(route_step));
 
     for round in 1..=MAX_TOOL_ROUNDS {
-        rounds = round;
         let step_lbl = format!(
             "Round {round}/{MAX_TOOL_ROUNDS}: thinking & compiling <cgrm> ({})...",
             active_ids.join("+")
         );
-        process_log.push(step_lbl.clone());
+        turn.process_log.push(step_lbl.clone());
         on_event(ProgressEvent::StatusText(step_lbl.clone()));
         on_event(ProgressEvent::ProcessStep(step_lbl));
 
@@ -250,28 +348,15 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             COMPILER_MAX_TOKENS,
             Some("</cgrm>"),
             cancel,
-            |delta, is_r| {
-                if is_r {
-                    on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
-                } else {
-                    on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
-                }
-            },
+            |delta, _| on_event(ProgressEvent::ThinkingDelta(delta.to_string())),
         )?;
-        if !comp.reasoning.is_empty() {
-            if !all_thinking.is_empty() {
-                all_thinking.push('\n');
-            }
-            all_thinking.push_str(&comp.reasoning);
-        }
-        total_usage.add(&comp.usage);
-        total_llm_ms += comp.latency_ms;
+        turn.add_completion(&comp);
 
         let mut blocks = extract_cgrm_blocks(&comp.content);
         if blocks.is_empty() && !comp.content.contains("<cgrm>") {
             if let Some(recovered) = extract_fallback_json_commands(&comp.content) {
                 let rec_msg = "Recovered raw JSON CGRM command array (model omitted <cgrm> tags).".to_string();
-                process_log.push(rec_msg.clone());
+                turn.process_log.push(rec_msg.clone());
                 on_event(ProgressEvent::ProcessStep(rec_msg));
                 blocks.push(recovered);
             }
@@ -279,111 +364,32 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         if blocks.is_empty() {
             if comp.content.contains("<cgrm>") {
                 let err = "Compiler emitted an empty or truncated <cgrm> tag.".to_string();
-                process_log.push(format!("Error: {err}"));
-                trace.push(TraceStep {
-                    round,
-                    raw_block: comp.content.clone(),
-                    results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
-                    kernel_ms: 0.0,
-                });
-                let (canvas_code, canvas_labels, canvas_render) = ctx
-                    .latest_canvas
-                    .take()
-                    .map(|(c, l, r)| (Some(c), l, Some(r)))
-                    .unwrap_or((None, Vec::new(), None));
-                return Ok(TurnOutcome {
-                    reply: format!("CGRM compiler output could not be parsed: {err}"),
-                    status: TurnStatus::CompilerTruncated(err),
-                    usage: total_usage,
-                    llm_ms: total_llm_ms,
-                    kernel_ms: total_kernel_ms,
-                    canvas_ms: total_canvas_ms,
-                    rounds,
-                    trace,
-                    verified_math,
-                    canvas_code,
-                    canvas_labels,
-                    canvas_render,
-                    canvas_scalars: ctx.scalars,
-                    thinking: all_thinking,
-                    process_log,
-                });
+                return Ok(turn.unreadable(round, comp.content, err, &question));
             }
             let reply = if comp.content.trim().is_empty() {
-                process_log.push("Finished · Model returned empty content (stopped during thinking).".into());
+                turn.process_log.push("Finished · Model returned empty content (stopped during thinking).".into());
                 "The model finished without emitting a visible answer or <cgrm> command (inspect Thinking & Process above).".to_string()
             } else {
-                process_log.push("Finished · Direct response (no <cgrm> commands emitted).".into());
+                turn.process_log.push("Finished · Direct response (no <cgrm> commands emitted).".into());
                 let clean = sanitize_visible_reply(&comp.content);
                 on_event(ProgressEvent::StreamDelta(clean.clone()));
                 clean
             };
-            let status = build_used_status(used_sci, used_canvas);
-            let (canvas_code, canvas_labels, canvas_render) = ctx
-                .latest_canvas
-                .take()
-                .map(|(c, l, r)| (Some(c), l, Some(r)))
-                .unwrap_or((None, Vec::new(), None));
-            return Ok(TurnOutcome {
-                reply,
-                status,
-                usage: total_usage,
-                llm_ms: total_llm_ms,
-                kernel_ms: total_kernel_ms,
-                canvas_ms: total_canvas_ms,
-                rounds,
-                trace,
-                verified_math,
-                canvas_code,
-                canvas_labels,
-                canvas_render,
-                canvas_scalars: ctx.scalars,
-                thinking: all_thinking,
-                process_log,
-            });
+            let status = turn.used_status();
+            return Ok(turn.finish(reply, status, &question));
         }
 
         let mut all_cmds = Vec::new();
         for b in &blocks {
             match parse_cgrm_block_json(b) {
                 Ok(mut cmds) => all_cmds.append(&mut cmds),
-                Err(err) => {
-                    process_log.push(format!("Error: {err}"));
-                    trace.push(TraceStep {
-                        round,
-                        raw_block: b.clone(),
-                        results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
-                        kernel_ms: 0.0,
-                    });
-                    let (canvas_code, canvas_labels, canvas_render) = ctx
-                        .latest_canvas
-                        .take()
-                        .map(|(c, l, r)| (Some(c), l, Some(r)))
-                        .unwrap_or((None, Vec::new(), None));
-                    return Ok(TurnOutcome {
-                        reply: format!("CGRM compiler output could not be parsed: {err}"),
-                        status: TurnStatus::CompilerTruncated(err),
-                        usage: total_usage,
-                        llm_ms: total_llm_ms,
-                        kernel_ms: total_kernel_ms,
-                        canvas_ms: total_canvas_ms,
-                        rounds,
-                        trace,
-                        verified_math,
-                        canvas_code,
-                        canvas_labels,
-                        canvas_render,
-                        canvas_scalars: ctx.scalars,
-                        thinking: all_thinking,
-                        process_log,
-                    });
-                }
+                Err(err) => return Ok(turn.unreadable(round, b.clone(), err, &question)),
             }
         }
 
         if all_cmds.is_empty() {
             let s = "Model emitted <cgrm>[]</cgrm> — switching to direct answer.".to_string();
-            process_log.push(s.clone());
+            turn.process_log.push(s.clone());
             on_event(ProgressEvent::ProcessStep(s));
             conv.push(ChatMsg {
                 role: "assistant".into(),
@@ -400,54 +406,61 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         let mut step_results = Vec::with_capacity(all_cmds.len());
         let mut had_error = false;
         let mut round_canvas_ms = 0.0;
+        turn.ctx.start_round();
         for cmd in &all_cmds {
             let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
             if op_name == "canvas" {
                 let draw_msg = "Drawing deterministic 480x270 image on CGRM-Canvas...".to_string();
                 on_event(ProgressEvent::StatusText(draw_msg.clone()));
                 on_event(ProgressEvent::ProcessStep(draw_msg));
+            } else if op_name == "figure" {
+                on_event(ProgressEvent::StatusText("Drawing the plot on CGRM-Canvas...".into()));
             } else if matches!(op_name, "assert" | "eval") {
-                on_event(ProgressEvent::StatusText("Computing exact float64 / SI verification in CGRM-Sci...".into()));
+                on_event(ProgressEvent::StatusText("Calculating in CGRM-Sci...".into()));
             }
-            let res = registry.dispatch_command(&mut ctx, &active_ids, cmd);
+            let t_cmd = Instant::now();
+            let res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
             let ok = res["ok"].as_bool().unwrap_or(false);
+            let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
             if !ok {
                 had_error = true;
-            } else {
-                let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
-                if kind == "canvas" {
-                    used_canvas = true;
-                    if let Some(ms) = res.get("render_ms").and_then(|m| m.as_f64()) {
-                        round_canvas_ms += ms;
-                        total_canvas_ms += ms;
-                        let done_msg = format!("CGRM-Canvas rendered 480x270 in {ms:.1} ms");
-                        process_log.push(done_msg.clone());
-                        on_event(ProgressEvent::ProcessStep(done_msg));
+            } else if matches!(kind, "canvas" | "figure") {
+                turn.used_canvas = true;
+                let ms = t_cmd.elapsed().as_secs_f64() * 1000.0;
+                round_canvas_ms += ms;
+                turn.canvas_ms += ms;
+                let done_msg = format!("CGRM-Canvas drew the {kind} in {ms:.1} ms");
+                turn.process_log.push(done_msg.clone());
+                on_event(ProgressEvent::ProcessStep(done_msg));
+                match (kind, &turn.ctx.latest_canvas, &turn.ctx.latest_figure) {
+                    ("canvas", Some((_, _, render)), _) => {
+                        on_event(ProgressEvent::LiveCanvas { render: render.clone() });
                     }
-                    if let Some((ref _c, ref _l, ref r)) = ctx.latest_canvas {
-                        on_event(ProgressEvent::LiveCanvas {
-                            render: r.clone(),
-                        });
+                    ("figure", _, Some(drawn)) => {
+                        on_event(ProgressEvent::LiveFigure(figure_outcome(drawn.clone())));
                     }
-                } else if kind != "explain" && matches!(op_name, "assert" | "eval" | "query" | "state") {
-                    used_sci = true;
-                    if matches!(kind, "dual" | "scalar" | "bool") {
-                        verified_math = Some(res.clone());
-                        on_event(ProgressEvent::LiveMath(res.clone()));
-                        let m_msg = format!("CGRM-Sci verified {kind} result");
-                        process_log.push(m_msg.clone());
-                        on_event(ProgressEvent::ProcessStep(m_msg));
-                    }
+                    _ => {}
+                }
+            } else if matches!(op_name, "assert" | "eval" | "query" | "state") {
+                turn.used_sci = true;
+                if op_name == "eval" {
+                    turn.verified_math = Some(res.clone());
+                    on_event(ProgressEvent::LiveMath(res.clone()));
+                    let m_msg = format!("CGRM-Sci calculated a {kind} result");
+                    turn.process_log.push(m_msg.clone());
+                    on_event(ProgressEvent::ProcessStep(m_msg));
                 }
             }
             step_results.push(res);
         }
         let step_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
-        total_kernel_ms += (step_ms - round_canvas_ms).max(0.0);
-        trace.push(TraceStep {
+        turn.kernel_ms += (step_ms - round_canvas_ms).max(0.0);
+        let res_json = serde_json::to_string(&step_results).unwrap_or_else(|_| "[]".into());
+        turn.trace.push(TraceStep {
             round,
             raw_block: blocks.join("\n"),
-            results: step_results.clone(),
+            commands: all_cmds,
+            results: step_results,
             kernel_ms: (step_ms * 1000.0).round() / 1000.0,
         });
 
@@ -455,10 +468,9 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             role: "assistant".into(),
             content: comp.content,
         });
-        let res_json = serde_json::to_string(&step_results).unwrap_or_else(|_| "[]".into());
         if had_error && round < MAX_TOOL_ROUNDS {
             let retry_msg = format!("Guardrail triggered in round {round} — requesting self-correction...");
-            process_log.push(retry_msg.clone());
+            turn.process_log.push(retry_msg.clone());
             on_event(ProgressEvent::ProcessStep(retry_msg));
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -471,7 +483,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nThe final verification round returned an error (ok=false). Report the error honestly and do NOT fabricate verified results."
+                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). Report the error honestly and do NOT invent the missing results."
                 ),
             });
             break;
@@ -479,7 +491,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Verified CGRM results:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
                 ),
             });
             break;
@@ -487,11 +499,10 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     }
 
     // Stream final synthesis turn
-    let synth_msg = "Writing verified explanation & theory...".to_string();
-    process_log.push(synth_msg.clone());
+    let synth_msg = "Writing the explanation...".to_string();
+    turn.process_log.push(synth_msg.clone());
     on_event(ProgressEvent::StatusText(synth_msg.clone()));
     on_event(ProgressEvent::ProcessStep(synth_msg));
-    rounds += 1;
     let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
         if is_r {
             on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
@@ -499,46 +510,16 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             on_event(ProgressEvent::StreamDelta(delta.to_string()));
         }
     })?;
-    if !final_comp.reasoning.is_empty() {
-        if !all_thinking.is_empty() {
-            all_thinking.push('\n');
-        }
-        all_thinking.push_str(&final_comp.reasoning);
-    }
-    total_usage.add(&final_comp.usage);
-    total_llm_ms += final_comp.latency_ms;
-    process_log.push("Completed · Verified response ready.".into());
-
-    let (canvas_code, canvas_labels, canvas_render) = ctx
-        .latest_canvas
-        .take()
-        .map(|(c, l, r)| (Some(c), l, Some(r)))
-        .unwrap_or((None, Vec::new(), None));
+    turn.add_completion(&final_comp);
 
     let cleaned_final = sanitize_visible_reply(&final_comp.content);
-    let final_reply = if cleaned_final.is_empty() && (used_sci || used_canvas) {
-        "Verified deterministically by CGRM. Inspect the Verified Exact Result / Diagram cards on the board.".to_string()
+    let reply = if cleaned_final.is_empty() && (turn.used_sci || turn.used_canvas) {
+        "The model wrote no explanation. The results of the engine are on the board.".to_string()
     } else {
         cleaned_final
     };
-
-    Ok(TurnOutcome {
-        reply: final_reply,
-        status: build_used_status(used_sci, used_canvas),
-        usage: total_usage,
-        llm_ms: total_llm_ms,
-        kernel_ms: total_kernel_ms,
-        canvas_ms: total_canvas_ms,
-        rounds,
-        trace,
-        verified_math,
-        canvas_code,
-        canvas_labels,
-        canvas_render,
-        canvas_scalars: ctx.scalars,
-        thinking: all_thinking,
-        process_log,
-    })
+    let status = turn.used_status();
+    Ok(turn.finish(reply, status, &question))
 }
 
 fn build_used_status(used_sci: bool, used_canvas: bool) -> TurnStatus {
@@ -636,9 +617,11 @@ pub fn run_compare(
             } else {
                 None
             };
+            let off_check = on.number_check.is_some().then(|| check_reply(&off.reply, &on.trace, &conversation(history, prompt)));
             Ok(CompareOutcome {
                 off,
                 on,
+                off_check,
                 total_token_delta_pct: total_delta,
                 out_token_delta_pct: out_delta,
             })
@@ -860,6 +843,50 @@ mod tests {
     }
 
     #[test]
+    fn test_data_turn_draws_a_figure_and_checks_the_reply() {
+        let (base, reqs) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"assert","s":"x","r":"v","o":[1,2,3,4],"unit":"s"},{"op":"assert","s":"y","r":"v","o":[2.1,3.9,6.2,7.8],"unit":"m"},{"op":"eval","code":"f = fit_line(x, y)"},{"op":"figure","code":"title(\"Walk\"); plot(x, y, f); show(f_slope)"}]</cgrm>"#.into(), 60, 40),
+            (true, "The speed is 1.94 m/s, about 7.2 km/h.".into(), 110, 12),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let mut live = 0;
+        let prompt = "Fit a line and plot it: x = 1, 2, 3, 4 s; y = 2.1, 3.9, 6.2, 7.8 m";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |ev| {
+            live += usize::from(matches!(ev, ProgressEvent::LiveFigure(_)));
+        })
+        .expect("figure turn");
+        assert_eq!(live, 1);
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into(), "canvas".into()]));
+        let figure = out.figure.expect("figure");
+        assert!(figure.svg.starts_with("<svg"));
+        assert_eq!(figure.payload.as_array().unwrap().len(), 4);
+        let check = out.number_check.expect("check");
+        assert_eq!((check.from_engine, check.unmatched), (1, vec!["7.2 km/h".to_string()]));
+        assert!(check.assumed.is_empty());
+        assert_eq!(out.trace[0].commands.len(), out.trace[0].results.len());
+
+        // The model gets the summary of the figure, not the drawing.
+        let sent = reqs.lock().unwrap();
+        assert!(sent[0].contains("residuals(f)") && !sent[1].contains("<svg"));
+    }
+
+    #[test]
+    fn test_inputs_alone_are_not_a_result() {
+        let (base, _) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"assert","s":"d","r":"v","o":10,"unit":"m"}]</cgrm>"#.into(), 50, 30),
+            (true, "The distance is 10 m.".into(), 130, 10),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "Compute d = 10 m", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("assert only");
+        assert!(out.verified_math.is_none());
+        assert_eq!(out.number_check.unwrap().from_question, 1);
+    }
+
+    #[test]
     #[ignore]
     fn live_e2e_smoke_test() {
         let base_url = std::env::var("CGRM_LIVE_URL").unwrap_or_else(|_| "http://127.0.0.1:1337/v1".into());
@@ -889,34 +916,15 @@ mod tests {
             std::fs::write(&path, png).expect("write png");
             println!("SAVED_PNG: {path} ({}x{}, sha256={})", r.width, r.height, &r.sha256[..12]);
         }
-        let stored = crate::storage::StoredTurn {
-            user_prompt: prompt,
-            assistant_reply: out.reply.clone(),
-            status: out.status.clone(),
-            usage: out.usage,
-            llm_ms: out.llm_ms,
-            kernel_ms: out.kernel_ms,
-            canvas_ms: out.canvas_ms,
-            rounds: out.rounds,
-            trace: out.trace,
-            verified_math: out.verified_math,
-            canvas_code: out.canvas_code,
-            canvas_sha256: out.canvas_render.map(|r| r.sha256),
-            canvas_scalars: out.canvas_scalars,
-            canvas_labels: out.canvas_labels,
-            thinking: out.thinking.clone(),
-            process_log: out.process_log,
-            compare_off_reply: None,
-            compare_off_usage: None,
-            compare_total_delta_pct: None,
-            compare_out_delta_pct: None,
-            compare_use_off_in_context: false,
-        };
+        println!("NUMBER_CHECK: {:?}", out.number_check);
+        println!("FIGURE: {:?}", out.figure.as_ref().map(|f| &f.payload));
+        let (reply, thinking) = (out.reply.clone(), out.thinking.clone());
+        let stored = crate::storage::StoredTurn::new(prompt, out);
         let board = crate::board::build_session_board(&[stored]);
         println!("BOARD_NODES ({}): {:?}", board.nodes.len(), board.nodes.iter().map(|n| (&n.kind, &n.title)).collect::<Vec<_>>());
         println!("BOARD_EDGES ({}): {}", board.edges.len(), board.edges.len());
-        println!("THINKING_LEN: {}", out.thinking.len());
-        println!("THINKING_TAIL:\n{}", out.thinking.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>());
-        println!("REPLY_PREVIEW:\n{}", out.reply.chars().take(600).collect::<String>());
+        println!("THINKING_LEN: {}", thinking.len());
+        println!("THINKING_TAIL:\n{}", thinking.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>());
+        println!("REPLY_PREVIEW:\n{}", reply.chars().take(600).collect::<String>());
     }
 }

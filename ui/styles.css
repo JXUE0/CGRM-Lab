@@ -1,4 +1,4 @@
-/* CGRM-Lab v0.2 — Exact-Science Spatial Blackboard & Studio Stylesheet */
+/* CGRM-Lab v0.3 — Exact-Science Spatial Blackboard & Studio Stylesheet */
 
 :root,
 [data-theme="dark"] {
@@ -609,6 +609,7 @@ body {
 .kind-prompt .board-card-accent { background: var(--accent); }
 .kind-verified_math .board-card-accent { background: var(--math-accent); }
 .kind-equation .board-card-accent { background: var(--eq-accent); }
+.kind-figure .board-card-accent,
 .kind-diagram .board-card-accent { background: var(--diagram-accent); }
 .kind-steps .board-card-accent { background: var(--steps-accent); }
 .kind-schematic .board-card-accent { background: var(--schematic-accent); }
@@ -777,6 +778,51 @@ body {
   display: flex;
   flex-direction: column;
   gap: 3px;
+}
+
+.math-meta .math-primary {
+  margin: 2px 0;
+}
+
+.math-line {
+  overflow-wrap: anywhere;
+}
+
+/* Plots: cgrm-figure draws them on its own white page */
+.figure-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.figure-frame {
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: #fff;
+}
+
+.figure-frame img {
+  width: 100%;
+  display: block;
+}
+
+/* Which numbers of a reply come from the engine */
+.number-check {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.number-check > :first-child {
+  color: var(--math-accent);
+}
+
+.number-check.warn > :first-child {
+  color: var(--warn);
 }
 
 /* Equations Card */

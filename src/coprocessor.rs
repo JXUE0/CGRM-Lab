@@ -3,11 +3,13 @@
 use std::collections::HashMap;
 
 use cgrm::engine::CgrmEngine;
-use cgrm::model::CgrmModel;
+use cgrm::guide::{needs_data_tools, DATA_EXAMPLE, EXAMPLE};
+use cgrm_figure::Figure;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
+use crate::figure;
 use crate::sci_module::CgrmSciModule;
 
 pub const PREVIEW_WIDTH: u32 = 480;
@@ -41,15 +43,28 @@ pub struct TurnContext {
     pub engine: CgrmEngine,
     pub scalars: HashMap<String, f64>,
     pub latest_canvas: Option<(String, Vec<CanvasLabel>, CanvasRender)>,
+    /// The commands that the engine accepted, in order.
+    pub commands: Vec<Value>,
+    /// Where the current round starts in `commands`.
+    pub round_start: usize,
+    /// A figure with the payload that draws it again.
+    pub latest_figure: Option<(Value, Figure)>,
 }
 
 impl TurnContext {
     pub fn new() -> Self {
         Self {
-            engine: CgrmEngine::new(CgrmModel::new(16)),
+            engine: figure::new_engine(),
             scalars: HashMap::new(),
             latest_canvas: None,
+            commands: Vec::new(),
+            round_start: 0,
+            latest_figure: None,
         }
+    }
+
+    pub fn start_round(&mut self) {
+        self.round_start = self.commands.len();
     }
 }
 
@@ -57,7 +72,7 @@ pub trait Coprocessor: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
     fn matches_prompt(&self, prompt: &str) -> bool;
-    fn system_spec(&self) -> &'static str;
+    fn system_spec(&self, prompt: &str) -> String;
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
 }
 
@@ -93,12 +108,15 @@ impl Coprocessor for CgrmCanvasModule {
         VISUAL_KEYWORDS.iter().any(|kw| low.contains(kw))
     }
 
-    fn system_spec(&self) -> &'static str {
-        CANVAS_SPEC
+    fn system_spec(&self, _prompt: &str) -> String {
+        CANVAS_SPEC.to_string()
     }
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         let op = cmd.get("op").and_then(|v| v.as_str())?;
+        if op == "figure" {
+            return Some(draw_figure(ctx, cmd));
+        }
         if op != "canvas" {
             return None;
         }
@@ -133,6 +151,36 @@ impl Coprocessor for CgrmCanvasModule {
     }
 }
 
+/// A model that corrects itself sends all its commands again, so the round comes first. If it sent only the
+/// figure, the whole turn has what it needs.
+fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
+    let payload = |from: usize| Value::Array(ctx.commands[from..].iter().chain([cmd]).cloned().collect());
+    let round = payload(ctx.round_start);
+    let drawn = figure::render(&round, figure::CARD_WIDTH).map(|f| (round, f)).or_else(|error| {
+        let turn = payload(0);
+        figure::render(&turn, figure::CARD_WIDTH).map(|f| (turn, f)).map_err(|_| error)
+    });
+    match drawn {
+        Ok((payload, figure)) => {
+            let mut summary = figure.summary();
+            summary["kind"] = json!("figure");
+            ctx.latest_figure = Some((payload, figure));
+            summary
+        }
+        Err(error) => error.to_json(),
+    }
+}
+
+/// Whether a drawing is a plot of data or of a formula, which needs the engine too.
+fn asks_for_plot(prompt: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "plot", "graph", "chart", "curve", "histogram", "scatter", "best fit", "gráfica", "grafica", "gráfico",
+        "grafico", "curva", "ajuste", "dispersión", "dispersion",
+    ];
+    let low = prompt.to_lowercase();
+    WORDS.iter().any(|w| low.contains(w)) || needs_data_tools(prompt)
+}
+
 pub struct ModuleRegistry {
     modules: Vec<Box<dyn Coprocessor>>,
 }
@@ -156,30 +204,37 @@ impl ModuleRegistry {
         if toggles.mode == RoutingMode::Off {
             return Vec::new();
         }
+        let always = toggles.mode == RoutingMode::Always;
+        let draws = toggles.canvas && CgrmCanvasModule.matches_prompt(prompt);
         self.modules
             .iter()
             .filter(|m| Self::is_enabled(m.id(), toggles))
-            .filter(|m| toggles.mode == RoutingMode::Always || m.matches_prompt(prompt))
+            .filter(|m| always || m.matches_prompt(prompt) || (m.id() == "sci" && draws && asks_for_plot(prompt)))
             .map(|m| m.id())
             .collect()
     }
 
-    pub fn build_system_prompt(&self, active_ids: &[&'static str]) -> String {
+    pub fn build_system_prompt(&self, active_ids: &[&'static str], prompt: &str) -> String {
         let mut specs = Vec::new();
         for m in &self.modules {
             if active_ids.contains(&m.id()) {
-                specs.push(format!("[{}]\n{}", m.display_name(), m.system_spec()));
+                specs.push(format!("[{}]\n{}", m.display_name(), m.system_spec(prompt)));
             }
         }
         let mut examples = Vec::new();
+        let data = needs_data_tools(prompt);
         if active_ids.contains(&"sci") {
-            examples.push(
-                "Example (math): <cgrm>[{\"op\":\"assert\",\"s\":\"L\",\"r\":\"v\",\"o\":145,\"err\":0.4,\"unit\":\"cm\"},{\"op\":\"eval\",\"code\":\"2*pi*sqrt(L/g_0)\"}]</cgrm>",
-            );
+            examples.push(format!("Example (math): <cgrm>{EXAMPLE}</cgrm>"));
+            if data {
+                examples.push(format!("Example (data): <cgrm>{DATA_EXAMPLE}</cgrm>"));
+            }
+        }
+        if active_ids.contains(&"sci") && active_ids.contains(&"canvas") && asks_for_plot(prompt) {
+            specs.push(format!("[Data plots and curves: use this and not canvas]\n{}", cgrm_figure::GUIDE.trim()));
         }
         if active_ids.contains(&"canvas") {
             examples.push(
-                "Example (canvas): <cgrm>[{\"op\":\"canvas\",\"code\":\"rad=hypot(x,y); sun=circle(x,y,0,0,0.16); o1=ring(x,y,0,0,0.38,0.008); p1=circle(x,y,0.38,0,0.05); r=clamp(sun+0.25*o1+0.9*p1,0,1); g=clamp(0.78*sun+0.35*o1+0.55*p1,0,1); b=clamp(0.18*sun+0.6*o1+0.95*p1,0,1)\",\"labels\":[{\"text\":\"Sun\",\"x\":0,\"y\":-0.25,\"color\":\"#FDE047\",\"scale\":1.0}]}]</cgrm>",
+                "Example (canvas): <cgrm>[{\"op\":\"canvas\",\"code\":\"rad=hypot(x,y); sun=circle(x,y,0,0,0.16); o1=ring(x,y,0,0,0.38,0.008); p1=circle(x,y,0.38,0,0.05); r=clamp(sun+0.25*o1+0.9*p1,0,1); g=clamp(0.78*sun+0.35*o1+0.55*p1,0,1); b=clamp(0.18*sun+0.6*o1+0.95*p1,0,1)\",\"labels\":[{\"text\":\"Sun\",\"x\":0,\"y\":-0.25,\"color\":\"#FDE047\",\"scale\":1.0}]}]</cgrm>".to_string(),
             );
         }
         format!(
@@ -192,7 +247,7 @@ impl ModuleRegistry {
              Available commands:\n{}\n{}\n\
              After the runtime replies with <res>...</res>, write your clear, well-structured scientific answer \
              in the SAME language as the user's prompt (e.g., Spanish if asked in Spanish, English if asked in English) \
-             using ONLY the verified numbers and SI units.",
+             using ONLY the numbers of the results, with their units. Say what \"notes\" says the result assumes.",
             specs.join("\n"),
             examples.join("\n")
         )
@@ -239,6 +294,60 @@ mod tests {
         assert_eq!(reg.active_ids_for_prompt("dibuja el sistema solar con orbitas", &toggles), vec!["canvas"]);
         let both = reg.active_ids_for_prompt("Compute electric dipole potential at (0.2, 0.3) and draw the field", &toggles);
         assert!(both.contains(&"sci") && both.contains(&"canvas"));
+        assert_eq!(reg.active_ids_for_prompt("Dibuja la curva de la exponencial", &toggles), vec!["sci", "canvas"]);
+        assert_eq!(reg.active_ids_for_prompt("1.2 1.4 1.3 1.5 how scattered are they?", &toggles), vec!["sci"]);
+    }
+
+    #[test]
+    fn test_prompt_has_only_what_the_question_needs() {
+        let reg = ModuleRegistry::default_scientific();
+        let ids = ["sci", "canvas"];
+        let plain = reg.build_system_prompt(&["sci"], "Compute 2+2");
+        assert!(plain.contains("case-sensitive") && !plain.contains("fit_line") && !plain.contains("figure"));
+        let data = reg.build_system_prompt(&ids, "Fit a line to these measurements and plot them");
+        assert!(data.contains("fit_line") && data.contains("residuals(f)") && data.contains(DATA_EXAMPLE));
+    }
+
+    #[test]
+    fn test_figure_uses_the_round_or_the_whole_turn() {
+        let reg = ModuleRegistry::default_scientific();
+        let mut ctx = TurnContext::new();
+        let enabled = ["sci", "canvas"];
+        let run = |ctx: &mut TurnContext, c: Value| reg.dispatch_command(ctx, &enabled, &c);
+        let x = json!({"op":"assert","s":"x","r":"v","o":[1,2,3,4],"unit":"s"});
+        let y = json!({"op":"assert","s":"y","r":"v","o":[2.1,3.9,6.2,7.8],"unit":"m"});
+        let fit = json!({"op":"eval","code":"f = fit_line(x, y)"});
+        let plot = json!({"op":"figure","code":"title(\"Walk\"); plot(x, y, f); show(f_slope)"});
+        for c in [&x, &y, &fit] {
+            assert_eq!(run(&mut ctx, c.clone())["ok"], true);
+        }
+        let bad = run(&mut ctx, json!({"op":"figure","code":"title(\"Walk\"); plot(x, z)"}));
+        assert_eq!(bad["ok"], false);
+        assert!(ctx.latest_figure.is_none());
+
+        // Only the figure again, and then everything again.
+        ctx.start_round();
+        let drawn = run(&mut ctx, plot.clone());
+        assert_eq!((drawn["ok"].as_bool(), drawn["kind"].as_str()), (Some(true), Some("figure")), "{drawn}");
+        assert!(drawn.get("svg").is_none());
+        ctx.start_round();
+        for c in [&x, &y, &fit, &plot] {
+            assert_eq!(run(&mut ctx, c.clone())["ok"], true);
+        }
+        assert_eq!(ctx.latest_figure.unwrap().0.as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn test_names_keep_their_case_on_the_canvas() {
+        let reg = ModuleRegistry::default_scientific();
+        let mut ctx = TurnContext::new();
+        let enabled = ["sci", "canvas"];
+        for (name, value) in [("M", 0.25), ("m", 0.75)] {
+            reg.dispatch_command(&mut ctx, &enabled, &json!({"op":"assert","s":name,"r":"v","o":value}));
+        }
+        let r = reg.dispatch_command(&mut ctx, &enabled, &json!({"op":"canvas","code":"r=M; g=m; b=0"}));
+        assert_eq!(r["ok"], true);
+        assert_eq!(&ctx.latest_canvas.unwrap().2.rgb[..3], &[64, 191, 0]);
     }
 
     #[test]

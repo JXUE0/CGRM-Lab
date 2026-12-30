@@ -497,7 +497,7 @@ checksum = "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600"
 [[package]]
 name = "cgrm"
 version = "1.2.0"
-source = "git+https://github.com/JXUE0/CGRM.git?branch=main#903dbd4489ecbc638a3caa7d7432df6069a237e5"
+source = "git+https://github.com/JXUE0/CGRM.git?rev=9c71f772731b9b6f77545304f6502ae1cd41e22f#9c71f772731b9b6f77545304f6502ae1cd41e22f"
 dependencies = [
  "serde",
  "serde_json",
@@ -508,11 +508,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgrm-figure"
+version = "0.1.0"
+source = "git+https://github.com/JXUE0/CGRM-Canvas.git?rev=8f5ff7abfaf971ccc9cf40b87e036a876848cebc#8f5ff7abfaf971ccc9cf40b87e036a876848cebc"
+dependencies = [
+ "serde_json",
+ "sha2 0.10.9",
+ "ttf-parser",
+]
+
+[[package]]
 name = "cgrm-lab"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "cgrm",
+ "cgrm-figure",
  "png 0.17.16",
  "rayon",
  "rfd",
@@ -3873,6 +3884,12 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typeid"

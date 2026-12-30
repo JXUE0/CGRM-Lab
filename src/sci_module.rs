@@ -1,17 +1,12 @@
 //! CGRM-Sci coprocessor module wrapping `cgrm::engine::CgrmEngine`.
 
+use cgrm::guide::{needs_data_tools, COMMANDS, DATA_COMMANDS};
 use cgrm::proxy::needs_cgrm_backpack;
 use serde_json::Value;
 
 use crate::coprocessor::{Coprocessor, TurnContext};
 
 pub struct CgrmSciModule;
-
-const SCI_SPEC: &str = "\
-- Bind value with SI unit & optional +/- uncertainty: {\"op\":\"assert\",\"s\":\"L\",\"r\":\"v\",\"o\":145,\"err\":0.4,\"unit\":\"cm\"}\n\
-- Evaluate in exact IEEE-754 float64 / SI / Cl(0,0,1) dual error theory: {\"op\":\"eval\",\"code\":\"2*pi*sqrt(L/g_0)\"}\n\
-  Built-in CODATA 2022 SI constants: pi, c_0, h_planck, hbar, k_B, N_A, R_gas, e_charge, G_grav, g_0.\n\
-  Built-in functions: molar_mass(N2), solve(expr,var,x0), integrate(expr,var,a,b), sqrt, sin, cos, tan, exp, log, log10, rotr32(x,n), add_mod32(a,b,...).";
 
 impl Coprocessor for CgrmSciModule {
     fn id(&self) -> &'static str {
@@ -26,8 +21,13 @@ impl Coprocessor for CgrmSciModule {
         needs_cgrm_backpack(prompt)
     }
 
-    fn system_spec(&self) -> &'static str {
-        SCI_SPEC
+    /// The engine's own words, so a function that it adds is known here without a change.
+    fn system_spec(&self, prompt: &str) -> String {
+        if needs_data_tools(prompt) {
+            format!("{COMMANDS}\n{DATA_COMMANDS}")
+        } else {
+            COMMANDS.to_string()
+        }
     }
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
@@ -37,12 +37,16 @@ impl Coprocessor for CgrmSciModule {
         }
         let res = ctx.engine.execute_json(&cmd.to_string());
         if res["ok"].as_bool().unwrap_or(false) {
+            // What a figure needs to repeat the calculation.
+            if matches!(op, "assert" | "eval") {
+                ctx.commands.push(cmd.clone());
+            }
             if op == "assert" {
                 if let (Some(s), Some(val)) = (
                     cmd.get("s").and_then(|v| v.as_str()),
                     res.get("value").and_then(|v| v.as_f64()),
                 ) {
-                    ctx.scalars.insert(s.to_ascii_lowercase(), val);
+                    ctx.scalars.insert(s.to_string(), val);
                 }
             } else if op == "eval" {
                 if let Some(val) = res.get("value").and_then(|v| v.as_f64()) {
@@ -54,7 +58,7 @@ impl Coprocessor for CgrmSciModule {
                             .as_f64()
                             .or_else(|| v.get("value").and_then(|x| x.as_f64()))
                         {
-                            ctx.scalars.insert(k.to_ascii_lowercase(), f);
+                            ctx.scalars.insert(k.clone(), f);
                         }
                     }
                 }

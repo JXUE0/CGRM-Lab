@@ -6,7 +6,7 @@
 //! - Anti-aliased SDF geometric primitives (`circle`, `ring`, `rect`, `line`) for technical diagrams.
 //! - Deterministic `SHA-256` over raw `RGB8` bytes and PNG encoding.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -259,10 +259,12 @@ struct Parser {
     depth: usize,
     slots: HashMap<String, usize>,
     next_slot: usize,
+    /// Values that come from the engine, where `M` and `m` are two names.
+    known: HashSet<String>,
 }
 
 impl Parser {
-    fn new(toks: Vec<Tok>) -> Self {
+    fn new(toks: Vec<Tok>, known: HashSet<String>) -> Self {
         let mut slots = HashMap::new();
         slots.insert("x".into(), SLOT_X);
         slots.insert("y".into(), SLOT_Y);
@@ -276,20 +278,26 @@ impl Parser {
             depth: 0,
             slots,
             next_slot: 6,
+            known,
         }
     }
 
+    /// The engine's names are case-sensitive. The canvas's own (`x`, `R`, `Glow`...) are not.
+    fn key(&self, name: &str) -> String {
+        if self.known.contains(name) { name.to_string() } else { name.to_ascii_lowercase() }
+    }
+
     fn slot_for(&mut self, name: &str) -> Result<usize, String> {
-        let low = name.to_ascii_lowercase();
-        if matches!(low.as_str(), "__proto__" | "prototype" | "constructor") {
+        let key = self.key(name);
+        if matches!(name.to_ascii_lowercase().as_str(), "__proto__" | "prototype" | "constructor") {
             return Err(format!("Forbidden identifier '{name}'."));
         }
-        if let Some(&idx) = self.slots.get(&low) {
+        if let Some(&idx) = self.slots.get(&key) {
             return Ok(idx);
         }
         let idx = self.next_slot;
         self.next_slot += 1;
-        self.slots.insert(low, idx);
+        self.slots.insert(key, idx);
         Ok(idx)
     }
 
@@ -540,11 +548,11 @@ impl Parser {
                         self.expect_op(")")?;
                         return self.build_call(&low, args);
                     }
-                    match low.as_str() {
+                    match self.key(&name).as_str() {
                         "pi" => Ok(Expr::Num(std::f64::consts::PI)),
                         "tau" => Ok(Expr::Num(std::f64::consts::TAU)),
                         "e" => Ok(Expr::Num(std::f64::consts::E)),
-                        _ => Ok(Expr::Var(self.slot_for(&low)?)),
+                        _ => Ok(Expr::Var(self.slot_for(&name)?)),
                     }
                 }
                 other => Err(format!("Unexpected token {other:?} in canvas DSL.")),
@@ -921,13 +929,18 @@ fn to_u8(v: f64) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8
 }
 
+#[cfg(test)]
 pub fn compile_canvas_dsl(src: &str) -> Result<CompiledCanvas, String> {
+    compile_with_names(src, HashSet::new())
+}
+
+fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanvas, String> {
     let trimmed = src.trim();
     if trimmed.is_empty() {
         return Err("Canvas DSL is empty.".into());
     }
     let toks = tokenize(trimmed)?;
-    let mut parser = Parser::new(toks);
+    let mut parser = Parser::new(toks, known);
     let stmts = parser.parse_all()?;
     Ok(CompiledCanvas {
         stmts,
@@ -955,7 +968,10 @@ fn render_canvas_inner(
     base_env[SLOT_G] = f64::NAN;
     base_env[SLOT_B] = f64::NAN;
     for (k, &v) in extra_vars {
-        if let Some(&slot) = compiled.slot_names.get(&k.to_ascii_lowercase()) {
+        // A name typed in the wrong case still works when only one value could be meant.
+        let only = extra_vars.keys().filter(|other| other.eq_ignore_ascii_case(k)).count() == 1;
+        let slot = compiled.slot_names.get(k);
+        if let Some(&slot) = slot.or_else(|| compiled.slot_names.get(&k.to_ascii_lowercase()).filter(|_| only)) {
             if slot >= 6 && v.is_finite() {
                 base_env[slot] = v;
             }
@@ -1030,7 +1046,7 @@ pub fn render_canvas_with_labels(
     extra_vars: &HashMap<String, f64>,
     labels: &[CanvasLabel],
 ) -> Result<CanvasRender, String> {
-    let compiled = compile_canvas_dsl(src)?;
+    let compiled = compile_with_names(src, extra_vars.keys().cloned().collect())?;
     Ok(render_canvas_inner(&compiled, width, height, extra_vars, labels))
 }
 
