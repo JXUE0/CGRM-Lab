@@ -11,7 +11,7 @@ use cgrm::proxy::extract_cgrm_blocks;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::canvas_dsl::CanvasRender;
+use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{
     chat_completion, chat_completion_stream, ChatMsg, EndpointConfig, TokenUsage,
@@ -49,6 +49,7 @@ pub struct TurnOutcome {
     pub trace: Vec<TraceStep>,
     pub verified_math: Option<Value>,
     pub canvas_code: Option<String>,
+    pub canvas_labels: Vec<CanvasLabel>,
     pub canvas_render: Option<CanvasRender>,
     pub canvas_scalars: HashMap<String, f64>,
 }
@@ -141,6 +142,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             trace: Vec::new(),
             verified_math: None,
             canvas_code: None,
+            canvas_labels: Vec::new(),
             canvas_render: None,
             canvas_scalars: HashMap::new(),
         });
@@ -191,11 +193,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
                     kernel_ms: 0.0,
                 });
-                let (canvas_code, canvas_render) = ctx
+                let (canvas_code, canvas_labels, canvas_render) = ctx
                     .latest_canvas
                     .take()
-                    .map(|(c, r)| (Some(c), Some(r)))
-                    .unwrap_or((None, None));
+                    .map(|(c, l, r)| (Some(c), l, Some(r)))
+                    .unwrap_or((None, Vec::new(), None));
                 return Ok(TurnOutcome {
                     reply: format!("CGRM compiler output could not be parsed: {err}"),
                     status: TurnStatus::CompilerTruncated(err),
@@ -207,6 +209,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     trace,
                     verified_math,
                     canvas_code,
+                    canvas_labels,
                     canvas_render,
                     canvas_scalars: ctx.scalars,
                 });
@@ -216,7 +219,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 on_event(ProgressEvent::StreamDelta(comp.content.clone()));
             }
             let status = build_used_status(used_sci, used_canvas);
-            let (canvas_code, canvas_render) = ctx.latest_canvas.take().map(|(c, r)| (Some(c), Some(r))).unwrap_or((None, None));
+            let (canvas_code, canvas_labels, canvas_render) = ctx
+                .latest_canvas
+                .take()
+                .map(|(c, l, r)| (Some(c), l, Some(r)))
+                .unwrap_or((None, Vec::new(), None));
             return Ok(TurnOutcome {
                 reply: comp.content,
                 status,
@@ -228,6 +235,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 trace,
                 verified_math,
                 canvas_code,
+                canvas_labels,
                 canvas_render,
                 canvas_scalars: ctx.scalars,
             });
@@ -244,11 +252,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                         results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
                         kernel_ms: 0.0,
                     });
-                    let (canvas_code, canvas_render) = ctx
+                    let (canvas_code, canvas_labels, canvas_render) = ctx
                         .latest_canvas
                         .take()
-                        .map(|(c, r)| (Some(c), Some(r)))
-                        .unwrap_or((None, None));
+                        .map(|(c, l, r)| (Some(c), l, Some(r)))
+                        .unwrap_or((None, Vec::new(), None));
                     return Ok(TurnOutcome {
                         reply: format!("CGRM compiler output could not be parsed: {err}"),
                         status: TurnStatus::CompilerTruncated(err),
@@ -260,6 +268,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                         trace,
                         verified_math,
                         canvas_code,
+                        canvas_labels,
                         canvas_render,
                         canvas_scalars: ctx.scalars,
                     });
@@ -357,11 +366,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     total_usage.add(&final_comp.usage);
     total_llm_ms += final_comp.latency_ms;
 
-    let (canvas_code, canvas_render) = ctx
+    let (canvas_code, canvas_labels, canvas_render) = ctx
         .latest_canvas
         .take()
-        .map(|(c, r)| (Some(c), Some(r)))
-        .unwrap_or((None, None));
+        .map(|(c, l, r)| (Some(c), l, Some(r)))
+        .unwrap_or((None, Vec::new(), None));
 
     Ok(TurnOutcome {
         reply: final_comp.content,
@@ -374,6 +383,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         trace,
         verified_math,
         canvas_code,
+        canvas_labels,
         canvas_render,
         canvas_scalars: ctx.scalars,
     })

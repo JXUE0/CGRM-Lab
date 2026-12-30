@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::canvas_dsl::encode_png_rgba;
+use crate::canvas_dsl::{encode_png_rgba, CanvasLabel};
 use crate::coprocessor::ModuleToggles;
 use crate::llm_client::{EndpointConfig, TokenUsage};
 use crate::orchestrator::{TraceStep, TurnStatus};
@@ -48,6 +48,8 @@ pub struct StoredTurn {
     pub canvas_sha256: Option<String>,
     #[serde(default)]
     pub canvas_scalars: HashMap<String, f64>,
+    #[serde(default)]
+    pub canvas_labels: Vec<CanvasLabel>,
     pub compare_off_reply: Option<String>,
     pub compare_off_usage: Option<TokenUsage>,
     pub compare_total_delta_pct: Option<f64>,
@@ -250,6 +252,7 @@ mod tests {
                 canvas_code: None,
                 canvas_sha256: None,
                 canvas_scalars: HashMap::new(),
+                canvas_labels: Vec::new(),
                 compare_off_reply: None,
                 compare_off_usage: None,
                 compare_total_delta_pct: None,

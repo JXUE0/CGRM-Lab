@@ -18,7 +18,7 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, TextureHandle, TextureOptions, Ui, Vec2,
 };
 
-use crate::canvas_dsl::{encode_png_rgba, render_canvas_code};
+use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
 use crate::coprocessor::{ModuleRegistry, RoutingMode};
 use crate::format::render_rich_blocks;
 use crate::llm_client::{probe_endpoint, ChatMsg};
@@ -81,8 +81,8 @@ const PRESETS: &[Preset] = &[
     },
     Preset {
         label: "RC Circuit Schematic + τ",
-        subtitle: "Math + Canvas diagram + step-by-step lab guide",
-        prompt: "Given R = 4700 ohm and C = 0.0001 F, compute the RC time constant tau = R * C in seconds, draw a clean RC low-pass circuit diagram on CGRM canvas using rect/line primitives, and write step-by-step lab measurement instructions with an ASCII schematic.",
+        subtitle: "Math + labeled Canvas diagram + lab guide",
+        prompt: "Given R = 4700 ohm and C = 0.0001 F, compute the RC time constant tau = R * C in seconds, draw a labeled RC low-pass circuit diagram on CGRM canvas using grid/rect/line/arrow primitives and canvas labels ('Vin', 'R=4.7kΩ', 'C=100µF', 'Vout'), and write step-by-step lab measurement instructions with an ASCII schematic.",
     },
     Preset {
         label: "Kepler Root + Gaussian Integral",
@@ -418,6 +418,7 @@ impl CgrmLabApp {
         &mut self,
         code: String,
         scalars: HashMap<String, f64>,
+        labels: Vec<CanvasLabel>,
         width: u32,
         height: u32,
         ctx: &Context,
@@ -434,7 +435,7 @@ impl CgrmLabApp {
         self.export_status = format!("Rendering deterministic {width}×{height} PNG...");
         let egui_ctx = ctx.clone();
         thread::spawn(move || {
-            let res = render_canvas_code(&code, width, height, &scalars).and_then(|r| {
+            let res = render_canvas_with_labels(&code, width, height, &scalars, &labels).and_then(|r| {
                 let bytes = encode_png_rgba(r.width, r.height, &r.rgba)?;
                 std::fs::write(&path, bytes).map_err(|e| format!("Write error: {e}"))?;
                 let sha_prefix: String = r.sha256.chars().take(12).collect();
@@ -456,10 +457,11 @@ impl CgrmLabApp {
         ctx: &Context,
         code: &str,
         scalars: &HashMap<String, f64>,
+        labels: &[CanvasLabel],
         key: &str,
     ) -> Option<&TextureHandle> {
         if !self.textures.contains_key(key) {
-            if let Ok(r) = render_canvas_code(code, 480, 270, scalars) {
+            if let Ok(r) = render_canvas_with_labels(code, 480, 270, scalars, labels) {
                 let img = ColorImage::from_rgba_unmultiplied(
                     [r.width as usize, r.height as usize],
                     &r.rgba,
@@ -616,6 +618,7 @@ impl CgrmLabApp {
                             canvas_code: out.canvas_code,
                             canvas_sha256: out.canvas_render.map(|r| r.sha256),
                             canvas_scalars: out.canvas_scalars,
+                            canvas_labels: out.canvas_labels,
                             compare_off_reply: None,
                             compare_off_usage: None,
                             compare_total_delta_pct: None,
@@ -655,6 +658,7 @@ impl CgrmLabApp {
                             canvas_code: cmp.on.canvas_code,
                             canvas_sha256: cmp.on.canvas_render.map(|r| r.sha256),
                             canvas_scalars: cmp.on.canvas_scalars,
+                            canvas_labels: cmp.on.canvas_labels,
                             compare_off_reply: Some(cmp.off.reply),
                             compare_off_usage: Some(cmp.off.usage),
                             compare_total_delta_pct: cmp.total_token_delta_pct,
@@ -1469,7 +1473,7 @@ impl eframe::App for CgrmLabApp {
         egui::CentralPanel::default()
             .frame(Frame::none().fill(BG_APP).inner_margin(Margin::symmetric(16.0, 12.0)))
             .show(ctx, |ui| {
-                let mut export_req: Option<(String, HashMap<String, f64>, u32, u32)> = None;
+                let mut export_req: Option<(String, HashMap<String, f64>, Vec<CanvasLabel>, u32, u32)> = None;
                 let mut context_toggle: Option<(usize, bool)> = None;
                 let mut picked_preset: Option<String> = None;
 
@@ -1614,7 +1618,7 @@ impl eframe::App for CgrmLabApp {
                                                     .map(|s| s.chars().take(14).collect())
                                                     .unwrap_or_else(|| "deterministic".into());
                                                 if let Some(tex) =
-                                                    self.ensure_canvas_texture(ctx, code, &turn.canvas_scalars, &key)
+                                                    self.ensure_canvas_texture(ctx, code, &turn.canvas_scalars, &turn.canvas_labels, &key)
                                                 {
                                                     let max_w = ui.available_width().min(560.0);
                                                     let sz = Vec2::new(max_w, max_w * (270.0 / 480.0));
@@ -1640,6 +1644,7 @@ impl eframe::App for CgrmLabApp {
                                                                     export_req = Some((
                                                                         code.clone(),
                                                                         turn.canvas_scalars.clone(),
+                                                                        turn.canvas_labels.clone(),
                                                                         480,
                                                                         270,
                                                                     ));
@@ -1648,6 +1653,7 @@ impl eframe::App for CgrmLabApp {
                                                                     export_req = Some((
                                                                         code.clone(),
                                                                         turn.canvas_scalars.clone(),
+                                                                        turn.canvas_labels.clone(),
                                                                         1920,
                                                                         1080,
                                                                     ));
@@ -1656,6 +1662,7 @@ impl eframe::App for CgrmLabApp {
                                                                     export_req = Some((
                                                                         code.clone(),
                                                                         turn.canvas_scalars.clone(),
+                                                                        turn.canvas_labels.clone(),
                                                                         3840,
                                                                         2160,
                                                                     ));
@@ -1862,8 +1869,8 @@ impl eframe::App for CgrmLabApp {
                 if let Some(p) = picked_preset {
                     self.prompt_input = p;
                 }
-                if let Some((code, scalars, w, h)) = export_req {
-                    self.export_canvas_png(code, scalars, w, h, ctx);
+                if let Some((code, scalars, labels, w, h)) = export_req {
+                    self.export_canvas_png(code, scalars, labels, w, h, ctx);
                 }
                 if let Some((t_idx, use_off)) = context_toggle {
                     if let Some(sess) = self.sessions.get_mut(self.active_session_idx) {

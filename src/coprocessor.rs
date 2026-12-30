@@ -7,7 +7,7 @@ use cgrm::model::CgrmModel;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::canvas_dsl::{render_canvas_code, CanvasRender};
+use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::sci_module::CgrmSciModule;
 
 pub const PREVIEW_WIDTH: u32 = 480;
@@ -40,7 +40,7 @@ impl Default for ModuleToggles {
 pub struct TurnContext {
     pub engine: CgrmEngine,
     pub scalars: HashMap<String, f64>,
-    pub latest_canvas: Option<(String, CanvasRender)>,
+    pub latest_canvas: Option<(String, Vec<CanvasLabel>, CanvasRender)>,
 }
 
 impl TurnContext {
@@ -62,10 +62,11 @@ pub trait Coprocessor: Send + Sync {
 }
 
 const CANVAS_SPEC: &str = "\
-- Render deterministic 16:9 float64 math/diagram image: {\"op\":\"canvas\",\"code\":\"<shader DSL>\"}\n\
+- Render deterministic 16:9 float64 technical diagram or math plot: {\"op\":\"canvas\",\"code\":\"<shader DSL>\",\"labels\":[{\"text\":\"L=1.45m\",\"x\":0.2,\"y\":-0.1,\"color\":\"#5EEAD4\",\"scale\":1.0}]}\n\
   Coords: x in [-aspect, +aspect] (aspect~1.78), y in [-1, 1]; constants pi, tau, e; any scalar asserted via CGRM-Sci is also in scope.\n\
-  SDF primitives (return [0,1] masks): circle(x,y,cx,cy,r), ring(x,y,cx,cy,r,w), rect(x,y,cx,cy,hw,hh), line(x,y,x1,y1,x2,y2,w).\n\
-  Math helpers: sqrt, sin, cos, tan, exp, log, abs, min, max, atan2, hypot, mod, fract, clamp, smoothstep, mix.\n\
+  Level-2 Vector/SDF primitives (return [0,1] masks): circle(x,y,cx,cy,r), ring(x,y,cx,cy,r,w), rect(x,y,cx,cy,hw,hh), ellipse(x,y,cx,cy,rx,ry), line(x,y,x1,y1,x2,y2,w), arrow(x,y,x1,y1,x2,y2,w), tri(x,y,x1,y1,x2,y2,x3,y3), grid(x,y,step,w), axes(x,y,w).\n\
+  Math & procedural helpers: noise(x,y), fbm(x,y), sqrt, sin, cos, tan, exp, log, abs, min, max, atan2, hypot, mod, fract, clamp, smoothstep, mix.\n\
+  Optional 'labels' array stamps crisp deterministic text/scientific symbols (±, π, °, µ, Ω, τ, Δ, λ, →, ², ³, √) at normalized (x,y) coordinates.\n\
   Assign RGB channels r, g, b in [0,1] separated by ';'. Keep code concise (<= 36 statements).";
 
 pub struct CgrmCanvasModule;
@@ -104,7 +105,11 @@ impl Coprocessor for CgrmCanvasModule {
         let Some(code) = cmd.get("code").and_then(|v| v.as_str()).map(str::trim) else {
             return Some(json!({"ok": false, "code": "ERR_SYNTAX", "error": "canvas requires string 'code'."}));
         };
-        match render_canvas_code(code, PREVIEW_WIDTH, PREVIEW_HEIGHT, &ctx.scalars) {
+        let labels: Vec<CanvasLabel> = cmd
+            .get("labels")
+            .and_then(|v| serde_json::from_value::<Vec<CanvasLabel>>(v.clone()).ok())
+            .unwrap_or_default();
+        match render_canvas_with_labels(code, PREVIEW_WIDTH, PREVIEW_HEIGHT, &ctx.scalars, &labels) {
             Ok(rendered) => {
                 let meta = json!({
                     "ok": true,
@@ -114,8 +119,9 @@ impl Coprocessor for CgrmCanvasModule {
                     "sha256": rendered.sha256,
                     "render_ms": rendered.render_ms,
                     "bytes": rendered.code_bytes,
+                    "labels": labels.len(),
                 });
-                ctx.latest_canvas = Some((code.to_string(), rendered));
+                ctx.latest_canvas = Some((code.to_string(), labels, rendered));
                 Some(meta)
             }
             Err(err) => Some(json!({

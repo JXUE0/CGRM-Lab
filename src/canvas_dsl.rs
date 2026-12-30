@@ -10,12 +10,14 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const MAX_TOKENS: usize = 700;
 const MAX_DEPTH: usize = 28;
 const MAX_STMTS: usize = 48;
 const MAX_CODE_LEN: usize = 2400;
+const MAX_LABELS: usize = 32;
 
 const SLOT_X: usize = 0;
 const SLOT_Y: usize = 1;
@@ -23,6 +25,25 @@ const SLOT_ASPECT: usize = 2;
 const SLOT_R: usize = 3;
 const SLOT_G: usize = 4;
 const SLOT_B: usize = 5;
+
+fn default_label_color() -> String {
+    "#E2E8F0".into()
+}
+
+fn default_label_scale() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CanvasLabel {
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default = "default_label_color")]
+    pub color: String,
+    #[serde(default = "default_label_scale")]
+    pub scale: f64,
+}
 
 #[derive(Debug, Clone)]
 pub struct CanvasRender {
@@ -90,6 +111,8 @@ enum BinOp {
     Atan2,
     Step,
     Hypot,
+    Noise,
+    Fbm,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -111,6 +134,11 @@ enum Expr {
     Ring(Vec<Expr>),
     Rect(Vec<Expr>),
     Line(Vec<Expr>),
+    Ellipse(Vec<Expr>),
+    Arrow(Vec<Expr>),
+    Tri(Vec<Expr>),
+    Grid(Vec<Expr>),
+    Axes(Vec<Expr>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -555,6 +583,8 @@ impl Parser {
                 "mod" => Some(BinOp::Mod),
                 "step" => Some(BinOp::Step),
                 "hypot" | "length" => Some(BinOp::Hypot),
+                "noise" => Some(BinOp::Noise),
+                "fbm" => Some(BinOp::Fbm),
                 _ => None,
             };
             if let Some(op) = bin {
@@ -591,9 +621,80 @@ impl Parser {
             "ring" if args.len() == 6 => Ok(Expr::Ring(args)),
             "rect" if args.len() == 6 => Ok(Expr::Rect(args)),
             "line" if args.len() == 7 => Ok(Expr::Line(args)),
+            "ellipse" if args.len() == 6 => Ok(Expr::Ellipse(args)),
+            "arrow" if args.len() == 7 => Ok(Expr::Arrow(args)),
+            "tri" if args.len() == 8 => Ok(Expr::Tri(args)),
+            "grid" if args.len() == 4 => Ok(Expr::Grid(args)),
+            "axes" if args.len() == 3 => Ok(Expr::Axes(args)),
             _ => Err(format!("Unsupported canvas function '{name}' with {} args.", args.len())),
         }
     }
+}
+
+#[inline]
+fn hash2d(ix: i64, iy: i64) -> f64 {
+    let mut n = (ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        ^ (iy as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    n = (n ^ (n >> 30)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    n ^= n >> 31;
+    ((n >> 11) as f64) / ((1u64 << 53) as f64)
+}
+
+#[inline]
+fn value_noise_2d(x: f64, y: f64) -> f64 {
+    let ix = x.floor();
+    let iy = y.floor();
+    let fx = x - ix;
+    let fy = y - iy;
+    let u = fx * fx * (3.0 - 2.0 * fx);
+    let v = fy * fy * (3.0 - 2.0 * fy);
+    let x0 = ix as i64;
+    let y0 = iy as i64;
+    let a = hash2d(x0, y0);
+    let b = hash2d(x0 + 1, y0);
+    let c = hash2d(x0, y0 + 1);
+    let d = hash2d(x0 + 1, y0 + 1);
+    let top = a + (b - a) * u;
+    let bot = c + (d - c) * u;
+    top + (bot - top) * v
+}
+
+#[inline]
+fn fbm_2d(mut x: f64, mut y: f64) -> f64 {
+    let mut sum = 0.0;
+    let mut amp = 0.5;
+    let mut norm = 0.0;
+    for _ in 0..4 {
+        sum += amp * value_noise_2d(x, y);
+        norm += amp;
+        x = x * 2.03 + 11.7;
+        y = y * 2.03 - 7.3;
+        amp *= 0.5;
+    }
+    sum / norm
+}
+
+#[inline]
+fn seg_dist(x: f64, y: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
+    let vx = x2 - x1;
+    let vy = y2 - y1;
+    let len2 = (vx * vx + vy * vy).max(1e-12);
+    let t = (((x - x1) * vx + (y - y1) * vy) / len2).clamp(0.0, 1.0);
+    (x - (x1 + t * vx)).hypot(y - (y1 + t * vy))
+}
+
+#[inline]
+fn tri_mask(x: f64, y: f64, x1: f64, y1: f64, x2: f64, y2: f64, x3: f64, y3: f64) -> f64 {
+    let d1 = seg_dist(x, y, x1, y1, x2, y2);
+    let d2 = seg_dist(x, y, x2, y2, x3, y3);
+    let d3 = seg_dist(x, y, x3, y3, x1, y1);
+    let d = d1.min(d2).min(d3);
+    let c1 = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1);
+    let c2 = (x3 - x2) * (y - y2) - (y3 - y2) * (x - x2);
+    let c3 = (x1 - x3) * (y - y3) - (y1 - y3) * (x - x3);
+    let inside = (c1 >= 0.0 && c2 >= 0.0 && c3 >= 0.0) || (c1 <= 0.0 && c2 <= 0.0 && c3 <= 0.0);
+    let sd = if inside { -d } else { d };
+    smoothstep_f64(0.012, -0.004, sd)
 }
 
 #[inline]
@@ -660,6 +761,8 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
                 BinOp::Atan2 => av.atan2(bv),
                 BinOp::Step => if bv >= av { 1.0 } else { 0.0 },
                 BinOp::Hypot => av.hypot(bv),
+                BinOp::Noise => value_noise_2d(av, bv),
+                BinOp::Fbm => fbm_2d(av, bv),
             }
         }
         Expr::Ter(op, a, b, c) => match op {
@@ -728,14 +831,84 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             let x2 = eval_expr(&args[4], env);
             let y2 = eval_expr(&args[5], env);
             let hw = eval_expr(&args[6], env).abs().max(0.002);
-            let vx = x2 - x1;
-            let vy = y2 - y1;
-            let len2 = (vx * vx + vy * vy).max(1e-12);
-            let t = (((x - x1) * vx + (y - y1) * vy) / len2).clamp(0.0, 1.0);
-            let px = x1 + t * vx;
-            let py = y1 + t * vy;
-            let d = (x - px).hypot(y - py);
+            let d = seg_dist(x, y, x1, y1, x2, y2);
             smoothstep_f64(hw + 0.008, (hw - 0.004).max(0.0), d)
+        }
+        Expr::Ellipse(args) => {
+            let x = eval_expr(&args[0], env);
+            let y = eval_expr(&args[1], env);
+            let cx = eval_expr(&args[2], env);
+            let cy = eval_expr(&args[3], env);
+            let rx = eval_expr(&args[4], env).abs().max(1e-4);
+            let ry = eval_expr(&args[5], env).abs().max(1e-4);
+            let nx = (x - cx) / rx;
+            let ny = (y - cy) / ry;
+            let d = (nx.hypot(ny) - 1.0) * rx.min(ry);
+            smoothstep_f64(0.012, -0.004, d)
+        }
+        Expr::Arrow(args) => {
+            let x = eval_expr(&args[0], env);
+            let y = eval_expr(&args[1], env);
+            let x1 = eval_expr(&args[2], env);
+            let y1 = eval_expr(&args[3], env);
+            let x2 = eval_expr(&args[4], env);
+            let y2 = eval_expr(&args[5], env);
+            let hw = eval_expr(&args[6], env).abs().max(0.002);
+            let dx = x2 - x1;
+            let dy = y2 - y1;
+            let len = dx.hypot(dy).max(1e-6);
+            let ux = dx / len;
+            let uy = dy / len;
+            let head_len = (hw * 4.5).min(len * 0.45);
+            let head_hw = hw * 2.6;
+            let bx = x2 - ux * head_len;
+            let by = y2 - uy * head_len;
+            let shaft_d = seg_dist(x, y, x1, y1, bx, by);
+            let shaft = smoothstep_f64(hw + 0.008, (hw - 0.004).max(0.0), shaft_d);
+            let px = -uy * head_hw;
+            let py = ux * head_hw;
+            let head = tri_mask(x, y, x2, y2, bx + px, by + py, bx - px, by - py);
+            shaft.max(head)
+        }
+        Expr::Tri(args) => {
+            let x = eval_expr(&args[0], env);
+            let y = eval_expr(&args[1], env);
+            let x1 = eval_expr(&args[2], env);
+            let y1 = eval_expr(&args[3], env);
+            let x2 = eval_expr(&args[4], env);
+            let y2 = eval_expr(&args[5], env);
+            let x3 = eval_expr(&args[6], env);
+            let y3 = eval_expr(&args[7], env);
+            tri_mask(x, y, x1, y1, x2, y2, x3, y3)
+        }
+        Expr::Grid(args) => {
+            let x = eval_expr(&args[0], env);
+            let y = eval_expr(&args[1], env);
+            let step = eval_expr(&args[2], env).abs().max(0.02);
+            let w = eval_expr(&args[3], env).abs().max(0.002);
+            let gx = ((x / step + 0.5).fract().abs() - 0.5).abs() * step;
+            let gy = ((y / step + 0.5).fract().abs() - 0.5).abs() * step;
+            let d = gx.min(gy);
+            smoothstep_f64(w + 0.005, (w - 0.002).max(0.0), d)
+        }
+        Expr::Axes(args) => {
+            let x = eval_expr(&args[0], env);
+            let y = eval_expr(&args[1], env);
+            let w = eval_expr(&args[2], env).abs().max(0.002);
+            let ax = smoothstep_f64(w + 0.006, (w - 0.002).max(0.0), x.abs().min(y.abs()));
+            let tx = (((x / 0.25) + 0.5).fract().abs() - 0.5).abs() * 0.25;
+            let ty = (((y / 0.25) + 0.5).fract().abs() - 0.5).abs() * 0.25;
+            let tick_x = if y.abs() < 0.032 {
+                smoothstep_f64(w + 0.004, 0.0, tx)
+            } else {
+                0.0
+            };
+            let tick_y = if x.abs() < 0.032 {
+                smoothstep_f64(w + 0.004, 0.0, ty)
+            } else {
+                0.0
+            };
+            ax.max(tick_x).max(tick_y)
         }
     }
 }
@@ -764,11 +937,12 @@ pub fn compile_canvas_dsl(src: &str) -> Result<CompiledCanvas, String> {
     })
 }
 
-pub fn render_canvas(
+fn render_canvas_inner(
     compiled: &CompiledCanvas,
     width: u32,
     height: u32,
     extra_vars: &HashMap<String, f64>,
+    labels: &[CanvasLabel],
 ) -> CanvasRender {
     let t0 = Instant::now();
     let w = width.max(2) as usize;
@@ -828,6 +1002,10 @@ pub fn render_canvas(
         rgb.extend_from_slice(&r3);
     }
 
+    if !labels.is_empty() {
+        stamp_labels(&mut rgba, &mut rgb, w, h, aspect, labels);
+    }
+
     let digest = Sha256::digest(&rgb);
     let mut sha256 = String::with_capacity(64);
     for b in digest {
@@ -845,14 +1023,190 @@ pub fn render_canvas(
     }
 }
 
+pub fn render_canvas_with_labels(
+    src: &str,
+    width: u32,
+    height: u32,
+    extra_vars: &HashMap<String, f64>,
+    labels: &[CanvasLabel],
+) -> Result<CanvasRender, String> {
+    let compiled = compile_canvas_dsl(src)?;
+    Ok(render_canvas_inner(&compiled, width, height, extra_vars, labels))
+}
+
+#[allow(dead_code)]
 pub fn render_canvas_code(
     src: &str,
     width: u32,
     height: u32,
     extra_vars: &HashMap<String, f64>,
 ) -> Result<CanvasRender, String> {
-    let compiled = compile_canvas_dsl(src)?;
-    Ok(render_canvas(&compiled, width, height, extra_vars))
+    render_canvas_with_labels(src, width, height, extra_vars, &[])
+}
+
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return (r, g, b);
+        }
+    }
+    (226, 232, 240)
+}
+
+/// Crisp 5x7 deterministic bitmap font covering ASCII + scientific symbols (±, π, °, µ, Ω, τ, Δ, λ, →, ², ³, √).
+fn glyph_5x7(ch: char) -> [u8; 7] {
+    match ch.to_ascii_uppercase() {
+        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
+        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
+        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
+        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
+        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
+        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
+        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
+        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
+        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
+        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
+        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
+        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
+        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
+        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
+        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
+        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
+        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
+        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
+        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
+        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
+        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
+        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
+        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
+        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
+        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
+        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
+        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
+        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
+        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
+        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
+        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
+        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
+        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00001, 0b01110],
+        '+' => [0b00000, 0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000],
+        '-' | '−' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
+        '=' => [0b00000, 0b00000, 0b11111, 0b00000, 0b11111, 0b00000, 0b00000],
+        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
+        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
+        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        '/' => [0b00001, 0b00010, 0b00010, 0b00100, 0b01000, 0b01000, 0b10000],
+        '*' | '×' => [0b00000, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b00000],
+        '(' => [0b00010, 0b00100, 0b01000, 0b01000, 0b01000, 0b00100, 0b00010],
+        ')' => [0b01000, 0b00100, 0b00010, 0b00010, 0b00010, 0b00100, 0b01000],
+        '[' => [0b01110, 0b01000, 0b01000, 0b01000, 0b01000, 0b01000, 0b01110],
+        ']' => [0b01110, 0b00010, 0b00010, 0b00010, 0b00010, 0b00010, 0b01110],
+        '<' => [0b00010, 0b00100, 0b01000, 0b10000, 0b01000, 0b00100, 0b00010],
+        '>' => [0b01000, 0b00100, 0b00010, 0b00001, 0b00010, 0b00100, 0b01000],
+        '%' => [0b11001, 0b11010, 0b00010, 0b00100, 0b01000, 0b01011, 0b10011],
+        '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
+        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
+        '?' => [0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100],
+        '±' => [0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000, 0b11111],
+        'Π' | 'π' => [0b00000, 0b11111, 0b01010, 0b01010, 0b01010, 0b01010, 0b10001],
+        '°' => [0b00110, 0b01001, 0b00110, 0b00000, 0b00000, 0b00000, 0b00000],
+        'Μ' | 'µ' | 'μ' => [0b00000, 0b10010, 0b10010, 0b10010, 0b11111, 0b10000, 0b10000],
+        'Ω' => [0b01110, 0b10001, 0b10001, 0b10001, 0b01010, 0b01010, 0b11011],
+        'Τ' | 'τ' => [0b00000, 0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00011],
+        'Δ' => [0b00100, 0b00100, 0b01010, 0b01010, 0b10001, 0b10001, 0b11111],
+        'Λ' | 'λ' => [0b01000, 0b00100, 0b00100, 0b01010, 0b01010, 0b10001, 0b10001],
+        '→' => [0b00000, 0b00100, 0b00010, 0b11111, 0b00010, 0b00100, 0b00000],
+        '²' => [0b01100, 0b00010, 0b00100, 0b01110, 0b00000, 0b00000, 0b00000],
+        '³' => [0b01100, 0b00010, 0b00100, 0b00010, 0b01100, 0b00000, 0b00000],
+        '√' => [0b00011, 0b00100, 0b00100, 0b10100, 0b01100, 0b00100, 0b00000],
+        _ => [0b00000; 7],
+    }
+}
+
+fn stamp_labels(
+    rgba: &mut [u8],
+    rgb: &mut [u8],
+    w: usize,
+    h: usize,
+    aspect: f64,
+    labels: &[CanvasLabel],
+) {
+    let base_scale = (h as f64 / 270.0).max(0.5);
+    for lbl in labels.iter().take(MAX_LABELS) {
+        let text: Vec<char> = lbl.text.trim().chars().take(48).collect();
+        if text.is_empty() || !lbl.x.is_finite() || !lbl.y.is_finite() {
+            continue;
+        }
+        let px_scale = ((lbl.scale.clamp(0.6, 3.0) * base_scale).round() as usize).max(1);
+        let glyph_h = 7 * px_scale;
+        let adv = 6 * px_scale;
+        let total_w = text.len() * adv - px_scale;
+        let pad = 2 * px_scale;
+
+        let cx = (((lbl.x + aspect) / (2.0 * aspect)) * (w as f64 - 1.0)).round() as isize;
+        let cy = (((lbl.y + 1.0) / 2.0) * (h as f64 - 1.0)).round() as isize;
+        let x0 = cx - (total_w as isize) / 2;
+        let y0 = cy - (glyph_h as isize) / 2;
+
+        // Translucent dark backing pill for crisp legibility over bright plots
+        let bx0 = (x0 - pad as isize).max(0) as usize;
+        let by0 = (y0 - pad as isize).max(0) as usize;
+        let bx1 = ((x0 + total_w as isize + pad as isize).min(w as isize)).max(0) as usize;
+        let by1 = ((y0 + glyph_h as isize + pad as isize).min(h as isize)).max(0) as usize;
+        for py in by0..by1 {
+            for px in bx0..bx1 {
+                let i4 = (py * w + px) * 4;
+                let i3 = (py * w + px) * 3;
+                let nr = ((rgba[i4] as f64) * 0.35 + 10.0 * 0.65) as u8;
+                let ng = ((rgba[i4 + 1] as f64) * 0.35 + 13.0 * 0.65) as u8;
+                let nb = ((rgba[i4 + 2] as f64) * 0.35 + 18.0 * 0.65) as u8;
+                rgba[i4] = nr;
+                rgba[i4 + 1] = ng;
+                rgba[i4 + 2] = nb;
+                rgb[i3] = nr;
+                rgb[i3 + 1] = ng;
+                rgb[i3 + 2] = nb;
+            }
+        }
+
+        let (cr, cg, cb) = parse_hex_rgb(&lbl.color);
+        for (ci, &ch) in text.iter().enumerate() {
+            let bits = glyph_5x7(ch);
+            let gx = x0 + (ci * adv) as isize;
+            for (row_idx, &row_bits) in bits.iter().enumerate() {
+                for col_idx in 0..5 {
+                    if (row_bits & (1 << (4 - col_idx))) != 0 {
+                        for sy in 0..px_scale {
+                            for sx in 0..px_scale {
+                                let px = gx + (col_idx * px_scale + sx) as isize;
+                                let py = y0 + (row_idx * px_scale + sy) as isize;
+                                if px >= 0 && py >= 0 && (px as usize) < w && (py as usize) < h {
+                                    let ux = px as usize;
+                                    let uy = py as usize;
+                                    let i4 = (uy * w + ux) * 4;
+                                    let i3 = (uy * w + ux) * 3;
+                                    rgba[i4] = cr;
+                                    rgba[i4 + 1] = cg;
+                                    rgba[i4 + 2] = cb;
+                                    rgb[i3] = cr;
+                                    rgb[i3 + 1] = cg;
+                                    rgb[i3 + 2] = cb;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, String> {
@@ -940,5 +1294,44 @@ mod tests {
         assert!(compile_canvas_dsl(&deep_unary).is_err(), "deep unary chain must be rejected");
         let deep_ternary = format!("r={}1{}", "1?".repeat(40), ":0".repeat(40));
         assert!(compile_canvas_dsl(&deep_ternary).is_err(), "deep ternary chain must be rejected");
+    }
+
+    #[test]
+    fn test_level2_primitives_ellipse_arrow_tri_grid_axes_noise() {
+        let code = "\
+            el=ellipse(x,y,-0.6,0,0.3,0.15);\
+            ar=arrow(x,y,-0.4,0.4,0.4,0.4,0.03);\
+            tr=tri(x,y,0,-0.4,-0.3,0.1,0.3,0.1);\
+            gr=grid(x,y,0.5,0.01);\
+            ax=axes(x,y,0.015);\
+            ns=0.5*noise(x*4,y*4)+0.5*fbm(x*3,y*3);\
+            r=clamp(el+ar+0.2*gr,0,1);\
+            g=clamp(tr+ax,0,1);\
+            b=clamp(ns,0,1)";
+        let a = render_canvas_code(code, 161, 91, &HashMap::new()).expect("level2 render a");
+        let b = render_canvas_code(code, 161, 91, &HashMap::new()).expect("level2 render b");
+        assert_eq!(a.sha256, b.sha256, "noise/fbm and primitives must be 100% deterministic");
+        // Center (80,45) -> (0,0) lies inside triangle AND on axes -> g > 200
+        let center = (45 * 161 + 80) * 3;
+        assert!(a.rgb[center + 1] > 200, "expected triangle/axes at center, got {}", a.rgb[center + 1]);
+    }
+
+    #[test]
+    fn test_deterministic_labels_overlay_and_scaling() {
+        let code = "r=0.05; g=0.07; b=0.10";
+        let labels = vec![CanvasLabel {
+            text: "L = 1.45 ± 0.004 m".into(),
+            x: 0.0,
+            y: 0.0,
+            color: "#5EEAD4".into(),
+            scale: 1.2,
+        }];
+        let base = render_canvas_with_labels(code, 240, 135, &HashMap::new(), &[]).expect("base");
+        let lab1 = render_canvas_with_labels(code, 240, 135, &HashMap::new(), &labels).expect("lab1");
+        let lab2 = render_canvas_with_labels(code, 240, 135, &HashMap::new(), &labels).expect("lab2");
+        assert_eq!(lab1.sha256, lab2.sha256);
+        assert_ne!(base.sha256, lab1.sha256, "label pixels must modify output deterministically");
+        let big = render_canvas_with_labels(code, 480, 270, &HashMap::new(), &labels).expect("big");
+        assert_eq!(big.width, 480);
     }
 }
