@@ -1520,4 +1520,31 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    #[ignore]
+    fn validate_jsonl_canvas_shaders() {
+        let path = std::env::var("CGRM_JSONL_PATH").expect("set CGRM_JSONL_PATH");
+        let text = std::fs::read_to_string(&path).expect("read jsonl");
+        let mut checked = 0usize;
+        for (i, line) in text.lines().enumerate() {
+            let v: serde_json::Value = serde_json::from_str(line).expect("json");
+            let msgs = v["messages"].as_array().expect("messages");
+            if msgs.len() < 3 { continue; }
+            let a1 = msgs[2]["content"].as_str().unwrap_or("");
+            if let (Some(s), Some(e)) = (a1.find("<cgrm>"), a1.rfind("</cgrm>")) {
+                let cmds: Vec<serde_json::Value> = serde_json::from_str(&a1[s + 6..e]).expect("cgrm json");
+                for cmd in cmds {
+                    if cmd.get("op").and_then(|o| o.as_str()) == Some("canvas") {
+                        let code = cmd["code"].as_str().expect("code");
+                        compile_canvas_dsl(code).unwrap_or_else(|err| {
+                            panic!("Line {} failed Rust compile_canvas_dsl: {err}\ncode: {code}", i + 1)
+                        });
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        println!("VALIDATED {checked} canvas shaders in {path} with 0 errors!");
+    }
 }
