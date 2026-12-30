@@ -2,10 +2,10 @@
 name = "cgrm-lab"
 version = "0.3.0"
 edition = "2021"
-authors = ["Xue Studios (JXUE0) <103237662+JXUE0@users.noreply.github.com>"]
-license = "MIT"
+authors = ["Xue Studios LLC <contact@xuestudios.com>"]
+license = "Apache-2.0"
 description = "Tauri v2 + Pure-Rust Exact-Science Blackboard & Deterministic CGRM Backpack Studio"
-repository = "https://github.com/JXUE0/CGRM-Lab"
+repository = "https://github.com/Xue-Studios/CGRM-Lab"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -13,9 +13,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64 = "0.22"
 # Pinned: a new engine can change a number, so it has to be a visible change here.
-cgrm = { git = "https://github.com/JXUE0/CGRM.git", rev = "c38a6bb80603f90ae1280ef59734d1d46af555a1" }
+cgrm = { git = "https://github.com/Xue-Studios/CGRM.git", rev = "cbeedf3870ae71e7dd2171495dfc27833bebb8d2" }
 # Without its own copy of the engine: Lab passes the one above.
-cgrm-figure = { git = "https://github.com/JXUE0/CGRM-Canvas.git", rev = "8f5ff7abfaf971ccc9cf40b87e036a876848cebc", default-features = false }
+cgrm-figure = { git = "https://github.com/Xue-Studios/CGRM-Canvas.git", rev = "ab0152576576c068b716dacd86170e68be0b3f18", default-features = false }
 png = "0.17"
 rayon = "1.10"
 rfd = "0.15"

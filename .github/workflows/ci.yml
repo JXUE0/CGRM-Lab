@@ -61,8 +61,13 @@ jobs:
         with:
           name: screenshots
           path: screenshots
+      - name: Put the app with its licenses
+        if: always()
+        shell: bash
+        run: mkdir app && cp -r target/release/cgrm-lab.exe LICENSE NOTICE licenses app/
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: CGRM-Lab-windows
-          path: target/release/cgrm-lab.exe
+          path: app
+          if-no-files-found: error

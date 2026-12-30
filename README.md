@@ -9,11 +9,11 @@
 
 A desktop app to ask your model a science question and see which part of the answer CGRM calculated.
 
-![Period squared against the length of a pendulum, with its fitted line and residuals](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/figure/examples/pendulum-wide.svg)
+![Period squared against the length of a pendulum, with its fitted line and residuals](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/figure/examples/pendulum-wide.svg)
 
 *Seven lengths and seven periods, pasted in the question. CGRM fits the line, finds g with its uncertainty and draws the plot. It is the first example on the start screen.*
 
-**[Download v0.2.0 for Windows](https://github.com/JXUE0/CGRM-Lab/releases/tag/v0.2.0)** | **[CGRM, the engine](https://github.com/JXUE0/CGRM)** | **[CGRM-Canvas, the figures](https://github.com/JXUE0/CGRM-Canvas)** | [MIT License](LICENSE)
+**[Download v0.2.0 for Windows](https://github.com/Xue-Studios/CGRM-Lab/releases/tag/v0.2.0)** | **[CGRM, the engine](https://github.com/Xue-Studios/CGRM)** | **[CGRM-Canvas, the figures](https://github.com/Xue-Studios/CGRM-Canvas)** | [Apache License 2.0](LICENSE)
 
 > The v0.2.0 download has the old engine, and neither plots nor the number check. Until the next version, build from source to have them.
 
@@ -67,11 +67,11 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 
 | RC Low-Pass Filter + Exact `τ = 0.47 s` Curve (`1,556 BPE tok` · `677.6 ms`) |
 | :---: |
-| ![RC Low-Pass Filter 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_rc_circuit_1080p.png) |
+| ![RC Low-Pass Filter 1080p](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/assets/level2_rc_circuit_1080p.png) |
 
 | Solar System + Kepler 3rd Law (`1,029 BPE tok` · `499.8 ms`) | Procedural `fbm` Mountain & Ocean Horizon (`924 BPE tok` · `602.3 ms`) |
 | :---: | :---: |
-| ![Solar System Kepler 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_solar_kepler_1080p.png) | ![Procedural fbm Horizon 1080p](https://raw.githubusercontent.com/JXUE0/CGRM-Canvas/main/assets/level2_procedural_fbm_1080p.png) |
+| ![Solar System Kepler 1080p](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/assets/level2_solar_kepler_1080p.png) | ![Procedural fbm Horizon 1080p](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/assets/level2_procedural_fbm_1080p.png) |
 
 | Scene (`1920×1080`) | Compiler | Shader DSL (`Qwen2.5 BPE`) | Full `<cgrm>` JSON (incl. `labels` + `Sci`) | CPU `1080p` Time | Compression vs `1080p` / `4K` | `SHA-256` |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -79,7 +79,7 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | **2. Solar System + Kepler** | AGY (Frontier LLM) | `730 tok` (`1,010 B`) | **`1,029 tok`** (`1,591 B`) | `499.8 ms` | `3,910×` / `15,640×` | `d98d80412e32e01f` |
 | **3. Procedural `fbm` Horizon** | AGY (Frontier LLM) | `810 tok` (`1,190 B`) | **`924 tok`** (`1,426 B`) | `602.3 ms` | `4,362×` / `17,450×` | `1f645fc0ac2fbf1e` |
 
-[CGRM-Sci-LoRA](https://github.com/JXUE0/CGRM-Sci-LoRA) trains small models to write these commands.
+[CGRM-Sci-LoRA](https://github.com/Xue-Studios/CGRM-Sci-LoRA) trains small models to write these commands.
 
 </details>
 
@@ -100,10 +100,14 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/proxy_bridge.rs` | Stoppable `127.0.0.1` loopback proxy with strict `Origin`/`Host` validation and shared telemetry |
 | `src/main.rs` & `ui/` | Tauri v2 IPC command bridge + zero-bundler static HTML/CSS/ESM Spatial Blackboard & Chat/A/B UI |
 
-The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://github.com/JXUE0/CGRM-Lab/tree/legacy/egui).
+The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://github.com/Xue-Studios/CGRM-Lab/tree/legacy/egui).
 
 </details>
 
 ---
 
-The periods of the plot are from Manop et al. (2025), [Research Square preprint rs-5981143](https://doi.org/10.21203/rs.3.rs-5981143/v1), table 3, CC BY 4.0.
+## License
+
+[Apache License 2.0](LICENSE), with a [notice](NOTICE). Versions 0.1.0 and 0.2.0 were published under the MIT License, and stay under it.
+
+The periods of the plot are from Manop et al. (2025), [Research Square preprint rs-5981143](https://doi.org/10.21203/rs.3.rs-5981143/v1), table 3, CC BY 4.0. The fonts of the plots have [their own licenses](licenses/).
