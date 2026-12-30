@@ -5,7 +5,7 @@
 # CGRM-Lab — Exact-Science Spatial Blackboard & Backpack Studio
 
 [![Rust](https://img.shields.io/badge/Rust-Tauri%20v2%20%2B%20WebView2-0F766E?style=flat-square)](Cargo.toml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-12151C?style=flat-square)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-12151C?style=flat-square)](LICENSE)
 
 > **CGRM Ecosystem:** [`JXUE0/CGRM`](https://github.com/JXUE0/CGRM) (Headless Rust `cgrm` Engine & Crate) · [`JXUE0/CGRM-Canvas`](https://github.com/JXUE0/CGRM-Canvas) (Deterministic Math Image Synthesis) · [`JXUE0/CGRM-Sci-LoRA`](https://github.com/JXUE0/CGRM-Sci-LoRA) (3B Scientific LoRA Adapter)
 
@@ -73,3 +73,7 @@ cargo build --release
 | `src/storage.rs` | Local JSON config (opt-in API key storage), session history, and deterministic PNG render saver |
 | `src/proxy_bridge.rs` | Stoppable `127.0.0.1` loopback proxy with strict `Origin`/`Host` validation and shared telemetry |
 | `src/main.rs` & `ui/` | Tauri v2 IPC command bridge + zero-bundler static HTML/CSS/ESM Spatial Blackboard & Chat/A/B UI |
+
+## License
+
+[Apache License 2.0](LICENSE), with a [notice](NOTICE). Versions 0.1.0 and 0.2.0 were published under the MIT License, and stay under it.

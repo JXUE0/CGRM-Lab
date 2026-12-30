@@ -2,8 +2,8 @@
 name = "cgrm-lab"
 version = "0.2.0"
 edition = "2021"
-authors = ["Xue Studios (JXUE0) <103237662+JXUE0@users.noreply.github.com>"]
-license = "MIT"
+authors = ["Xue Studios LLC <contact@xuestudios.com>"]
+license = "Apache-2.0"
 description = "Tauri v2 + Pure-Rust Exact-Science Blackboard & Deterministic CGRM Backpack Studio"
 repository = "https://github.com/JXUE0/CGRM-Lab"
 
