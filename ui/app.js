@@ -32,6 +32,7 @@ const state = {
   proxyStats: { calls: 0, active: 0, prompt: 0, comp: 0, total: 0, kernelMs: 0, canvasMs: 0 },
   running: false,
   compareMode: false,
+  cardContext: null, // { title, snippet }
   live: {
     prompt: "",
     status: "",
@@ -101,6 +102,7 @@ const dom = {
   chatLiveCard: el("chatLiveCard"),
 
   composerStatusLine: el("composerStatusLine"),
+  cardContextChip: el("cardContextChip"),
   promptInput: el("promptInput"),
   btnCompSandbox: el("btnCompSandbox"),
   btnCompSci: el("btnCompSci"),
@@ -166,10 +168,57 @@ function endpointHostLabel(baseUrl) {
     if (u.port === "1337") return "Foundry Local (:1337)";
     if (u.port === "11434") return "Ollama (:11434)";
     if (u.port === "8080") return "llama.cpp (:8080)";
+    if (u.hostname.includes("opencode.ai")) return "OpenCode Zen";
     return u.host;
   } catch {
     return baseUrl || "Unconfigured";
   }
+}
+
+function extractCardSnippet(node) {
+  if (node.kind === "verified_math" && node.verified_math) {
+    const fmt = formatVerifiedMathSummary(node.verified_math);
+    return [fmt.primary, ...fmt.details].join(" | ");
+  }
+  if (node.kind === "equation" && node.equations?.length) {
+    return node.equations.join(" ; ");
+  }
+  if (node.kind === "steps" && node.items?.length) {
+    return node.items.slice(0, 8).join("\n");
+  }
+  if (node.kind === "diagram" && node.canvas_code) {
+    return `CGRM-Canvas shader: ${node.canvas_code.slice(0, 260)}`;
+  }
+  return (node.body || node.title || "").slice(0, 420);
+}
+
+function setCardContext(node) {
+  if (!node) {
+    state.cardContext = null;
+    dom.cardContextChip.classList.add("hidden");
+    dom.cardContextChip.textContent = "";
+    dom.promptInput.placeholder =
+      "Ask a physics/math question, request a labeled diagram or schematic, or chat normally... (Enter to send, Shift+Enter newline)";
+    return;
+  }
+  state.cardContext = {
+    title: node.title,
+    snippet: extractCardSnippet(node),
+  };
+  dom.cardContextChip.textContent = "";
+  const lbl = document.createElement("span");
+  lbl.textContent = `Asking about card: ${node.title}`;
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "context-chip-close";
+  closeBtn.title = "Clear card context";
+  closeBtn.textContent = "×";
+  closeBtn.addEventListener("click", () => setCardContext(null));
+  dom.cardContextChip.appendChild(lbl);
+  dom.cardContextChip.appendChild(closeBtn);
+  dom.cardContextChip.classList.remove("hidden");
+  dom.promptInput.placeholder = `Ask a follow-up question about "${node.title}" (English or Spanish)...`;
+  dom.promptInput.focus();
 }
 
 function formatSciNumber(v) {
@@ -678,12 +727,23 @@ function renderBoard() {
     headLeft.appendChild(sub);
     head.appendChild(headLeft);
 
+    const right = document.createElement("div");
+    right.className = "card-head-right";
+    if (node.kind === "prompt" && node.status) {
+      right.appendChild(buildStatusBadge(node.status));
+    }
+    const askBtn = document.createElement("button");
+    askBtn.className = "card-ask-btn";
+    askBtn.title = "Ask a follow-up question about this card";
+    askBtn.textContent = "Ask";
+    askBtn.addEventListener("pointerdown", (e) => e.stopPropagation());
+    askBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      setCardContext(node);
+    });
+    right.appendChild(askBtn);
+
     if (node.kind === "prompt") {
-      const right = document.createElement("div");
-      right.className = "card-head-right";
-      if (node.status) {
-        right.appendChild(buildStatusBadge(node.status));
-      }
       const rerunBtn = document.createElement("button");
       rerunBtn.className = "card-action-btn";
       rerunBtn.title = "Re-run this prompt";
@@ -718,8 +778,8 @@ function renderBoard() {
       });
       right.appendChild(rerunBtn);
       right.appendChild(delBtn);
-      head.appendChild(right);
     }
+    head.appendChild(right);
 
     // Drag card by header
     head.addEventListener("pointerdown", (e) => {
@@ -1439,8 +1499,15 @@ async function sendPrompt(promptOverride = null, compare = false) {
     showToast("Cancellation requested...");
     return;
   }
-  const text = (promptOverride !== null ? promptOverride : dom.promptInput.value).trim();
-  if (!text) return;
+  const rawText = (promptOverride !== null ? promptOverride : dom.promptInput.value).trim();
+  if (!rawText) return;
+  const text =
+    promptOverride === null && state.cardContext
+      ? `[Referring to blackboard card "${state.cardContext.title}":\n${state.cardContext.snippet}]\n\n${rawText}`
+      : rawText;
+  if (promptOverride === null && state.cardContext) {
+    setCardContext(null);
+  }
 
   if (!state.activeSessionId && state.sessions[0]) {
     state.activeSessionId = state.sessions[0].id;
@@ -1845,6 +1912,9 @@ function wireEvents() {
       } else if (p === "llamacpp") {
         dom.epBaseUrl.value = "http://127.0.0.1:8080/v1";
         dom.epModel.value = "local-model";
+      } else if (p === "opencode") {
+        dom.epBaseUrl.value = "https://opencode.ai/zen/v1";
+        dom.epModel.value = "";
       } else if (p === "openai") {
         dom.epBaseUrl.value = "https://api.openai.com/v1";
         dom.epModel.value = "gpt-4o-mini";

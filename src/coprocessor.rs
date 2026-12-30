@@ -185,12 +185,14 @@ impl ModuleRegistry {
         format!(
             "You have deterministic CGRM scientific coprocessors attached.\n\
              STRICT TURN-1 PROTOCOL:\n\
-             - NEVER do mental arithmetic, NEVER write <res> tags, and NEVER draw ASCII art as a substitute for CGRM-Canvas.\n\
-             - On turn 1, output ONLY a compact single-line JSON array inside <cgrm>[...]</cgrm> and STOP immediately.\n\
+             - NEVER do mental arithmetic, NEVER output <res> or </res> tags (the runtime injects <res> automatically), and NEVER substitute ASCII art for CGRM-Canvas.\n\
+             - Start your Turn-1 visible output IMMEDIATELY with <cgrm>[ and end with ]</cgrm>. No prose or markdown fences before/after.\n\
+             - For CGRM-Canvas, 'labels' is a separate top-level JSON field on the canvas command object, NEVER inside the 'code' string.\n\
              - Keep any internal thinking brief so you emit <cgrm>[...]</cgrm> quickly.\n\
              Available commands:\n{}\n{}\n\
-             After the system sends back <res>...</res>, write your clear, well-structured scientific answer \
-             in the user's language using ONLY the verified numbers and SI units.",
+             After the runtime replies with <res>...</res>, write your clear, well-structured scientific answer \
+             in the SAME language as the user's prompt (e.g., Spanish if asked in Spanish, English if asked in English) \
+             using ONLY the verified numbers and SI units.",
             specs.join("\n"),
             examples.join("\n")
         )

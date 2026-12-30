@@ -76,6 +76,45 @@ pub enum ProgressEvent {
     CompareDone(Result<CompareOutcome, String>),
 }
 
+fn sanitize_visible_reply(text: &str) -> String {
+    text.replace("<res>", "")
+        .replace("</res>", "")
+        .trim()
+        .to_string()
+}
+
+/// Fallback for base models that emit a raw or fenced JSON array of CGRM commands
+/// on Turn 1 without wrapping it in `<cgrm>...</cgrm>`.
+fn extract_fallback_json_commands(content: &str) -> Option<String> {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let start = trimmed.find('[')?;
+    let end = trimmed.rfind(']')?;
+    if end <= start {
+        return None;
+    }
+    let slice = &trimmed[start..=end];
+    let val: Value = serde_json::from_str(slice).ok()?;
+    let arr = val.as_array()?;
+    if arr.is_empty() {
+        return None;
+    }
+    let valid_ops = ["assert", "eval", "query", "state", "canvas", "explain"];
+    let all_valid = arr.iter().all(|item| {
+        item.get("op")
+            .and_then(|v| v.as_str())
+            .map(|op| valid_ops.contains(&op))
+            .unwrap_or(false)
+    });
+    if all_valid {
+        Some(slice.to_string())
+    } else {
+        None
+    }
+}
+
 fn parse_cgrm_block_json(raw: &str) -> Result<Vec<Value>, String> {
     let cleaned = raw
         .trim()
@@ -228,7 +267,15 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         total_usage.add(&comp.usage);
         total_llm_ms += comp.latency_ms;
 
-        let blocks = extract_cgrm_blocks(&comp.content);
+        let mut blocks = extract_cgrm_blocks(&comp.content);
+        if blocks.is_empty() && !comp.content.contains("<cgrm>") {
+            if let Some(recovered) = extract_fallback_json_commands(&comp.content) {
+                let rec_msg = "Recovered raw JSON CGRM command array (model omitted <cgrm> tags).".to_string();
+                process_log.push(rec_msg.clone());
+                on_event(ProgressEvent::ProcessStep(rec_msg));
+                blocks.push(recovered);
+            }
+        }
         if blocks.is_empty() {
             if comp.content.contains("<cgrm>") {
                 let err = "Compiler emitted an empty or truncated <cgrm> tag.".to_string();
@@ -267,8 +314,9 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 "The model finished without emitting a visible answer or <cgrm> command (inspect Thinking & Process above).".to_string()
             } else {
                 process_log.push("Finished · Direct response (no <cgrm> commands emitted).".into());
-                on_event(ProgressEvent::StreamDelta(comp.content.clone()));
-                comp.content
+                let clean = sanitize_visible_reply(&comp.content);
+                on_event(ProgressEvent::StreamDelta(clean.clone()));
+                clean
             };
             let status = build_used_status(used_sci, used_canvas);
             let (canvas_code, canvas_labels, canvas_render) = ctx
@@ -431,7 +479,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nWrite your well-structured final answer (theory, equations, instructions or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> tags."
+                    "<res>{res_json}</res>\nWrite your well-structured final answer in the SAME language as the user's question (theory, equations, instructions or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
                 ),
             });
             break;
@@ -468,7 +516,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         .unwrap_or((None, Vec::new(), None));
 
     Ok(TurnOutcome {
-        reply: final_comp.content,
+        reply: sanitize_visible_reply(&final_comp.content),
         status: build_used_status(used_sci, used_canvas),
         usage: total_usage,
         llm_ms: total_llm_ms,
@@ -784,5 +832,23 @@ mod tests {
         let cfg2 = EndpointConfig { base_url: base2, ..Default::default() };
         let out2 = run_turn(&cfg2, &[], "Compute 0.35 and draw circle", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("scalars");
         assert!((out2.canvas_scalars["rad"] - 0.35).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_sanitize_res_tags_and_fallback_bare_json_recovery() {
+        assert_eq!(sanitize_visible_reply("\n<res>\nHello\n</res>\n"), "Hello");
+
+        // Bare fenced JSON without <cgrm> tags should still execute deterministically
+        let (base, _) = spawn_scripted_server(vec![
+            (false, "```json\n[{\"op\":\"eval\",\"code\":\"6 * 7\"}]\n```".into(), 30, 15),
+            (true, "<res>The exact verified answer is 42.</res>".into(), 50, 10),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "Compute 6 * 7", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("fallback");
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into()]));
+        assert_eq!(out.reply, "The exact verified answer is 42.");
+        assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap(), 42.0);
     }
 }
