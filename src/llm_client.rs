@@ -123,7 +123,7 @@ pub fn probe_endpoint(cfg: &EndpointConfig) -> Result<(Vec<String>, f64), String
 pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
     let agent = build_probe_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/models");
-    let mut req = agent.get(&url);
+    let mut req = agent.get(&url).set("Accept-Encoding", "identity");
     if !cfg.api_key.trim().is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
     }
@@ -218,7 +218,10 @@ fn post_stream_request(
     if !stop.is_empty() {
         payload["stop"] = json!(stop);
     }
-    let mut req = agent.post(url).set("Content-Type", "application/json");
+    let mut req = agent
+        .post(url)
+        .set("Content-Type", "application/json")
+        .set("Accept-Encoding", "identity");
     if !cfg.api_key.trim().is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
     }

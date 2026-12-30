@@ -233,15 +233,33 @@ function formatSciNumber(v) {
 function formatVerifiedMathSummary(vm) {
   if (!vm || typeof vm !== "object") return { primary: "", details: [] };
   const details = [];
-  if (vm.kind === "scalar" && typeof vm.value === "number") {
+  if ((vm.kind === "scalar" || vm.kind === "dual") && typeof vm.value === "number") {
     const valStr = formatSciNumber(vm.value);
-    const errStr =
-      typeof vm.uncertainty === "number" && vm.uncertainty > 0
-        ? ` ± ${formatSciNumber(vm.uncertainty)}`
-        : "";
+    const errVal =
+      typeof vm.err_rss === "number" && vm.err_rss > 0
+        ? vm.err_rss
+        : typeof vm.uncertainty === "number" && vm.uncertainty > 0
+          ? vm.uncertainty
+          : 0;
+    const errStr = errVal > 0 ? ` ± ${formatSciNumber(errVal)}` : "";
     const unitStr = vm.unit ? ` ${vm.unit}` : "";
-    if (vm.dominant_source) {
-      details.push(`Dominant error source: ${vm.dominant_source}`);
+
+    let domSource = vm.dominant_source || "";
+    if (!domSource && vm.error_budget && typeof vm.error_budget === "object") {
+      const entries = Object.entries(vm.error_budget).filter(([, v]) => typeof v === "number" && v > 0);
+      if (entries.length > 0) {
+        entries.sort((a, b) => b[1] - a[1]);
+        const [topVar, topErr] = entries[0];
+        const sumSq = entries.reduce((acc, [, v]) => acc + v * v, 0);
+        const sharePct = sumSq > 0 ? ((topErr * topErr) / sumSq) * 100 : 100;
+        domSource = `${topVar} (±${formatSciNumber(topErr)}, ${sharePct.toFixed(1)}% of RSS variance)`;
+      }
+    }
+    if (domSource) {
+      details.push(`Dominant error source: ${domSource}`);
+    }
+    if (typeof vm.rel_err === "number" && vm.rel_err > 0) {
+      details.push(`Relative uncertainty: ${(vm.rel_err * 100).toFixed(4)}%`);
     }
     if (vm.partials && typeof vm.partials === "object") {
       const entries = Object.entries(vm.partials);
@@ -252,6 +270,9 @@ function formatVerifiedMathSummary(vm) {
       }
     }
     return { primary: `${valStr}${errStr}${unitStr}`, details };
+  }
+  if (vm.kind === "bool" && typeof vm.value === "boolean") {
+    return { primary: vm.value ? "TRUE" : "FALSE", details: [] };
   }
   if (vm.kind === "vector" && Array.isArray(vm.values)) {
     return {

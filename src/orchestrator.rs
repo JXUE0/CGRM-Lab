@@ -479,7 +479,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nWrite your well-structured final answer in the SAME language as the user's question (theory, equations, instructions or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
+                    "Verified CGRM results:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the verified numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
                 ),
             });
             break;
@@ -515,8 +515,15 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         .map(|(c, l, r)| (Some(c), l, Some(r)))
         .unwrap_or((None, Vec::new(), None));
 
+    let cleaned_final = sanitize_visible_reply(&final_comp.content);
+    let final_reply = if cleaned_final.is_empty() && (used_sci || used_canvas) {
+        "Verified deterministically by CGRM. Inspect the Verified Exact Result / Diagram cards on the board.".to_string()
+    } else {
+        cleaned_final
+    };
+
     Ok(TurnOutcome {
-        reply: sanitize_visible_reply(&final_comp.content),
+        reply: final_reply,
         status: build_used_status(used_sci, used_canvas),
         usage: total_usage,
         llm_ms: total_llm_ms,
@@ -850,5 +857,66 @@ mod tests {
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into()]));
         assert_eq!(out.reply, "The exact verified answer is 42.");
         assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap(), 42.0);
+    }
+
+    #[test]
+    #[ignore]
+    fn live_e2e_smoke_test() {
+        let base_url = std::env::var("CGRM_LIVE_URL").unwrap_or_else(|_| "http://127.0.0.1:1337/v1".into());
+        let model = std::env::var("CGRM_LIVE_MODEL").unwrap_or_else(|_| "qwen3.5-9b-generic-gpu".into());
+        let prompt = std::env::var("CGRM_LIVE_PROMPT").unwrap_or_else(|_| {
+            "Un péndulo simple tiene longitud L = 145 +/- 0.4 cm bajo gravedad estándar g_0. Calcula su periodo exacto T en segundos SI con incertidumbre RSS y dibuja el péndulo en CGRM canvas con etiquetas.".into()
+        });
+        let out_png = std::env::var("CGRM_LIVE_PNG").ok();
+        let cfg = EndpointConfig { base_url, api_key: String::new(), model: model.clone(), temperature: 0.0 };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let toggles = ModuleToggles::default();
+        let out = run_turn(&cfg, &[], &prompt, &toggles, &reg, &cancel, |ev| {
+            if let ProgressEvent::ProcessStep(s) = ev {
+                println!("  [STEP] {s}");
+            }
+        }).expect("live run_turn");
+        println!("=== MODEL: {model} ===");
+        println!("STATUS: {:?}", out.status);
+        println!("USAGE: in={} out={} tot={} est={}", out.usage.prompt_tokens, out.usage.completion_tokens, out.usage.total_tokens, out.usage.estimated);
+        println!("TIMING: llm={:.1}ms kernel={:.2}ms canvas={:.1}ms rounds={}", out.llm_ms, out.kernel_ms, out.canvas_ms, out.rounds);
+        println!("VERIFIED_MATH: {:?}", out.verified_math);
+        println!("CANVAS_CODE: {:?}", out.canvas_code);
+        println!("CANVAS_LABELS: {:?}", out.canvas_labels);
+        if let (Some(path), Some(ref r)) = (out_png, &out.canvas_render) {
+            let png = crate::canvas_dsl::encode_png_rgba(r.width, r.height, &r.rgba).expect("encode png");
+            std::fs::write(&path, png).expect("write png");
+            println!("SAVED_PNG: {path} ({}x{}, sha256={})", r.width, r.height, &r.sha256[..12]);
+        }
+        let stored = crate::storage::StoredTurn {
+            user_prompt: prompt,
+            assistant_reply: out.reply.clone(),
+            status: out.status.clone(),
+            usage: out.usage,
+            llm_ms: out.llm_ms,
+            kernel_ms: out.kernel_ms,
+            canvas_ms: out.canvas_ms,
+            rounds: out.rounds,
+            trace: out.trace,
+            verified_math: out.verified_math,
+            canvas_code: out.canvas_code,
+            canvas_sha256: out.canvas_render.map(|r| r.sha256),
+            canvas_scalars: out.canvas_scalars,
+            canvas_labels: out.canvas_labels,
+            thinking: out.thinking.clone(),
+            process_log: out.process_log,
+            compare_off_reply: None,
+            compare_off_usage: None,
+            compare_total_delta_pct: None,
+            compare_out_delta_pct: None,
+            compare_use_off_in_context: false,
+        };
+        let board = crate::board::build_session_board(&[stored]);
+        println!("BOARD_NODES ({}): {:?}", board.nodes.len(), board.nodes.iter().map(|n| (&n.kind, &n.title)).collect::<Vec<_>>());
+        println!("BOARD_EDGES ({}): {}", board.edges.len(), board.edges.len());
+        println!("THINKING_LEN: {}", out.thinking.len());
+        println!("THINKING_TAIL:\n{}", out.thinking.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>());
+        println!("REPLY_PREVIEW:\n{}", out.reply.chars().take(600).collect::<String>());
     }
 }
