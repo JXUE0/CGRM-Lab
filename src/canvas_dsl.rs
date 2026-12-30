@@ -13,10 +13,10 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-const MAX_TOKENS: usize = 700;
+const MAX_TOKENS: usize = 1200;
 const MAX_DEPTH: usize = 28;
 const MAX_STMTS: usize = 48;
-const MAX_CODE_LEN: usize = 2400;
+const MAX_CODE_LEN: usize = 4096;
 const MAX_LABELS: usize = 32;
 
 const SLOT_X: usize = 0;
@@ -1115,6 +1115,8 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '_' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b11111],
         '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
         '?' => [0b01110, 0b10001, 0b00010, 0b00100, 0b00100, 0b00000, 0b00100],
+        '^' => [0b00100, 0b01010, 0b10001, 0b00000, 0b00000, 0b00000, 0b00000],
+        '·' | '•' => [0b00000, 0b00000, 0b00100, 0b01110, 0b00100, 0b00000, 0b00000],
         '±' => [0b00100, 0b00100, 0b11111, 0b00100, 0b00100, 0b00000, 0b11111],
         'Π' | 'π' => [0b00000, 0b11111, 0b01010, 0b01010, 0b01010, 0b01010, 0b10001],
         '°' => [0b00110, 0b01001, 0b00110, 0b00000, 0b00000, 0b00000, 0b00000],
@@ -1333,5 +1335,189 @@ mod tests {
         assert_ne!(base.sha256, lab1.sha256, "label pixels must modify output deterministically");
         let big = render_canvas_with_labels(code, 480, 270, &HashMap::new(), &labels).expect("big");
         assert_eq!(big.width, 480);
+    }
+
+    #[test]
+    #[ignore]
+    fn render_level2_showcase() {
+        let out_dir = std::env::var("CGRM_SHOWCASE_DIR").expect("set CGRM_SHOWCASE_DIR");
+        let _ = std::fs::create_dir_all(&out_dir);
+
+        let lbl = |text: &str, x: f64, y: f64, color: &str, scale: f64| CanvasLabel {
+            text: text.into(),
+            x,
+            y,
+            color: color.into(),
+            scale,
+        };
+
+        // 1. Labeled RC Low-Pass Filter Circuit + Exact Exponential Charging Plot (tau_rc = 0.47s from CGRM-Sci)
+        let mut rc_vars = HashMap::new();
+        rc_vars.insert("tau_rc".into(), 0.47);
+        let rc_code = "\
+            g0=grid(x,y,0.2,0.004)*0.12;\
+            w1=line(x,y,-1.44,-0.25,-1.14,-0.25,0.012);\
+            res=rect(x,y,-0.90,-0.25,0.24,0.075);\
+            res_in=rect(x,y,-0.90,-0.25,0.215,0.052);\
+            res_b=clamp(res-res_in,0,1);\
+            w2=line(x,y,-0.66,-0.25,-0.22,-0.25,0.012);\
+            w3=line(x,y,-0.46,-0.25,-0.46,0.06,0.012);\
+            c1=line(x,y,-0.62,0.06,-0.30,0.06,0.016);\
+            c2=line(x,y,-0.62,0.16,-0.30,0.16,0.016);\
+            w4=line(x,y,-0.46,0.16,-0.46,0.48,0.012);\
+            gnd=clamp(line(x,y,-1.44,0.48,-0.22,0.48,0.012)+line(x,y,-0.58,0.54,-0.34,0.54,0.011)+line(x,y,-0.52,0.60,-0.40,0.60,0.010),0,1);\
+            nodes=clamp(circle(x,y,-1.44,-0.25,0.032)+circle(x,y,-0.46,-0.25,0.028)+circle(x,y,-0.22,-0.25,0.032)+circle(x,y,-1.44,0.48,0.026),0,1);\
+            wire=clamp(w1+w2+w3+w4+gnd,0,1);\
+            cap=clamp(c1+c2,0,1);\
+            ax=clamp(arrow(x,y,0.22,0.48,1.56,0.48,0.011)+arrow(x,y,0.22,0.48,0.22,-0.56,0.011),0,1);\
+            t_val=max(0,(x-0.22)*2.0);\
+            yc=0.48-0.84*(1-exp(-t_val/tau_rc));\
+            in_plot=step(0.22,x)*step(x,1.52);\
+            curve=exp(-pow((y-yc)/0.016,2))*in_plot;\
+            asym=exp(-pow((y+0.36)/0.006,2))*in_plot*step(0.5,fract(x*10))*0.45;\
+            t_x=0.22+tau_rc*0.5;\
+            t_y=0.48-0.84*(1-exp(-1));\
+            t_guide=clamp(line(x,y,t_x,0.48,t_x,t_y,0.005)+line(x,y,0.22,t_y,t_x,t_y,0.005),0,1)*0.55;\
+            t_dot=circle(x,y,t_x,t_y,0.032);\
+            r=clamp(0.04+g0*0.5+0.25*wire+0.95*res_b+0.22*cap+0.78*ax+0.08*curve+0.98*t_dot+0.85*t_guide+0.35*nodes+0.4*asym,0,1);\
+            g=clamp(0.06+g0*0.8+0.72*wire+0.68*res_b+0.85*cap+0.84*ax+0.92*curve+0.75*t_dot+0.65*t_guide+0.92*nodes+0.55*asym,0,1);\
+            b=clamp(0.10+g0*1.1+0.82*wire+0.22*res_b+0.98*cap+0.92*ax+0.65*curve+0.18*t_dot+0.22*t_guide+0.86*nodes+0.65*asym,0,1)";
+        let rc_labels = vec![
+            lbl("RC LOW-PASS FILTER + STEP RESPONSE", 0.0, -0.84, "#F4F6F9", 1.35),
+            lbl("VIN", -1.44, -0.40, "#5EEAD4", 1.15),
+            lbl("R = 4.7KΩ", -0.90, -0.42, "#FBBF24", 1.15),
+            lbl("C = 100µF", -0.08, 0.11, "#38BDF8", 1.15),
+            lbl("VOUT", -0.20, -0.40, "#5EEAD4", 1.15),
+            lbl("GND (0V)", -0.46, 0.72, "#94A3B8", 1.0),
+            lbl("VOUT / VIN", 0.44, -0.58, "#CBD5E1", 1.05),
+            lbl("TIME T (S)", 1.36, 0.62, "#CBD5E1", 1.05),
+            lbl("τ = 0.47S (63.2%)", 1.00, -0.05, "#FBBF24", 1.12),
+            lbl("V(T) = 1 - E^(-T/τ)", 1.12, -0.46, "#34D399", 1.1),
+            lbl("CGRM-SCI + CANVAS F64", 0.0, 0.88, "#64748B", 0.95),
+        ];
+
+        // 2. Simple Pendulum Free-Body Diagram (L = 1.45 +/- 0.004 m, T = 2.416 +/- 0.003 s)
+        let pend_code = "\
+            g0=grid(x,y,0.25,0.004)*0.12;\
+            beam=rect(x,y,-0.15,-0.74,0.68,0.032);\
+            mount=tri(x,y,-0.15,-0.64,-0.25,-0.71,-0.05,-0.71);\
+            piv=circle(x,y,-0.15,-0.66,0.032);\
+            vref=line(x,y,-0.15,-0.66,-0.15,0.58,0.006)*step(0.45,fract(y*14))*0.55;\
+            rod=line(x,y,-0.15,-0.66,0.36,0.24,0.015);\
+            ang=atan2(x+0.15,y+0.66);\
+            arc=ring(x,y,-0.15,-0.66,0.34,0.009)*step(0,ang)*step(ang,0.52);\
+            bd=hypot(x-0.36,y-0.24);\
+            bob=circle(x,y,0.36,0.24,0.115);\
+            spec=exp(-pow(hypot(x-0.32,y-0.20)/0.055,2))*bob;\
+            f_t=arrow(x,y,0.36,0.24,0.10,-0.22,0.017);\
+            f_mg=arrow(x,y,0.36,0.24,0.36,0.78,0.017);\
+            f_tan=arrow(x,y,0.36,0.24,-0.04,0.46,0.017);\
+            f_rad=line(x,y,0.36,0.24,0.55,0.58,0.007)*step(0.45,fract(y*14))*0.5;\
+            r=clamp(0.04+g0*0.5+0.30*beam+0.45*mount+0.85*piv+0.25*vref+0.75*rod+0.95*arc+bob*(0.16+0.65*spec)+0.12*f_t+0.96*f_mg+0.98*f_tan+0.6*f_rad,0,1);\
+            g=clamp(0.06+g0*0.8+0.36*beam+0.55*mount+0.92*piv+0.72*vref+0.82*rod+0.76*arc+bob*(0.52+0.45*spec)+0.88*f_t+0.34*f_mg+0.74*f_tan+0.5*f_rad,0,1);\
+            b=clamp(0.10+g0*1.1+0.46*beam+0.68*mount+0.96*piv+0.88*vref+0.90*rod+0.22*arc+bob*(0.62+0.38*spec)+0.82*f_t+0.34*f_mg+0.15*f_tan+0.7*f_rad,0,1)";
+        let pend_labels = vec![
+            lbl("SIMPLE PENDULUM · FREE-BODY DIAGRAM", 0.0, -0.88, "#F4F6F9", 1.3),
+            lbl("PIVOT", -0.15, -0.56, "#CBD5E1", 0.95),
+            lbl("29°", -0.02, -0.22, "#FBBF24", 1.1),
+            lbl("TENSION T", -0.14, -0.06, "#2DD4BF", 1.15),
+            lbl("MG (GRAVITY)", 0.82, 0.70, "#F87171", 1.12),
+            lbl("MG*SIN(29°)", -0.34, 0.48, "#FBBF24", 1.15),
+            lbl("L = 1.45 ± 0.004 M", -1.12, -0.18, "#5EEAD4", 1.15),
+            lbl("T = 2.416 ± 0.003 S", -1.12, 0.04, "#34D399", 1.15),
+            lbl("T = 2*π*√(L / G0)", -1.12, 0.26, "#94A3B8", 1.05),
+            lbl("CL(0,0,1) EXACT RSS", -1.12, 0.46, "#64748B", 0.95),
+        ];
+
+        // 3. Solar System & Kepler's 3rd Law (fbm nebula + starfield + elliptical orbits + velocity vector)
+        let solar_code = "\
+            neb=fbm(x*1.6+2.1,y*1.6-1.3);\
+            stars=step(0.992,noise(x*42,y*42))*0.85;\
+            sx=x+0.25; sy=y;\
+            sr=hypot(sx,sy);\
+            sun=circle(x,y,-0.25,0,0.16);\
+            corona=exp(-sr*4.2)*0.75+exp(-sr*1.8)*0.22;\
+            o1=exp(-pow((hypot(sx/0.46,sy/0.36)-1)/0.012,2));\
+            o2=exp(-pow((hypot(sx/0.86,sy/0.64)-1)/0.009,2));\
+            o3=exp(-pow((hypot(sx/1.30,sy/0.86)-1)/0.007,2));\
+            p1=circle(x,y,0.16,-0.16,0.042);\
+            p2=circle(x,y,0.48,0.34,0.062);\
+            p2_at=ring(x,y,0.48,0.34,0.072,0.012);\
+            p3=circle(x,y,-1.08,-0.66,0.075);\
+            p3_r=exp(-pow((hypot((x+1.08)/0.16,(y+0.66)/0.055)-1)/0.14,2))*0.85;\
+            rvec=line(x,y,-0.25,0,0.48,0.34,0.007)*0.65;\
+            vvec=arrow(x,y,0.48,0.34,0.82,-0.02,0.015);\
+            orb=clamp(o1+o2+o3,0,1);\
+            r=clamp(0.02+0.09*neb+stars+sun+corona*1.05+0.24*orb+0.92*p1+0.15*p2+0.2*p2_at+0.88*p3+0.82*p3_r+0.35*rvec+0.22*vvec,0,1);\
+            g=clamp(0.03+0.07*neb+stars+0.86*sun+corona*0.58+0.42*orb+0.55*p1+0.68*p2+0.85*p2_at+0.68*p3+0.70*p3_r+0.82*rvec+0.94*vvec,0,1);\
+            b=clamp(0.07+0.18*neb+stars+0.22*sun+corona*0.14+0.68*orb+0.30*p1+0.96*p2+0.98*p2_at+0.42*p3+0.48*p3_r+0.76*rvec+0.72*vvec,0,1)";
+        let solar_labels = vec![
+            lbl("SOLAR SYSTEM · KEPLER 3RD LAW", 0.0, -0.88, "#F4F6F9", 1.3),
+            lbl("SUN", -0.25, -0.24, "#FDE047", 1.15),
+            lbl("R1 (0.4 AU)", 0.34, -0.25, "#FDBA74", 1.0),
+            lbl("R2 (1.0 AU)", 0.48, 0.49, "#38BDF8", 1.1),
+            lbl("V (TANGENT)", 0.96, -0.06, "#34D399", 1.05),
+            lbl("R3 (1.6 AU)", -1.08, -0.50, "#FCD34D", 1.05),
+            lbl("T² / A³ = 4*π² / (G*M)", 1.06, 0.80, "#5EEAD4", 1.1),
+        ];
+
+        // 4. Procedural Atmospheric Horizon (fbm mountain ridges + crescent moon + noisy ocean reflection)
+        let land_code = "\
+            sky_t=clamp((y+1.0)/1.35,0,1);\
+            sr=mix(0.03,0.42,pow(sky_t,2.2));\
+            sg=mix(0.05,0.22,pow(sky_t,1.9));\
+            sb=mix(0.14,0.34,sky_t);\
+            glow=exp(-pow((y-0.28)/0.32,2))*exp(-pow((x-0.65)/1.35,2));\
+            sr=sr+glow*0.48; sg=sg+glow*0.24; sb=sb+glow*0.14;\
+            stars=step(0.988,noise(x*48,y*48))*step(y,-0.08)*(1-sky_t*0.8);\
+            moon=clamp(circle(x,y,0.72,-0.52,0.16)-circle(x,y,0.80,-0.56,0.155),0,1);\
+            mhalo=exp(-hypot(x-0.72,y+0.52)*4.2)*0.45;\
+            h1=0.14-0.38*fbm(x*1.3+1.4,0.5);\
+            h2=0.20-0.26*fbm(x*2.4-2.2,3.1);\
+            h3=0.26-0.14*fbm(x*4.1+0.7,6.4);\
+            m1=step(h1,y)*step(y,0.28);\
+            m2=step(h2,y)*step(y,0.28);\
+            m3=step(h3,y)*step(y,0.28);\
+            sea=step(0.28,y);\
+            rip=noise(x*18+fbm(x*6,y*24)*2.0,y*42);\
+            shimmer=exp(-pow((x-0.72+(rip-0.5)*0.18)/(0.06+(y-0.28)*0.22),2))*sea*(0.55+0.45*rip);\
+            r0=clamp(sr+stars+mhalo*0.95+moon*0.98,0,1);\
+            g0=clamp(sg+stars+mhalo*0.86+moon*0.94,0,1);\
+            b0=clamp(sb+stars+mhalo*0.72+moon*0.82,0,1);\
+            r1=mix(r0,0.12,m1); g1=mix(g0,0.14,m1); b1=mix(b0,0.24,m1);\
+            r2=mix(r1,0.07,m2); g2=mix(g1,0.09,m2); b2=mix(b1,0.16,m2);\
+            r3=mix(r2,0.03,m3); g3=mix(g2,0.05,m3); b3=mix(b2,0.09,m3);\
+            r=clamp(mix(r3,0.04+0.12*rip+0.92*shimmer,sea),0,1);\
+            g=clamp(mix(g3,0.08+0.14*rip+0.78*shimmer,sea),0,1);\
+            b=clamp(mix(b3,0.16+0.20*rip+0.60*shimmer,sea),0,1)";
+        let land_labels = vec![
+            lbl("CGRM-CANVAS F64 · FBM + NOISE + SDF", -0.80, 0.88, "#CBD5E1", 0.92),
+            lbl("1920X1080 · ZERO DIFFUSION", 1.02, 0.88, "#5EEAD4", 0.92),
+        ];
+
+        let scenes: Vec<(&str, &str, HashMap<String, f64>, Vec<CanvasLabel>)> = vec![
+            ("level2_rc_circuit_1080p.png", rc_code, rc_vars, rc_labels),
+            ("level2_pendulum_fbd_1080p.png", pend_code, HashMap::new(), pend_labels),
+            ("level2_solar_kepler_1080p.png", solar_code, HashMap::new(), solar_labels),
+            ("level2_procedural_fbm_1080p.png", land_code, HashMap::new(), land_labels),
+        ];
+
+        for (fname, code, vars, labels) in scenes {
+            let r1 = render_canvas_with_labels(code, 1920, 1080, &vars, &labels).expect(fname);
+            let r2 = render_canvas_with_labels(code, 1920, 1080, &vars, &labels).expect(fname);
+            assert_eq!(r1.sha256, r2.sha256, "bit-exact parity failed for {fname}");
+            let png = encode_png_rgba(r1.width, r1.height, &r1.rgba).expect("png");
+            let full = std::path::Path::new(&out_dir).join(fname);
+            std::fs::write(&full, &png).expect("write");
+            println!(
+                "RENDERED {fname} | {}x{} | DSL={} B | PNG={:.1} KB | time={:.1} ms | SHA256={}",
+                r1.width,
+                r1.height,
+                r1.code_bytes,
+                (png.len() as f64) / 1024.0,
+                r1.render_ms,
+                &r1.sha256[..16]
+            );
+        }
     }
 }
