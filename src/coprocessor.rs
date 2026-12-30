@@ -80,7 +80,7 @@ impl Coprocessor for CgrmCanvasModule {
     }
 
     fn matches_prompt(&self, prompt: &str) -> bool {
-        let low = prompt.to_ascii_lowercase();
+        let low = prompt.to_lowercase();
         const VISUAL_KEYWORDS: &[&str] = &[
             "draw", "plot", "visualize", "render", "diagram", "schematic", "illustrate",
             "canvas", "figure", "graph", "field plot", "interference pattern", "dipole field",

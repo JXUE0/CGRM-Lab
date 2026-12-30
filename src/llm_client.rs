@@ -106,6 +106,12 @@ fn parse_usage_obj(v: &Value) -> Option<TokenUsage> {
     })
 }
 
+pub fn probe_endpoint(cfg: &EndpointConfig) -> Result<(Vec<String>, f64), String> {
+    let t0 = Instant::now();
+    let models = fetch_models(cfg)?;
+    Ok((models, t0.elapsed().as_secs_f64() * 1000.0))
+}
+
 pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
     let agent = build_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/models");
