@@ -1991,6 +1991,18 @@ impl eframe::App for CgrmLabApp {
                                                 });
                                             }
 
+                                            // Animated 16:9 Canvas Skeleton while CGRM-Canvas is active & pending
+                                            let canvas_pending = self.live_canvas_preview.is_none()
+                                                && !self.streaming_compare_mode
+                                                && self
+                                                    .live_process_steps
+                                                    .iter()
+                                                    .any(|s| s.to_ascii_lowercase().contains("canvas"));
+                                            if canvas_pending {
+                                                ui.add_space(8.0);
+                                                paint_canvas_skeleton(ui, elapsed_s, &self.status_banner);
+                                            }
+
                                             // Instant Verified Math & Live Canvas Preview while theory streams!
                                             if let Some(ref vm) = self.live_math {
                                                 ui.add_space(6.0);
@@ -2221,6 +2233,76 @@ fn metric_row(ui: &mut Ui, label: &str, value: &str) {
             ui.label(RichText::new(value).monospace().size(11.5).color(INK_PRIMARY));
         });
     });
+}
+
+fn paint_canvas_skeleton(ui: &mut Ui, elapsed_s: f64, stage_text: &str) {
+    let max_w = ui.available_width().min(560.0);
+    let sz = Vec2::new(max_w, max_w * (270.0 / 480.0));
+    Frame::none()
+        .fill(Color32::from_rgb(12, 15, 22))
+        .stroke(Stroke::new(1.0_f32, BORDER_FOCUS))
+        .rounding(Rounding::same(8.0))
+        .inner_margin(Margin::same(8.0))
+        .show(ui, |ui| {
+            let (rect, _) = ui.allocate_exact_size(sz, egui::Sense::hover());
+            let painter = ui.painter_at(rect);
+
+            // Subtle technical grid backdrop
+            let grid_col = Color32::from_rgba_unmultiplied(20, 184, 166, 20);
+            let step = 28.0_f32;
+            let mut gx = rect.left() + step;
+            while gx < rect.right() {
+                painter.line_segment(
+                    [egui::pos2(gx, rect.top()), egui::pos2(gx, rect.bottom())],
+                    Stroke::new(1.0_f32, grid_col),
+                );
+                gx += step;
+            }
+            let mut gy = rect.top() + step;
+            while gy < rect.bottom() {
+                painter.line_segment(
+                    [egui::pos2(rect.left(), gy), egui::pos2(rect.right(), gy)],
+                    Stroke::new(1.0_f32, grid_col),
+                );
+                gy += step;
+            }
+
+            // Smooth sweeping teal shimmer band
+            let phase = ((elapsed_s * 0.65) % 1.4 - 0.2) as f32;
+            let band_w = rect.width() * 0.28;
+            let bx0 = rect.left() + phase * rect.width() - band_w * 0.5;
+            let shimmer_rect = egui::Rect::from_min_max(
+                egui::pos2(bx0, rect.top()),
+                egui::pos2(bx0 + band_w, rect.bottom()),
+            );
+            painter.rect_filled(
+                shimmer_rect,
+                Rounding::ZERO,
+                Color32::from_rgba_unmultiplied(20, 184, 166, 24),
+            );
+            let scan_x = (bx0 + band_w * 0.5).clamp(rect.left(), rect.right());
+            painter.line_segment(
+                [egui::pos2(scan_x, rect.top()), egui::pos2(scan_x, rect.bottom())],
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(94, 234, 212, 95)),
+            );
+
+            // Centered geometric pulse + live stage caption
+            let c = rect.center();
+            let pulse = (0.5 + 0.5 * (elapsed_s * 3.5).sin()) as f32;
+            painter.circle_stroke(
+                egui::pos2(c.x, c.y - 16.0),
+                14.0 + pulse * 6.0,
+                Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(20, 184, 166, 130)),
+            );
+            painter.circle_filled(egui::pos2(c.x, c.y - 16.0), 4.5, TEAL_ACCENT);
+            painter.text(
+                egui::pos2(c.x, c.y + 16.0),
+                egui::Align2::CENTER_CENTER,
+                format!("CGRM-Canvas 480x270 · {stage_text}"),
+                egui::FontId::monospace(11.5),
+                INK_SECONDARY,
+            );
+        });
 }
 
 fn paint_dot(ui: &mut Ui, color: Color32, filled: bool) {

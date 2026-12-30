@@ -226,7 +226,7 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
     cancel: &Arc<AtomicBool>,
     mut on_delta: F,
 ) -> Result<CompletionResult, String> {
-    chat_completion_stream_ex(cfg, messages, max_tokens, &[], cancel, |txt, is_reasoning| {
+    chat_completion_stream_ex(cfg, messages, max_tokens, None, cancel, |txt, is_reasoning| {
         if !is_reasoning {
             on_delta(txt);
         }
@@ -235,11 +235,15 @@ pub fn chat_completion_stream<F: FnMut(&str)>(
 
 /// Streams OpenAI-compatible SSE chunks, separating `reasoning_content` / `<think>...</think>`
 /// (`is_reasoning = true`) from visible `content` (`is_reasoning = false`).
+///
+/// `content_stop` stops reading ONLY when the marker appears in visible `content`
+/// (never inside `reasoning_content` or `<think>`), preventing thinking models from
+/// stopping early when quoting instructions.
 pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
     cfg: &EndpointConfig,
     messages: &[ChatMsg],
     max_tokens: u32,
-    stop: &[&str],
+    content_stop: Option<&str>,
     cancel: &Arc<AtomicBool>,
     mut on_delta: F,
 ) -> Result<CompletionResult, String> {
@@ -250,10 +254,11 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
     let agent = build_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/chat/completions");
 
-    let resp = match post_stream_request(&agent, cfg, &url, messages, max_tokens, true, stop) {
+    // Never send `stop` to upstream so reasoning_content quoting tags cannot prematurely abort
+    let resp = match post_stream_request(&agent, cfg, &url, messages, max_tokens, true, &[]) {
         Ok(r) => r,
         Err(ureq::Error::Status(400 | 422, _)) => {
-            match post_stream_request(&agent, cfg, &url, messages, max_tokens, false, stop) {
+            match post_stream_request(&agent, cfg, &url, messages, max_tokens, false, &[]) {
                 Ok(r) => r,
                 Err(ureq::Error::Status(code, r)) => {
                     let txt = r.into_string().unwrap_or_default();
@@ -422,6 +427,12 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
                     if cancel.load(Ordering::Relaxed) {
                         drop(reader);
                         return Err("Cancelled by user.".into());
+                    }
+                    if let Some(marker) = content_stop {
+                        if full.contains(marker) {
+                            drop(reader);
+                            break;
+                        }
                     }
                 }
             }
@@ -661,7 +672,7 @@ mod tests {
             &cfg,
             &[ChatMsg { role: "user".into(), content: "hi".into() }],
             128,
-            &[],
+            None,
             &cancel,
             |txt, is_r| if is_r { r_out.push_str(txt) } else { c_out.push_str(txt) },
         )
@@ -669,5 +680,36 @@ mod tests {
         assert_eq!(c_out, "Final answer");
         assert!(r_out.contains("Step 1: plan") && r_out.contains("inner"));
         assert_eq!(res.content, "Final answer");
+    }
+
+    #[test]
+    fn test_content_stop_ignores_reasoning_and_stops_on_visible_tag() {
+        let base = spawn_mock_server(|_| {
+            let body = concat!(
+                "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Must wrap JSON in <cgrm>...</cgrm>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"<cgrm>[{\\\"op\\\":\\\"eval\\\",\\\"code\\\":\\\"2+2\\\"}]</cgrm>\"}}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"content\":\"trailing text ignored\"}}]}\n\n",
+                "data: [DONE]\n\n"
+            );
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            )
+        });
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let res = chat_completion_stream_ex(
+            &cfg,
+            &[ChatMsg { role: "user".into(), content: "2+2".into() }],
+            256,
+            Some("</cgrm>"),
+            &cancel,
+            |_, _| {},
+        )
+        .expect("content stop");
+        assert!(res.reasoning.contains("</cgrm>"));
+        assert!(res.content.contains("2+2"));
+        assert!(!res.content.contains("trailing text ignored"));
     }
 }

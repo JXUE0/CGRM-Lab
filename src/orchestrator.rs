@@ -140,7 +140,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         };
         on_event(ProgressEvent::StatusText(step_msg.clone()));
         on_event(ProgressEvent::ProcessStep(step_msg.clone()));
-        let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, &[], cancel, |delta, is_r| {
+        let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
             if is_r {
                 on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
             } else {
@@ -210,13 +210,12 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             cfg,
             &conv,
             COMPILER_MAX_TOKENS,
-            &["</cgrm>"],
+            Some("</cgrm>"),
             cancel,
             |delta, is_r| {
                 if is_r {
                     on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
                 } else {
-                    // Show compiler stream inside thinking/process preview so user sees <cgrm> forming live
                     on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
                 }
             },
@@ -264,9 +263,14 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     process_log,
                 });
             }
-            if !comp.content.is_empty() {
+            let reply = if comp.content.trim().is_empty() {
+                process_log.push("Finished · Model returned empty content (stopped during thinking).".into());
+                "The model finished without emitting a visible answer or <cgrm> command (inspect Thinking & Process above).".to_string()
+            } else {
+                process_log.push("Finished · Direct response (no <cgrm> commands emitted).".into());
                 on_event(ProgressEvent::StreamDelta(comp.content.clone()));
-            }
+                comp.content
+            };
             let status = build_used_status(used_sci, used_canvas);
             let (canvas_code, canvas_labels, canvas_render) = ctx
                 .latest_canvas
@@ -274,7 +278,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                 .map(|(c, l, r)| (Some(c), l, Some(r)))
                 .unwrap_or((None, Vec::new(), None));
             return Ok(TurnOutcome {
-                reply: comp.content,
+                reply,
                 status,
                 usage: total_usage,
                 llm_ms: total_llm_ms,
@@ -441,7 +445,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     on_event(ProgressEvent::StatusText(synth_msg.clone()));
     on_event(ProgressEvent::ProcessStep(synth_msg));
     rounds += 1;
-    let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, &[], cancel, |delta, is_r| {
+    let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
         if is_r {
             on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
         } else {
@@ -456,6 +460,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     }
     total_usage.add(&final_comp.usage);
     total_llm_ms += final_comp.latency_ms;
+    process_log.push("Completed · Verified response ready.".into());
 
     let (canvas_code, canvas_labels, canvas_render) = ctx
         .latest_canvas
