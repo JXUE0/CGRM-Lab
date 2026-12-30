@@ -84,9 +84,11 @@ impl Written {
             (None, _) => self.shows(known.value),
             (Some(u), Some(d)) if u.dims == d => converted(u),
             (Some(u), None) if u.dims == ZERO_DIMS => converted(u),
-            // The calculation was written without units, and the text adds them.
-            (Some(u), None) => converted(u) || self.shows(known.value),
-            (Some(u), Some(ZERO_DIMS)) => converted(u) || self.shows(known.value),
+            // The calculation was written without units, and the text adds them. A whole number may be a count, such
+            // as the degrees of freedom of a fit, so it isn't converted.
+            (Some(u), None | Some(ZERO_DIMS)) => {
+                self.shows(known.value) || (known.value.fract() != 0.0 && converted(u))
+            }
             _ => false,
         }
     }
@@ -525,6 +527,14 @@ mod tests {
         ] {
             assert_eq!(check(text).unmatched, [wrong], "{text}");
         }
+    }
+
+    #[test]
+    fn a_count_is_not_a_speed() {
+        // 2 m/s is 7.2 km/h, but these are 2 degrees of freedom.
+        let results = [Known::engine(1.94, Some("m/s")), Known::engine(2.0, None), Known::engine(0.0024, None)];
+        assert_eq!(compare("about 7.2 km/h", &results, &[]).unmatched, ["7.2 km/h"]);
+        assert_eq!(compare("2.4 ms", &results, &[]).from_engine, 1);
     }
 
     #[test]
