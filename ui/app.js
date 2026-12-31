@@ -19,6 +19,8 @@ const state = {
   proxy: { on: false, calls: 0, used: 0 },
   live: null, // { session, prompt, stage, text, off, picture }
   pictures: new Map(),
+  media: new Map(), // address in the window of each sound and picture, by its id
+  picture: null, // { command, url, name } that goes with the next question
 };
 
 const session = () => state.sessions.find((s) => s.id === state.current);
@@ -50,6 +52,8 @@ function kindOf(s) {
   if (turn.compare_off_reply !== null && turn.compare_off_reply !== undefined) return "comparison";
   const commands = turn.trace.flatMap((step) => step.commands || []);
   if (commands.some((c) => OF_LOGIC.has(c.op))) return "proof";
+  if (commands.some((c) => c.op === "audio")) return "sound";
+  if (commands.some((c) => c.op === "solid")) return "solid";
   const draws = turn.figure || turn.canvas_code;
   return draws && !commands.some((c) => Array.isArray(c.o)) ? "figure" : "answer";
 }
@@ -141,7 +145,20 @@ function actionsOf(s, i) {
       await drawSheet(true);
     }),
     rewrite: () => run({ session: s.id, prompt: s.turns[i].user_prompt }, () => call("rewrite_turn_cmd", at)),
-    askAgain: () => ask(s.turns[i].user_prompt),
+    askAgain: () => ask(s.turns[i].user_prompt, false, s.turns[i].trace.flatMap((step) => step.commands || []).find((c) => c.op === "picture")),
+    media: async (id, kind) => {
+      if (!state.media.has(id)) {
+        const bytes = await call("media_cmd", { id });
+        state.media.set(id, URL.createObjectURL(new Blob([bytes], { type: kind === "sound" ? "audio/wav" : "image/png" })));
+        if (state.media.size > 40) {
+          const [oldest, url] = state.media.entries().next().value;
+          URL.revokeObjectURL(url);
+          state.media.delete(oldest);
+        }
+      }
+      return state.media.get(id);
+    },
+    saveMedia: attempt(async ({ id, name }) => saved(await call("save_media_cmd", { id, name }))),
     remove: attempt(async () => {
       replaceSession(await call("delete_turn_cmd", at));
       drawAll();
@@ -224,9 +241,51 @@ async function run({ session: id, prompt }, send) {
   }
 }
 
-function ask(prompt, compare = false) {
+function ask(prompt, compare = false, picture = null) {
   const id = state.current;
-  return run({ session: id, prompt }, () => call("send_turn_cmd", { sessionId: id, prompt, compare }));
+  return run({ session: id, prompt }, () => call("send_turn_cmd", { sessionId: id, prompt, compare, picture }));
+}
+
+// ---------------------------------------------------------------- The picture of a question
+
+const base64 = (blob) => new Promise((done, fail) => {
+  const reader = new FileReader();
+  reader.onload = () => done(reader.result.slice(reader.result.indexOf(",") + 1));
+  reader.onerror = () => fail(reader.error);
+  reader.readAsDataURL(blob);
+});
+
+/** The engine reads PNG, so any other picture becomes one here. */
+async function asPng(file) {
+  if (file.type === "image/png" && file.size < 8e6) return file;
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 1600 / Math.max(image.width, image.height));
+  const canvas = new OffscreenCanvas(Math.round(image.width * scale), Math.round(image.height * scale));
+  canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.convertToBlob({ type: "image/png" });
+}
+
+const addPicture = attempt(async (file) => {
+  if (!file) return;
+  const png = await asPng(file);
+  const command = await call("add_picture_cmd", { png: await base64(png) });
+  removePicture();
+  state.picture = { command, url: URL.createObjectURL(png), name: file.name };
+  drawPicture();
+  $("question").focus();
+});
+
+function removePicture() {
+  if (state.picture) URL.revokeObjectURL(state.picture.url);
+  state.picture = null;
+  drawPicture();
+}
+
+function drawPicture() {
+  const p = state.picture;
+  $("picture").hidden = !p;
+  $("picture").replaceChildren(...(p ? [h("img", { src: p.url, alt: "" }), h("span", t("pictureReady")),
+    h("button.link", { type: "button", onclick: removePicture }, t("removePicture"))] : []));
 }
 
 const calculate = attempt(async (code) => {
@@ -259,7 +318,9 @@ function submit(compare = false) {
   box.value = "";
   grow();
   if (text.startsWith("=")) return calculate(text.slice(1).trim());
-  return ask(text, compare);
+  const picture = state.picture?.command;
+  removePicture();
+  return ask(text, compare, picture);
 }
 
 function grow() {
@@ -377,6 +438,17 @@ function wire() {
     submit();
   };
   $("compare").onclick = () => submit(true);
+  $("addPicture").onclick = () => $("file").click();
+  $("file").onchange = () => {
+    addPicture($("file").files[0]);
+    $("file").value = "";
+  };
+  $("question").onpaste = (e) => {
+    const file = [...e.clipboardData.files].find((f) => f.type.startsWith("image/"));
+    if (!file) return;
+    e.preventDefault();
+    addPicture(file);
+  };
   $("question").oninput = grow;
   $("question").onkeydown = (e) => {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -433,6 +505,7 @@ function wire() {
     localStorage.setItem("lab_language", e.target.value);
     setWords();
     drawBusy();
+    drawPicture();
     drawModel();
     drawSettings();
     drawAll();

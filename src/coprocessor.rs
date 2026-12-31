@@ -9,11 +9,14 @@ use cgrm_figure::Figure;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::audio_pack::AudioPack;
 use crate::backpack::{PackModule, View};
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
 use crate::logic_pack::LogicPack;
+use crate::picture_pack::PicturePack;
 use crate::sci_module::{CgrmSciModule, WORKED};
+use crate::solid_pack::SolidPack;
 
 pub const PREVIEW_WIDTH: u32 = 480;
 pub const PREVIEW_HEIGHT: u32 = 270;
@@ -203,7 +206,14 @@ pub struct ModuleRegistry {
 impl ModuleRegistry {
     pub fn default_scientific() -> Self {
         Self {
-            modules: vec![Box::new(CgrmSciModule), Box::new(CgrmCanvasModule), Box::new(PackModule(Arc::new(LogicPack)))],
+            modules: vec![
+                Box::new(CgrmSciModule),
+                Box::new(CgrmCanvasModule),
+                Box::new(PackModule(Arc::new(LogicPack))),
+                Box::new(PackModule(Arc::new(AudioPack))),
+                Box::new(PackModule(Arc::new(SolidPack))),
+                Box::new(PackModule(Arc::new(PicturePack))),
+            ],
         }
     }
 
@@ -413,7 +423,7 @@ mod tests {
 
         let always = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Always, ..Default::default() };
         let ids = reg.active_ids_for_prompt("hello", &always);
-        assert_eq!(ids, vec!["sci", "canvas", "logic"]);
+        assert_eq!(ids, vec!["sci", "canvas", "logic", "audio", "solid", "picture"]);
     }
 
     #[test]

@@ -508,6 +508,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgrm-3d"
+version = "0.2.0"
+source = "git+https://github.com/Xue-Studios/CGRM-3D.git?rev=e454e2d9446b951e69934cf4e47d67d9b6147990#e454e2d9446b951e69934cf4e47d67d9b6147990"
+dependencies = [
+ "png 0.17.16",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "cgrm-audio"
+version = "0.2.0"
+source = "git+https://github.com/Xue-Studios/CGRM-Audio.git?rev=214966435346fcc5b3a4b913f390bad0492798b2#214966435346fcc5b3a4b913f390bad0492798b2"
+dependencies = [
+ "png 0.17.16",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cgrm-figure"
 version = "0.1.0"
 source = "git+https://github.com/Xue-Studios/CGRM-Canvas.git?rev=ab0152576576c068b716dacd86170e68be0b3f18#ab0152576576c068b716dacd86170e68be0b3f18"
@@ -518,12 +542,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "cgrm-inverse"
+version = "0.3.0"
+source = "git+https://github.com/Xue-Studios/CGRM-Inverse.git?rev=0c830d033389417a96490694e628618e307124b7#0c830d033389417a96490694e628618e307124b7"
+dependencies = [
+ "png 0.17.16",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "cgrm-lab"
 version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "cgrm",
+ "cgrm-3d",
+ "cgrm-audio",
  "cgrm-figure",
+ "cgrm-inverse",
  "cgrm-logic",
  "png 0.17.16",
  "rayon",
@@ -539,7 +578,7 @@ dependencies = [
 [[package]]
 name = "cgrm-logic"
 version = "0.2.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=1ac3030696cf99553988bf7c04105416268d91ec#1ac3030696cf99553988bf7c04105416268d91ec"
+source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=af6a8a529b37cd07bd34ba9c7a9177d27814a282#af6a8a529b37cd07bd34ba9c7a9177d27814a282"
 dependencies = [
  "png 0.17.16",
  "serde",

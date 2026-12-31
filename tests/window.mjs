@@ -59,6 +59,34 @@ The result is **g = 9.71 ± 0.14 m/s²**, which is 1.0 % below the standard 9.81
   },
 ];
 
+SCRIPT.push(
+  {
+    about: "forks",
+    commands: [{ op: "audio", title: "Two forks", duration_s: 4, math_code: "s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s" }],
+    reply: "You will hear **4 beats per second**, the difference between 444 Hz and 440 Hz. The two waves add up when they go together and cancel when they don't.",
+  },
+  {
+    about: "plate",
+    commands: [
+      {
+        op: "solid",
+        title: "Plate with holes",
+        material: "aluminum_6061",
+        root: {
+          op: "subtract",
+          children: [
+            { op: "box", size: [60, 8, 40] },
+            { op: "cylinder", radius: 5, height: 20 },
+            ...[[25, 15], [25, -15], [-25, 15], [-25, -15]].map(([x, z]) => ({ op: "cylinder", radius: 2, height: 20, translate: [x, 0, z] })),
+          ],
+        },
+      },
+    ],
+    reply: "The plate weighs what the sheet says. The five holes go through it, so what they take out is their area by the 8 mm of thickness.",
+  },
+  { about: "disc", commands: [], reply: "There is one red disc in the center of a white ground." }
+);
+
 const requests = [];
 const model = createServer((req, res) => {
   if (req.url.endsWith("/models")) {
@@ -73,12 +101,12 @@ const model = createServer((req, res) => {
     const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>"))?.content || "";
     const script = SCRIPT.find((s) => asked.includes(s.about));
     const last = messages.at(-1).content;
-    const alone = messages[0].role !== "system" && !last.includes("<res>");
+    const alone = messages[0].role !== "system" && !last.includes("<res>") && !last.includes("<picture>");
     const text = last.includes("I changed the data")
       ? "With the new data the slope is different, so g changes too."
       : alone
         ? "I think it is about 0.5 s."
-        : last.includes("<res>")
+        : last.includes("<res>") || !script.commands.length
           ? script.reply
           : `<cgrm>${JSON.stringify(script.commands)}</cgrm>`;
     res.setHeader("Content-Type", "text/event-stream");
@@ -187,7 +215,7 @@ try {
   const sheet = () => evaluate("document.querySelector('#main').innerText");
   const answered = (what) => until(what, "!document.querySelector('#live') && !!document.querySelector('#main .result')");
 
-  await until("the examples", "document.querySelectorAll('.example').length === 6");
+  await until("the examples", "document.querySelectorAll('.example').length === 8");
   await until("the connection", "document.querySelector('#model').className === 'online'");
   await evaluate("document.fonts.ready.then(() => 1)");
   assert.ok(await evaluate("document.fonts.check('16px \"Host Grotesk\"') && document.fonts.check('16px \"GFS Neohellenic\"')"), "the fonts are in the app");
@@ -255,6 +283,58 @@ try {
   assert.match(await sheet(), /There is only one solution/);
   await look("6-puzzle");
 
+  // A sound, which plays and is made again with other numbers
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await click(".example", "Two tuning forks");
+  await answered("the sound");
+  await until("the player", "document.querySelector('audio')?.duration > 3.9 && document.querySelector('.picture img')?.naturalWidth > 0");
+  text = await sheet();
+  assert.match(text, /The sound is ready/);
+  assert.match(text, /44[04][\d.]* Hz/);
+  await look("10-sound");
+  await type(".step input[inputmode=decimal]", "2");
+  await until("the shorter sound", "document.querySelector('audio')?.duration < 2.1");
+
+  // A solid, with its weight
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await click(".example", "A plate to machine");
+  await answered("the piece");
+  await until("the views", "document.querySelector('.picture img')?.naturalWidth > 0");
+  text = await sheet();
+  assert.match(text, /The piece is ready/);
+  const grams = async () => Number((await sheet()).match(/Mass\s+([\d.]+) g/)[1]);
+  const heavy = await grams();
+  const expected = (60 * 40 - Math.PI * (25 + 4 * 4)) * 8 * 2.7e-3;
+  assert.ok(Math.abs(heavy / expected - 1) < 0.03, `${heavy} g, and the formula says ${expected}`);
+  await look("11-solid");
+  await type(".step.short input", "30");
+  await until("the lighter piece", `Number(document.querySelector('#main').innerText.match(/Mass\\s+([\\d.]+) g/)?.[1]) < ${heavy * 0.6}`);
+
+  // A picture that comes with the question
+  await click("#new", "New sheet");
+  await evaluate(`(async () => {
+    const canvas = new OffscreenCanvas(300, 200);
+    const c = canvas.getContext("2d");
+    c.fillStyle = "#fff"; c.fillRect(0, 0, 300, 200);
+    c.fillStyle = "#c4311d"; c.beginPath(); c.arc(150, 100, 60, 0, 7); c.fill();
+    const files = new DataTransfer();
+    files.items.add(new File([await canvas.convertToBlob({ type: "image/png" })], "disc.png", { type: "image/png" }));
+    const input = document.querySelector("#file");
+    input.files = files.files;
+    input.dispatchEvent(new Event("change"));
+  })()`);
+  await until("the picture", "!document.querySelector('#picture').hidden");
+  await type("#question", "What is in this picture of a disc?");
+  await look("12-picture-added");
+  await click("#ask", "Ask");
+  await answered("the reading of the picture");
+  assert.match(await sheet(), /The drawing was measured|Only a rough reading/);
+  assert.match(await sheet(), /circle disc/);
+  assert.match(requests.at(-1).at(-1).content, /<picture>.*circle_disc/s, "the model gets the reading");
+  await look("13-picture");
+
   // With and without CGRM
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
@@ -267,7 +347,7 @@ try {
   await look("7-comparison");
 
   // The list, a sheet of before, and the settings
-  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 4);
+  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 7);
   await click("#sheets .open", "I timed one swing");
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");
@@ -281,6 +361,18 @@ try {
   await look("9-spanish");
 
   // What the engines answered, as text in the log, to draw the same sheets in a page for whoever can't open the app.
+  // For a sound and a solid it uses two examples of the engines, whose pictures are in their repositories.
+  const SHOWN = [
+    { op: "audio", title: "ACOUSTIC BEATS (440+444HZ) & FOURIER HARMONIC SERIES", duration_s: 8, reverb: 0.08, tracks: [{ name: "waves", gain: 0.95, math_code: "g_beat = smoothstep(0.0, 0.15, t) * (1.0 - smoothstep(3.75, 4.0, t)); b_sig = 0.45 * (sin(tau * 440.0 * t) + sin(tau * 444.0 * t)); u = max(0.0, t - 4.0); g_f = smoothstep(3.95, 4.1, t) * (1.0 - smoothstep(7.75, 8.0, t)); h1 = sin(tau * 220.0 * t); h2 = 0.65 * sin(tau * 440.0 * t) * smoothstep(0.45, 0.6, u); h3 = 0.50 * sin(tau * 660.0 * t) * smoothstep(1.0, 1.15, u); h4 = 0.40 * sin(tau * 880.0 * t) * smoothstep(1.55, 1.7, u); h5 = 0.32 * sin(tau * 1100.0 * t) * smoothstep(2.1, 2.25, u); h6 = 0.25 * sin(tau * 1320.0 * t) * smoothstep(2.65, 2.8, u); h7 = 0.20 * sin(tau * 1540.0 * t) * smoothstep(3.15, 3.3, u); f_sig = 0.42 * (h1 + h2 + h3 + h4 + h5 + h6 + h7); l = g_beat * b_sig + g_f * f_sig; r = g_beat * (0.45 * (sin(tau * 440.0 * t) + sin(tau * 444.0 * t + 0.15))) + g_f * f_sig" }] },
+    {
+      op: "solid",
+      title: "BI-MATERIAL HOUSING + SHAFT CLEARANCE ASSEMBLY",
+      parts: [
+        { name: "housing", material: "aluminum_6061", root: { op: "subtract", children: [{ op: "box", size: [44, 24, 44], round: 2, color: "#38BDF8" }, { op: "cylinder", radius: 8.5, height: 34, color: "#0EA5E9" }] } },
+        { name: "shaft", material: "steel_304", root: { op: "cylinder", radius: 8, height: 48, round: 0.8, translate: [0, 6, 0], color: "#F59E0B" } },
+      ],
+    },
+  ];
   const record = await evaluate(`(async () => {
     const { invoke } = window.__TAURI__.core;
     const { version, sessions, examples, backpacks } = await invoke("get_bootstrap");
@@ -291,9 +383,17 @@ try {
         for (const width of [340, 460, 560]) figures.push({ width, ...(await invoke("render_figure_cmd", { payload: figure, width })) });
       }
     }
-    return JSON.stringify({ version, sessions, examples, backpacks, sheets, figures });
+    const at = { sessionId: sessions.find((s) => s.turns.length).id, turnIndex: 0 };
+    const shown = [];
+    for (const command of ${JSON.stringify(SHOWN)}) shown.push(await invoke("edit_turn_cmd", { ...at, commands: [command] }));
+    await invoke("edit_turn_cmd", { ...at, commands: null });
+    return JSON.stringify({ version, sessions, examples, backpacks, sheets, figures, shown });
   })()`);
   for (let i = 0; i < record.length; i += 4000) console.log(`RECORD ${record.slice(i, i + 4000)}`);
+
+  const { shown } = JSON.parse(record);
+  assert.ok(shown.every((s) => s.results[0].ok), JSON.stringify(shown.map((s) => s.results)));
+  assert.equal(shown[1].views[0].table.rows[0][2], "clearance", "the shaft fits in its hole");
 
   assert.ok(requests.every((messages) => messages.every((m) => !m.content.includes("<svg"))), "the model doesn't get the drawing");
   assert.deepEqual(problems, []);

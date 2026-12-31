@@ -282,6 +282,29 @@ fn figure_outcome((payload, figure): (Value, cgrm_figure::Figure)) -> FigureOutc
     FigureOutcome { payload, sha256: figure.sha256(), svg: figure.svg }
 }
 
+/// Commands that Lab runs before asking the model, such as the reading of a picture. Gives what the model has to know.
+fn run_given(turn: &mut Turn, registry: &ModuleRegistry, given: &[Value]) -> String {
+    if given.is_empty() {
+        return String::new();
+    }
+    let started = Instant::now();
+    let mut results = Vec::with_capacity(given.len());
+    for command in given {
+        let Some(id) = command["op"].as_str().and_then(|op| registry.owner(op)) else { continue };
+        let result = registry.dispatch_command(&mut turn.ctx, &[id], command);
+        if result["ok"] == true {
+            turn.uses(id);
+        }
+        turn.process_log.push(format!("CGRM read the {id}: {}", result["means"].as_str().or(result["error"].as_str()).unwrap_or("done")));
+        results.push(result);
+    }
+    let kernel_ms = started.elapsed().as_secs_f64() * 1000.0;
+    turn.kernel_ms += kernel_ms;
+    let told = format!("\n\n<picture>{}</picture>\nYou can't see the picture. This is what CGRM measured in it. If its warnings say that it is a rough reading, say so.", json!(results));
+    turn.trace.push(TraceStep { round: 0, raw_block: String::new(), commands: given.to_vec(), results, kernel_ms });
+    told
+}
+
 fn conversation(history: &[ChatMsg], prompt: &str) -> String {
     history.iter().map(|m| m.content.as_str()).chain([prompt]).collect::<Vec<_>>().join("\n")
 }
@@ -293,19 +316,40 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     toggles: &ModuleToggles,
     registry: &ModuleRegistry,
     cancel: &Arc<AtomicBool>,
+    on_event: F,
+) -> Result<TurnOutcome, String> {
+    run_turn_with(cfg, history, prompt, &[], toggles, registry, cancel, on_event)
+}
+
+/// `given` are commands that come with the question and that the model didn't write.
+#[allow(clippy::too_many_arguments)]
+pub fn run_turn_with<F: FnMut(ProgressEvent)>(
+    cfg: &EndpointConfig,
+    history: &[ChatMsg],
+    prompt: &str,
+    given: &[Value],
+    toggles: &ModuleToggles,
+    registry: &ModuleRegistry,
+    cancel: &Arc<AtomicBool>,
     mut on_event: F,
 ) -> Result<TurnOutcome, String> {
     let active_ids = registry.active_ids_for_prompt(prompt, toggles);
     let mut turn = Turn::new();
+    if !given.is_empty() {
+        on_event(ProgressEvent::Stage("reading"));
+    }
+    let asked = format!("{prompt}{}", run_given(&mut turn, registry, given));
 
     // Passive / Off fast-path: zero system injection, direct SSE streaming
     if active_ids.is_empty() {
         let mut msgs = history.to_vec();
         msgs.push(ChatMsg {
             role: "user".into(),
-            content: prompt.to_string(),
+            content: asked,
         });
-        let (status, step_msg) = if toggles.mode == RoutingMode::Off {
+        let (status, step_msg) = if !given.is_empty() {
+            (turn.used_status(), "The model answers with what CGRM read in the picture".to_string())
+        } else if toggles.mode == RoutingMode::Off {
             (
                 TurnStatus::OffUnassisted,
                 "CGRM is off, so the model answers alone".to_string(),
@@ -343,7 +387,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     conv.extend_from_slice(history);
     conv.push(ChatMsg {
         role: "user".into(),
-        content: prompt.to_string(),
+        content: asked,
     });
 
     let route_step = format!("Backpacks for this question: {}", active_ids.join(", "));
@@ -427,7 +471,8 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             on_event(ProgressEvent::Stage(match owner {
                 Some("canvas") => "drawing",
                 Some("sci") | None => "calculating",
-                Some(_) => "checking",
+                Some("logic") => "checking",
+                Some(_) => "making",
             }));
             let t_cmd = Instant::now();
             let res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
@@ -575,10 +620,12 @@ pub fn explain_again<F: FnMut(ProgressEvent)>(
     Ok(done)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn run_compare(
     cfg: &EndpointConfig,
     history: &[ChatMsg],
     prompt: &str,
+    given: &[Value],
     toggles: &ModuleToggles,
     registry: &Arc<ModuleRegistry>,
     cancel: &Arc<AtomicBool>,
@@ -612,6 +659,7 @@ pub fn run_compare(
     let cfg_on = cfg.clone();
     let hist_on = history.to_vec();
     let prompt_on = prompt.to_string();
+    let given_on = given.to_vec();
     let mut on_toggles = toggles.clone();
     if on_toggles.mode == RoutingMode::Off {
         on_toggles.mode = RoutingMode::Auto;
@@ -621,7 +669,7 @@ pub fn run_compare(
     let tx_on = tx.clone();
 
     let t_on = thread::spawn(move || {
-        let res = run_turn(&cfg_on, &hist_on, &prompt_on, &on_toggles, &reg_on, &cancel_on, |ev| {
+        let res = run_turn_with(&cfg_on, &hist_on, &prompt_on, &given_on, &on_toggles, &reg_on, &cancel_on, |ev| {
             if let ProgressEvent::StreamDelta(d) = ev {
                 let _ = tx_on.send(ProgressEvent::CompareDelta { is_on: true, text: d });
             }
@@ -821,7 +869,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
         let toggles = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Auto, ..Default::default() };
-        run_compare(&cfg, &[], "What is entropy?", &toggles, &reg, &cancel, tx);
+        run_compare(&cfg, &[], "What is entropy?", &[], &toggles, &reg, &cancel, tx);
         let done = rx
             .into_iter()
             .find_map(|e| match e {
