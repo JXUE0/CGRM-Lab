@@ -624,8 +624,11 @@ mod tests {
 
     #[test]
     fn a_misspelt_relation_is_named() {
-        let r = run(json!({"op":"deduce","facts":["parent(ana, luis)"],"rules":["older(X, Y) :- parnet(X, Y)"],"query":"older(ana, luis)"})).result;
-        assert!(r["check_the_names"].as_str().unwrap().contains("parnet"), "{r}");
+        let with = |rule: &str| json!({"op":"deduce","facts":["parent(ana, luis)"],"rules":[rule],"query":"older(ana, luis)"});
+        let slip = LogicPack.run(&with("older(X, Y) :- parnet(X, Y)")).unwrap_err();
+        assert!(slip.error.contains("Did you mean 'parent'"), "{}", slip.error);
+        let unknown = run(with("older(X, Y) :- mother(X, Y)")).result;
+        assert!(unknown["check_the_names"].as_str().unwrap().contains("mother"), "{unknown}");
     }
 
     #[test]

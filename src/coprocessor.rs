@@ -572,7 +572,11 @@ mod tests {
                     (Some(_), None) => false,
                     (None, _) => step[key].is_null() || step[key] == r[key],
                 };
-                let kept = r["ok"] == step["ok"] && (step["ok"] == false || (same("value", 1e-9) && same("verdict", 0.0) && same("mass", 0.03) && same("strongest_frequency", 0.03)));
+                // Two tones can be as strong as each other.
+                let heard = |hz: f64| r["other_frequencies"]["value"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_f64).any(|f| (f / hz - 1.0).abs() < 0.03));
+                let tone = same("strongest_frequency", 0.03) || step["strongest_frequency"].as_f64().is_some_and(heard);
+                // What was refused before and works now is no loss.
+                let kept = step["ok"] == false || (r["ok"] == true && same("value", 1e-9) && same("verdict", 0.0) && same("mass", 0.03) && tone);
                 let refused = turn["refused"].as_array().is_some_and(|l| l.contains(&command["op"])) && r["ok"] == false;
                 if !kept && !refused {
                     changed.push(format!("{}: {command}\n    was {step}\n    is {r}", turn["id"]));

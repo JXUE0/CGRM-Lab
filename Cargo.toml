@@ -29,6 +29,12 @@ sha2 = "0.10"
 tauri = { version = "2", features = [] }
 ureq = { version = "2.10", features = ["json"] }
 
+# Without this, a solid takes seconds in a debug build and in the tests.
+[profile.dev.package]
+cgrm-3d = { opt-level = 3 }
+cgrm-audio = { opt-level = 3 }
+cgrm-inverse = { opt-level = 3 }
+
 [profile.release]
 opt-level = 3
 lto = "thin"

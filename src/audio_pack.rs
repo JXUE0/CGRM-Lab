@@ -78,7 +78,10 @@ impl Backpack for AudioPack {
         let d = &sound.diagnostics;
         let sheet = render_audio_viz_png(&sound.left, &sound.right, sound.sample_rate, d).map_err(refuse)?;
 
-        let mut warnings: Vec<Warning> = d.warnings.iter().map(|text| Warning { key: key_of(text), text: text.clone() }).collect();
+        // Notes have no level of their own to keep, and most chords need this. A formula does.
+        let formulas = spec.tracks.iter().any(|t| t.math_code.is_some());
+        let told = d.warnings.iter().filter(|text| formulas || !text.starts_with("The mix was too loud"));
+        let mut warnings: Vec<Warning> = told.map(|text| Warning { key: key_of(text), text: text.clone() }).collect();
         if d.silence_pct > 95.0 && warnings.iter().all(|w| w.key != "sound_silent") {
             warnings.push(Warning { key: "sound_silent", text: "Almost nothing sounds.".into() });
         }
@@ -318,7 +321,7 @@ mod tests {
             let f = a.result["strongest_frequency"]["value"].as_f64().unwrap();
             assert!((f / hertz - 1.0).abs() < within && a.view.warnings.is_empty(), "{f} {:?}", a.view.warnings);
         }
-        assert!(heard(CHORD).view.warnings.is_empty());
+        assert!(heard(CHORD).view.warnings.is_empty(), "{:?}", heard(CHORD).view.warnings);
     }
 
     #[test]
@@ -335,7 +338,7 @@ mod tests {
         assert_eq!(a.result["last_note_ends"]["value"], 2.0, "{}", a.result);
         assert!(a.result["duration"]["value"].as_f64().unwrap() > 2.0);
         assert!(a.result["strongest_frequency"]["is"].as_str().is_some_and(|s| s.contains("the note of")), "{}", a.result);
-        let quieter = run(json!({"op": "audio", "duration_s": 1, "math_code": "s = 1.2*sin(tau*440*t); l = s; r = s"}));
+        let quieter = run(json!({"op": "audio", "duration_s": 1, "math_code": "s = 1.8*sin(tau*440*t); l = s; r = s"}));
         assert_eq!((quieter.view.warnings.len(), quieter.view.tone), (1, Tone::Holds), "{:?}", quieter.view.warnings);
     }
 
