@@ -4,10 +4,11 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::canvas_dsl::CanvasLabel;
-use crate::orchestrator::TurnStatus;
+use crate::numbers::NumberCheck;
+use crate::orchestrator::{TraceStep, TurnStatus};
 use crate::storage::StoredTurn;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -17,6 +18,7 @@ pub enum BoardNodeKind {
     VerifiedMath,
     Equation,
     Diagram,
+    Figure,
     Schematic,
     Steps,
     Theory,
@@ -36,6 +38,11 @@ pub struct BoardNode {
     pub items: Vec<String>,
     pub equations: Vec<String>,
     pub verified_math: Option<Value>,
+    /// Every calculation of the turn: `{code, result}`.
+    pub results: Vec<Value>,
+    /// The payload of a plot.
+    pub figure: Option<Value>,
+    pub number_check: Option<NumberCheck>,
     pub canvas_code: Option<String>,
     pub canvas_sha256: Option<String>,
     pub canvas_scalars: HashMap<String, f64>,
@@ -80,6 +87,9 @@ fn empty_node(
         items: Vec::new(),
         equations: Vec::new(),
         verified_math: None,
+        results: Vec::new(),
+        figure: None,
+        number_check: None,
         canvas_code: None,
         canvas_sha256: None,
         canvas_scalars: HashMap::new(),
@@ -89,45 +99,45 @@ fn empty_node(
     }
 }
 
-/// Extract asserted SI variables/measurements from a turn's CGRM trace.
+/// The commands of a step. Sessions saved before 0.3 have them only as text.
+fn commands(step: &TraceStep) -> Vec<Value> {
+    if !step.commands.is_empty() {
+        return step.commands.clone();
+    }
+    let text = step.raw_block.trim();
+    let array = || text.get(text.find('[')?..=text.rfind(']')?);
+    serde_json::from_str(text).ok().or_else(|| serde_json::from_str(array()?).ok()).unwrap_or_default()
+}
+
+/// The measurements that a turn gave to the engine, such as `L = 145 ± 0.4 cm`.
 fn extract_given_variables(turn: &StoredTurn) -> Vec<String> {
-    let mut out = Vec::new();
-    for step in &turn.trace {
-        let trimmed = step.raw_block.trim();
-        let parsed: Option<Value> = serde_json::from_str(trimmed).ok().or_else(|| {
-            let a = trimmed.find('[')?;
-            let b = trimmed.rfind(']')?;
-            if a < b {
-                serde_json::from_str(&trimmed[a..=b]).ok()
-            } else {
-                None
-            }
-        });
-        if let Some(Value::Array(cmds)) = parsed {
-            for cmd in cmds {
-                if cmd.get("op").and_then(|v| v.as_str()) == Some("assert") {
-                    let s = cmd.get("s").and_then(|v| v.as_str()).unwrap_or("");
-                    if let Some(o) = cmd.get("o").and_then(|v| v.as_f64()) {
-                        let err = cmd
-                            .get("err")
-                            .and_then(|v| v.as_f64())
-                            .map(|e| format!(" ± {e}"))
-                            .unwrap_or_default();
-                        let unit = cmd
-                            .get("unit")
-                            .and_then(|v| v.as_str())
-                            .map(|u| format!(" {u}"))
-                            .unwrap_or_default();
-                        if !s.is_empty() {
-                            out.push(format!("{s} = {o}{err}{unit}"));
-                        }
-                    }
-                }
-            }
+    let mut out: Vec<String> = Vec::new();
+    for cmd in turn.trace.iter().flat_map(commands).filter(|c| c["op"] == "assert") {
+        let Some(name) = cmd["s"].as_str().filter(|s| !s.is_empty()) else { continue };
+        let unit = cmd["unit"].as_str().map(|u| format!(" {u}")).unwrap_or_default();
+        let err = cmd["err"].as_f64().map(|e| format!(" ± {e}")).unwrap_or_default();
+        let text = match &cmd["o"] {
+            Value::Array(values) => format!("{name}: {} values{err}{unit}", values.len()),
+            o => match o.as_f64() {
+                Some(v) => format!("{name} = {v}{err}{unit}"),
+                None => continue,
+            },
+        };
+        if !out.contains(&text) {
+            out.push(text);
         }
     }
-    out.dedup();
     out
+}
+
+/// The calculations that the engine accepted, with what it answered to each.
+fn calculations(turn: &StoredTurn) -> Vec<Value> {
+    turn.trace
+        .iter()
+        .flat_map(|step| step.commands.iter().zip(&step.results))
+        .filter(|(command, result)| command["op"] == "eval" && result["ok"] == true)
+        .map(|(command, result)| json!({ "code": command["code"], "result": result }))
+        .collect()
 }
 
 /// Split an assistant reply into display LaTeX equations, fenced code/schematics,
@@ -285,13 +295,14 @@ pub fn build_session_board(turns: &[StoredTurn]) -> BoardGraph {
                 mid.clone(),
                 ti,
                 BoardNodeKind::VerifiedMath,
-                "Verified Exact Result",
-                "CGRM-Sci · IEEE-754 float64",
+                "Engine result",
+                "Calculated by CGRM-Sci in float64",
                 col_x,
                 y_cursor,
                 350.0,
             );
             m_node.verified_math = Some(vm.clone());
+            m_node.results = calculations(turn);
             m_node.status = Some(turn.status.clone());
             graph.nodes.push(m_node);
             graph.edges.push(BoardEdge {
@@ -332,6 +343,29 @@ pub fn build_session_board(turns: &[StoredTurn]) -> BoardGraph {
         let row2_y = y_cursor + 235.0;
         let mut row2_x = 60.0_f64;
         let mut diagram_id_opt: Option<String> = None;
+
+        if let Some(ref payload) = turn.figure {
+            let fid = format!("t{ti}_figure");
+            let mut f_node = empty_node(
+                fid.clone(),
+                ti,
+                BoardNodeKind::Figure,
+                "Plot",
+                "CGRM-Canvas · every number from the engine",
+                row2_x,
+                row2_y,
+                490.0,
+            );
+            f_node.figure = Some(payload.clone());
+            graph.nodes.push(f_node);
+            graph.edges.push(BoardEdge {
+                from: math_id_opt.clone().unwrap_or_else(|| prompt_id.clone()),
+                to: fid.clone(),
+                label: "CGRM-Canvas".into(),
+            });
+            diagram_id_opt = Some(fid);
+            row2_x += 530.0;
+        }
 
         if let Some(ref code) = turn.canvas_code {
             let did = format!("t{ti}_canvas");
@@ -416,19 +450,21 @@ pub fn build_session_board(turns: &[StoredTurn]) -> BoardGraph {
             }
         }
 
-        if !theory.is_empty() {
+        // The check of the numbers belongs to the text, so a reply without prose still gets its card.
+        if !theory.is_empty() || turn.number_check.is_some() {
             let tid = format!("t{ti}_theory");
             let mut th_node = empty_node(
                 tid.clone(),
                 ti,
                 BoardNodeKind::Theory,
-                "Theory & Explanation",
-                "Conceptual Notes",
+                "Explanation",
+                "Written by the model",
                 row2_x,
                 row2_y,
                 380.0,
             );
             th_node.body = theory.join("\n\n");
+            th_node.number_check = turn.number_check.clone();
             graph.nodes.push(th_node);
             graph.edges.push(BoardEdge {
                 from: eq_id_opt
@@ -440,7 +476,7 @@ pub fn build_session_board(turns: &[StoredTurn]) -> BoardGraph {
             });
         }
 
-        y_cursor += 640.0;
+        y_cursor += if turn.figure.is_some() { 860.0 } else { 640.0 };
     }
 
     graph
@@ -450,8 +486,6 @@ pub fn build_session_board(turns: &[StoredTurn]) -> BoardGraph {
 mod tests {
     use super::*;
     use crate::llm_client::TokenUsage;
-    use crate::orchestrator::TraceStep;
-    use serde_json::json;
 
     #[test]
     fn test_board_segments_math_canvas_equations_steps_and_schematic() {
@@ -466,7 +500,14 @@ mod tests {
             rounds: 2,
             trace: vec![TraceStep {
                 round: 1,
+                raw_block: String::new(),
+                commands: vec![json!({"op": "eval", "code": "R*C"}), json!({"op": "eval", "code": "R*Q"})],
+                results: vec![json!({"ok": true, "kind": "scalar", "value": 0.47, "unit": "s"}), json!({"ok": false})],
+                kernel_ms: 0.2,
+            }, TraceStep {
+                round: 2,
                 raw_block: r#"[{"op":"assert","s":"R","r":"v","o":4700,"unit":"ohm"},{"op":"assert","s":"C","r":"v","o":0.0001,"unit":"F"}]"#.into(),
+                commands: vec![],
                 results: vec![],
                 kernel_ms: 0.2,
             }],
@@ -475,6 +516,8 @@ mod tests {
             canvas_sha256: Some("abc123".into()),
             canvas_scalars: HashMap::new(),
             canvas_labels: Vec::new(),
+            figure: Some(json!([{"op": "figure", "code": "curve(t, t, 0, 1)"}])),
+            number_check: Some(NumberCheck { from_engine: 1, ..Default::default() }),
             thinking: String::new(),
             process_log: Vec::new(),
             compare_off_reply: None,
@@ -482,6 +525,7 @@ mod tests {
             compare_total_delta_pct: None,
             compare_out_delta_pct: None,
             compare_use_off_in_context: false,
+            compare_off_check: None,
         };
 
         let graph = build_session_board(&[turn]);
@@ -493,5 +537,11 @@ mod tests {
         assert!(graph.nodes.iter().any(|n| n.kind == BoardNodeKind::Schematic && n.body.contains("[R]")));
         assert!(graph.nodes.iter().any(|n| n.kind == BoardNodeKind::Theory));
         assert!(graph.edges.len() >= 5);
+        let math = graph.nodes.iter().find(|n| n.kind == BoardNodeKind::VerifiedMath).unwrap();
+        assert_eq!(math.results, [json!({"code": "R*C", "result": {"ok": true, "kind": "scalar", "value": 0.47, "unit": "s"}})]);
+        let plot = graph.nodes.iter().find(|n| n.kind == BoardNodeKind::Figure).unwrap();
+        assert!(plot.figure.is_some());
+        let text = graph.nodes.iter().find(|n| n.kind == BoardNodeKind::Theory).unwrap();
+        assert_eq!(text.number_check.as_ref().unwrap().from_engine, 1);
     }
 }

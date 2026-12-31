@@ -11,7 +11,8 @@ use serde_json::Value;
 use crate::canvas_dsl::{encode_png_rgba, CanvasLabel};
 use crate::coprocessor::ModuleToggles;
 use crate::llm_client::{EndpointConfig, TokenUsage};
-use crate::orchestrator::{TraceStep, TurnStatus};
+use crate::numbers::NumberCheck;
+use crate::orchestrator::{TraceStep, TurnOutcome, TurnStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -50,6 +51,11 @@ pub struct StoredTurn {
     pub canvas_scalars: HashMap<String, f64>,
     #[serde(default)]
     pub canvas_labels: Vec<CanvasLabel>,
+    /// The payload that draws the plot of this turn again.
+    #[serde(default)]
+    pub figure: Option<Value>,
+    #[serde(default)]
+    pub number_check: Option<NumberCheck>,
     #[serde(default)]
     pub thinking: String,
     #[serde(default)]
@@ -59,6 +65,39 @@ pub struct StoredTurn {
     pub compare_total_delta_pct: Option<f64>,
     pub compare_out_delta_pct: Option<f64>,
     pub compare_use_off_in_context: bool,
+    #[serde(default)]
+    pub compare_off_check: Option<NumberCheck>,
+}
+
+impl StoredTurn {
+    pub fn new(user_prompt: String, out: TurnOutcome) -> Self {
+        Self {
+            user_prompt,
+            assistant_reply: out.reply,
+            status: out.status,
+            usage: out.usage,
+            llm_ms: out.llm_ms,
+            kernel_ms: out.kernel_ms,
+            canvas_ms: out.canvas_ms,
+            rounds: out.rounds,
+            trace: out.trace,
+            verified_math: out.verified_math,
+            canvas_code: out.canvas_code,
+            canvas_sha256: out.canvas_render.map(|r| r.sha256),
+            canvas_scalars: out.canvas_scalars,
+            canvas_labels: out.canvas_labels,
+            figure: out.figure.map(|f| f.payload),
+            number_check: out.number_check,
+            thinking: out.thinking,
+            process_log: out.process_log,
+            compare_off_reply: None,
+            compare_off_usage: None,
+            compare_total_delta_pct: None,
+            compare_out_delta_pct: None,
+            compare_use_off_in_context: false,
+            compare_off_check: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +233,15 @@ pub fn save_deterministic_render_in(
     Ok(path)
 }
 
+/// Saves a plot next to the PNG renders and returns its path.
+pub fn save_figure(sha256: &str, svg: &str) -> Result<PathBuf, String> {
+    let rdir = app_data_dir().join("renders");
+    fs::create_dir_all(&rdir).map_err(|e| format!("Cannot create renders dir: {e}"))?;
+    let path = rdir.join(format!("{}.svg", sha256.get(..16).unwrap_or(sha256)));
+    fs::write(&path, svg).map_err(|e| format!("Failed to write SVG: {e}"))?;
+    Ok(path)
+}
+
 pub fn save_deterministic_render(
     sha256: &str,
     width: u32,
@@ -257,6 +305,8 @@ mod tests {
                 canvas_sha256: None,
                 canvas_scalars: HashMap::new(),
                 canvas_labels: Vec::new(),
+                figure: None,
+                number_check: None,
                 thinking: String::new(),
                 process_log: Vec::new(),
                 compare_off_reply: None,
@@ -264,12 +314,25 @@ mod tests {
                 compare_total_delta_pct: None,
                 compare_out_delta_pct: None,
                 compare_use_off_in_context: false,
+                compare_off_check: None,
             }],
         };
         save_session_to(&dir, &s).expect("save session");
         let list = load_sessions_from(&dir);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].title, "Pendulum test");
+
+        // Sessions of 0.2 have none of the newer fields.
+        let path = dir.join("sessions").join("s1.json");
+        let mut old: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let turn = old["turns"][0].as_object_mut().unwrap();
+        for key in ["figure", "number_check", "compare_off_check"] {
+            assert!(turn.remove(key).is_some());
+        }
+        turn["trace"] = serde_json::json!([{"round": 1, "raw_block": "[]", "results": [], "kernel_ms": 0.1}]);
+        fs::write(&path, old.to_string()).unwrap();
+        assert_eq!(load_sessions_from(&dir).len(), 1);
+
         delete_session_in(&dir, "s1");
         assert!(load_sessions_from(&dir).is_empty());
         let _ = fs::remove_dir_all(&dir);

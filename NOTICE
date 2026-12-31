@@ -15,3 +15,21 @@ Xue Studios LLC. The Apache License 2.0 does not grant permission to use the
 trade names, trademarks, service marks, or product names of Xue Studios LLC,
 except as required for reasonable and customary use in describing the origin of
 the Work and reproducing the content of this NOTICE file.
+
+Other CGRM software in the program:
+CGRM (https://github.com/Xue-Studios/CGRM) and CGRM-Canvas
+(https://github.com/Xue-Studios/CGRM-Canvas), Copyright 2026 Xue Studios LLC,
+under the Apache License 2.0.
+
+Fonts:
+The program draws its plots with two fonts that are not under the Apache
+License. They are under the SIL Open Font License 1.1:
+- Host Grotesk, Copyright 2023 The Host Grotesk Project Authors
+  (https://github.com/Element-Type/HostGrotesk). See
+  licenses/OFL-HostGrotesk.txt.
+- CGRM Math, a reduced copy of GFS Neohellenic, Copyright (c) 2007, Greek Font
+  Society. See licenses/OFL-GFSNeohellenic.txt.
+
+Data:
+The first example uses measurements by Manop et al. (2025), table 3,
+https://doi.org/10.21203/rs.3.rs-5981143/v1, under CC BY 4.0.

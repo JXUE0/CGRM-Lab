@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::coprocessor::{ModuleRegistry, ModuleToggles};
 use crate::llm_client::{fetch_models, ChatMsg, EndpointConfig};
 use crate::orchestrator::{run_turn, TurnStatus};
-use crate::storage::save_deterministic_render;
+use crate::storage::{save_deterministic_render, save_figure};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 
@@ -430,6 +430,11 @@ fn handle_client(
                 Value::Null
             };
 
+            let figure_meta = out.figure.as_ref().map(|f| {
+                let path = save_figure(&f.sha256, &f.svg).ok().map(|p| p.display().to_string());
+                json!({"sha256": f.sha256, "path": path})
+            });
+
             let _ = telemetry_tx.send(ProxyTelemetryEvent {
                 cgrm_used,
                 ops: ops.clone(),
@@ -467,6 +472,8 @@ fn handle_client(
                     "kernel_ms": out.kernel_ms,
                     "canvas_ms": out.canvas_ms,
                     "verified_math": out.verified_math,
+                    "number_check": out.number_check,
+                    "figure": figure_meta,
                     "canvas": canvas_meta
                 }
             });

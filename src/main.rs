@@ -4,9 +4,12 @@
 
 mod board;
 mod canvas_dsl;
+mod check;
 mod coprocessor;
+mod figure;
 mod format;
 mod llm_client;
+mod numbers;
 mod orchestrator;
 mod proxy_bridge;
 mod sci_module;
@@ -41,6 +44,11 @@ struct PresetDef {
 }
 
 const PRESETS: &[PresetDef] = &[
+    PresetDef {
+        label: "Gravity from a pendulum",
+        subtitle: "Lists of data, a fit and its plot",
+        prompt: "I timed one swing of a pendulum at seven lengths.\nL = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 m\nT = 1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, each ± 0.01 s\nFit a line to T**2 against L, find g with its uncertainty, and plot the data with the fit and its residuals.",
+    },
     PresetDef {
         label: "Pendulum ± Error (SI)",
         subtitle: "SI units + Cl(0,0,1) RSS uncertainty",
@@ -98,6 +106,10 @@ fn png_to_data_url(width: u32, height: u32, rgba: &[u8]) -> Result<String, Strin
     let bytes = encode_png_rgba(width, height, rgba)?;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(format!("data:image/png;base64,{b64}"))
+}
+
+fn svg_to_data_url(svg: &str) -> String {
+    format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
 }
 
 #[derive(Serialize)]
@@ -299,6 +311,33 @@ async fn export_canvas_png_cmd(
 }
 
 #[tauri::command]
+async fn render_figure_cmd(payload: Value, width: f64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let drawn = figure::render(&payload, width).map_err(|e| e.to_string())?;
+        let mut out = drawn.summary();
+        out["data_url"] = json!(svg_to_data_url(&drawn.svg));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Figure thread failed: {e}"))?
+}
+
+#[tauri::command]
+async fn export_figure_svg_cmd(payload: Value, width: f64) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let drawn = figure::render(&payload, width).map_err(|e| e.to_string())?;
+        let Some(path) = rfd::FileDialog::new().add_filter("SVG", &["svg"]).set_file_name("cgrm-figure.svg").save_file()
+        else {
+            return Ok(json!({"cancelled": true}));
+        };
+        std::fs::write(&path, &drawn.svg).map_err(|e| format!("Write error: {e}"))?;
+        Ok(json!({"cancelled": false, "path": path.display().to_string()}))
+    })
+    .await
+    .map_err(|e| format!("Export thread failed: {e}"))?
+}
+
+#[tauri::command]
 fn cancel_turn_cmd(state: State<'_, AppState>) {
     if let Ok(g) = state.cancel_flag.lock() {
         g.store(true, Ordering::Relaxed);
@@ -419,29 +458,12 @@ fn send_turn_cmd(
                                 let canvas_url = cmp.on.canvas_render.as_ref().and_then(|r| {
                                     png_to_data_url(r.width, r.height, &r.rgba).ok()
                                 });
-                                let stored = StoredTurn {
-                                    user_prompt: prompt_fwd.clone(),
-                                    assistant_reply: cmp.on.reply,
-                                    status: cmp.on.status,
-                                    usage: cmp.on.usage,
-                                    llm_ms: cmp.on.llm_ms,
-                                    kernel_ms: cmp.on.kernel_ms,
-                                    canvas_ms: cmp.on.canvas_ms,
-                                    rounds: cmp.on.rounds,
-                                    trace: cmp.on.trace,
-                                    verified_math: cmp.on.verified_math,
-                                    canvas_code: cmp.on.canvas_code,
-                                    canvas_sha256: cmp.on.canvas_render.map(|r| r.sha256),
-                                    canvas_scalars: cmp.on.canvas_scalars,
-                                    canvas_labels: cmp.on.canvas_labels,
-                                    thinking: cmp.on.thinking,
-                                    process_log: cmp.on.process_log,
-                                    compare_off_reply: Some(cmp.off.reply),
-                                    compare_off_usage: Some(cmp.off.usage),
-                                    compare_total_delta_pct: cmp.total_token_delta_pct,
-                                    compare_out_delta_pct: cmp.out_token_delta_pct,
-                                    compare_use_off_in_context: false,
-                                };
+                                let mut stored = StoredTurn::new(prompt_fwd.clone(), cmp.on);
+                                stored.compare_off_reply = Some(cmp.off.reply);
+                                stored.compare_off_usage = Some(cmp.off.usage);
+                                stored.compare_total_delta_pct = cmp.total_token_delta_pct;
+                                stored.compare_out_delta_pct = cmp.out_token_delta_pct;
+                                stored.compare_off_check = cmp.off_check;
                                 let (updated_session, board) =
                                     persist_turn_to_state(&app_fwd, &sid_fwd, stored);
                                 let _ = app_fwd.emit(
@@ -497,6 +519,9 @@ fn send_turn_cmd(
                     ProgressEvent::LiveMath(v) => {
                         let _ = app_ev.emit("turn:live_math", v);
                     }
+                    ProgressEvent::LiveFigure(figure) => {
+                        let _ = app_ev.emit("turn:live_figure", json!({"data_url": svg_to_data_url(&figure.svg)}));
+                    }
                     ProgressEvent::LiveCanvas { render } => {
                         if let Ok(url) = png_to_data_url(render.width, render.height, &render.rgba) {
                             let _ = app_ev.emit(
@@ -521,29 +546,7 @@ fn send_turn_cmd(
                         .canvas_render
                         .as_ref()
                         .and_then(|r| png_to_data_url(r.width, r.height, &r.rgba).ok());
-                    let stored = StoredTurn {
-                        user_prompt: prompt_trimmed,
-                        assistant_reply: out.reply,
-                        status: out.status,
-                        usage: out.usage,
-                        llm_ms: out.llm_ms,
-                        kernel_ms: out.kernel_ms,
-                        canvas_ms: out.canvas_ms,
-                        rounds: out.rounds,
-                        trace: out.trace,
-                        verified_math: out.verified_math,
-                        canvas_code: out.canvas_code,
-                        canvas_sha256: out.canvas_render.map(|r| r.sha256),
-                        canvas_scalars: out.canvas_scalars,
-                        canvas_labels: out.canvas_labels,
-                        thinking: out.thinking,
-                        process_log: out.process_log,
-                        compare_off_reply: None,
-                        compare_off_usage: None,
-                        compare_total_delta_pct: None,
-                        compare_out_delta_pct: None,
-                        compare_use_off_in_context: false,
-                    };
+                    let stored = StoredTurn::new(prompt_trimmed, out);
                     let (updated_session, board) =
                         persist_turn_to_state(&app_handle, &session_id, stored);
                     let _ = app_handle.emit(
@@ -624,6 +627,8 @@ fn main() {
             get_session_board,
             render_canvas_preview,
             export_canvas_png_cmd,
+            render_figure_cmd,
+            export_figure_svg_cmd,
             cancel_turn_cmd,
             toggle_proxy_cmd,
             send_turn_cmd,

@@ -1,4 +1,4 @@
-// CGRM-Lab v0.2 — Pure-Rust Tauri v2 Spatial Scientific Blackboard & Studio Frontend
+// CGRM-Lab v0.3 — Pure-Rust Tauri v2 Spatial Scientific Blackboard & Studio Frontend
 // Security rule: NEVER pass untrusted LLM text into innerHTML. Always use createElement + textContent
 // and KaTeX with { throwOnError: false, trust: false }.
 
@@ -17,7 +17,7 @@ async function invokeCmd(cmd, args = {}) {
 // ---------------------------------------------------------------------------
 
 const state = {
-  version: "0.2.0",
+  version: "0.3.0",
   view: "board", // "board" | "chat"
   config: null,
   sessions: [],
@@ -43,6 +43,7 @@ const state = {
     compareOn: "",
     math: null,
     canvas: null,
+    figure: null,
     startedAt: 0,
     timerId: null,
   },
@@ -177,8 +178,12 @@ function endpointHostLabel(baseUrl) {
 
 function extractCardSnippet(node) {
   if (node.kind === "verified_math" && node.verified_math) {
+    const lines = (node.results || []).flatMap((c) => resultLines(c.code, c.result));
     const fmt = formatVerifiedMathSummary(node.verified_math);
-    return [fmt.primary, ...fmt.details].join(" | ");
+    return (lines.length ? lines : [fmt.primary, ...fmt.details]).join(" | ").slice(0, 900);
+  }
+  if (node.kind === "figure" && node.figure) {
+    return `Plot: ${node.figure[node.figure.length - 1].code}`;
   }
   if (node.kind === "equation" && node.equations?.length) {
     return node.equations.join(" ; ");
@@ -274,6 +279,9 @@ function formatVerifiedMathSummary(vm) {
   if (vm.kind === "bool" && typeof vm.value === "boolean") {
     return { primary: vm.value ? "TRUE" : "FALSE", details: [] };
   }
+  if (vm.kind === "fit" || vm.kind === "test" || vm.kind === "list") {
+    return { primary: resultLines(vm.kind, vm).join("  ·  "), details: [] };
+  }
   if (vm.kind === "vector" && Array.isArray(vm.values)) {
     return {
       primary: `[${vm.values.map(formatSciNumber).join(", ")}]`,
@@ -284,6 +292,134 @@ function formatVerifiedMathSummary(vm) {
     return { primary: `Error: ${vm.error}`, details: [] };
   }
   return { primary: JSON.stringify(vm), details: [] };
+}
+
+// "T = 2.416 ± 0.0033 s", for a number of the engine: bare, or {value, err_rss, unit}
+function formatQuantity(q) {
+  if (typeof q !== "object" || q === null) return formatSciNumber(q);
+  const err = q.err_rss > 0 ? ` ± ${formatSciNumber(q.err_rss)}` : "";
+  return `${formatSciNumber(q.value)}${err}${q.unit ? ` ${q.unit}` : ""}`;
+}
+
+const RESULT_META = new Set(["ok", "kind", "latency_ms", "notes", "bound_vars", "iterations", "trace"]);
+
+// The lines of one calculation: what each name is worth, or the result when it has no name.
+function resultLines(code, result) {
+  const bound = Object.entries(result.bound_vars || {});
+  const line = ([name, q]) =>
+    q && typeof q === "object" && !("value" in q) ? `${name}: ${q.n} values${q.unit ? ` in ${q.unit}` : ""}` : `${name} = ${formatQuantity(q)}`;
+  if (bound.length) return bound.map(line);
+  if (result.kind === "fit" || result.kind === "test") {
+    return Object.entries(result).filter(([k]) => !RESULT_META.has(k)).map(line);
+  }
+  if (result.kind === "list") {
+    const v = result.value;
+    return [`${code}: ${v ? v.map(formatSciNumber).join(", ") : `${result.n} values`}${result.unit ? ` ${result.unit}` : ""}`];
+  }
+  return [`${code} = ${formatVerifiedMathSummary(result).primary}`];
+}
+
+// [{code, result}] of a stored turn. Sessions saved before 0.3 only have the last result.
+function calculationsOf(turn) {
+  return (turn.trace || []).flatMap((step) =>
+    (step.commands || [])
+      .map((c, i) => ({ code: c.code, op: c.op, result: step.results[i] }))
+      .filter((r) => r.op === "eval" && r.result?.ok)
+  );
+}
+
+function buildResultsBlock(calculations, last) {
+  const wrap = document.createElement("div");
+  wrap.className = "math-meta";
+  const add = (text, className) => {
+    const el = document.createElement("div");
+    el.className = className;
+    el.textContent = text;
+    wrap.appendChild(el);
+  };
+  const lines = calculations.flatMap((c) => resultLines(c.code, c.result));
+  if (!lines.length && last) add(formatVerifiedMathSummary(last).primary, "math-primary");
+  lines.forEach((text, i) => add(text, i === lines.length - 1 && text.length < 44 ? "math-primary" : "math-line"));
+  if (last && (last.kind === "scalar" || last.kind === "dual")) {
+    formatVerifiedMathSummary(last).details.forEach((d) => add(d, "math-line"));
+  }
+  const notes = new Set(calculations.flatMap((c) => c.result.notes || []));
+  notes.forEach((n) => add(n, "math-line"));
+  return wrap;
+}
+
+// Which numbers of a text the engine calculated. It says nothing of the reasoning.
+function buildNumberCheck(check) {
+  const el = document.createElement("div");
+  if (!check) return el;
+  const good = check.from_engine + check.from_question;
+  const total = good + check.unmatched.length;
+  el.className = `number-check${check.unmatched.length ? " warn" : ""}`;
+  const add = (text) => {
+    const p = document.createElement("div");
+    p.textContent = text;
+    el.appendChild(p);
+  };
+  if (!total) {
+    add("This text has no numbers to compare with the engine.");
+  } else if (check.unmatched.length) {
+    add(`${good} of ${total} numbers come from the engine or the conversation. Not from either: ${check.unmatched.join(", ")}.`);
+  } else {
+    add(`${total === 1 ? "The only number comes" : `All ${total} numbers come`} from the engine or the conversation.`);
+  }
+  if (check.assumed?.length) {
+    add(`The model brought these values itself: ${check.assumed.join("; ")}.`);
+  }
+  add("The reasoning is the model's. CGRM doesn't check it.");
+  return el;
+}
+
+function buildFigureBlock(payload, width) {
+  const wrap = document.createElement("div");
+  wrap.className = "figure-block";
+  const frame = document.createElement("div");
+  frame.className = "figure-frame";
+  const footer = document.createElement("div");
+  footer.className = "canvas-footer";
+  const sha = document.createElement("span");
+  sha.className = "canvas-sha";
+  const save = document.createElement("button");
+  save.className = "btn-ghost-xs";
+  save.textContent = "Export SVG";
+  save.addEventListener("click", async (e) => {
+    e.stopPropagation();
+    try {
+      const res = await invokeCmd("export_figure_svg_cmd", { payload, width: 960 });
+      if (!res.cancelled) showToast("Saved the plot as SVG.");
+    } catch (err) {
+      showToast(`SVG export failed: ${err}`, true);
+    }
+  });
+  footer.append(sha, save);
+  wrap.append(frame, footer);
+
+  const key = JSON.stringify({ payload, width });
+  const show = (res) => {
+    const img = document.createElement("img");
+    img.src = res.data_url;
+    img.alt = res.description;
+    img.addEventListener("load", () => state.view === "board" && drawBoardEdges());
+    frame.replaceChildren(img);
+    sha.textContent = `SHA-256 ${res.sha256.slice(0, 12)}…`;
+  };
+  if (state.canvasCache.has(key)) {
+    show(state.canvasCache.get(key));
+  } else {
+    invokeCmd("render_figure_cmd", { payload, width })
+      .then((res) => {
+        state.canvasCache.set(key, res);
+        show(res);
+      })
+      .catch((err) => {
+        frame.textContent = `Plot error: ${err}`;
+      });
+  }
+  return wrap;
 }
 
 function renderKatexSafe(expr, container, displayMode = true) {
@@ -859,21 +995,9 @@ function renderBoard() {
         body.appendChild(chips);
       }
     } else if (node.kind === "verified_math" && node.verified_math) {
-      const fmt = formatVerifiedMathSummary(node.verified_math);
-      const primary = document.createElement("div");
-      primary.className = "math-primary";
-      primary.textContent = fmt.primary;
-      body.appendChild(primary);
-      if (fmt.details.length) {
-        const meta = document.createElement("div");
-        meta.className = "math-meta";
-        for (const d of fmt.details) {
-          const line = document.createElement("div");
-          line.textContent = d;
-          meta.appendChild(line);
-        }
-        body.appendChild(meta);
-      }
+      body.appendChild(buildResultsBlock(node.results || [], node.verified_math));
+    } else if (node.kind === "figure" && node.figure) {
+      body.appendChild(buildFigureBlock(node.figure, 460));
     } else if (node.kind === "equation") {
       for (const eq of node.equations || []) {
         const box = document.createElement("div");
@@ -925,6 +1049,7 @@ function renderBoard() {
         appendInlineFormatted(p, para);
         body.appendChild(p);
       }
+      body.appendChild(buildNumberCheck(node.number_check));
     }
 
     card.appendChild(body);
@@ -1054,25 +1179,14 @@ function renderChat() {
       label.style.fontSize = "10.5px";
       label.style.color = "var(--math-accent)";
       label.style.marginBottom = "4px";
-      label.textContent = "VERIFIED EXACT RESULT · CGRM-SCI FLOAT64";
-      const fmt = formatVerifiedMathSummary(turn.verified_math);
-      const val = document.createElement("div");
-      val.className = "math-primary";
-      val.textContent = fmt.primary;
+      label.textContent = "ENGINE RESULT · CGRM-SCI FLOAT64";
       mBox.appendChild(label);
-      mBox.appendChild(val);
-      if (fmt.details.length) {
-        const dWrap = document.createElement("div");
-        dWrap.className = "math-meta";
-        dWrap.style.marginTop = "4px";
-        for (const d of fmt.details) {
-          const line = document.createElement("div");
-          line.textContent = d;
-          dWrap.appendChild(line);
-        }
-        mBox.appendChild(dWrap);
-      }
+      mBox.appendChild(buildResultsBlock(calculationsOf(turn), turn.verified_math));
       card.appendChild(mBox);
+    }
+
+    if (turn.figure) {
+      card.appendChild(buildFigureBlock(turn.figure, 640));
     }
 
     // CGRM-Canvas diagram
@@ -1135,6 +1249,7 @@ function renderChat() {
       }`;
       colOff.appendChild(hOff);
       colOff.appendChild(buildRichReplyDom(turn.compare_off_reply));
+      colOff.appendChild(buildNumberCheck(turn.compare_off_check));
 
       const colOn = document.createElement("div");
       colOn.className = "compare-col on";
@@ -1145,12 +1260,14 @@ function renderChat() {
       hOn.textContent = `+ CGRM BACKPACK (ON) · ${turn.usage.total_tokens} tot`;
       colOn.appendChild(hOn);
       colOn.appendChild(buildRichReplyDom(turn.assistant_reply));
+      colOn.appendChild(buildNumberCheck(turn.number_check));
 
       grid.appendChild(colOff);
       grid.appendChild(colOn);
       card.appendChild(grid);
     } else {
       card.appendChild(buildRichReplyDom(turn.assistant_reply));
+      card.appendChild(buildNumberCheck(turn.number_check));
     }
 
     // Collapsible <cgrm> -> <res> Audit
@@ -1226,6 +1343,15 @@ function renderLiveCards() {
       !state.live.canvas &&
       (statusText.toLowerCase().includes("canvas") ||
         state.live.steps.some((s) => s.toLowerCase().includes("canvas")));
+    if (state.live.figure) {
+      const frame = document.createElement("div");
+      frame.className = "figure-frame";
+      const img = document.createElement("img");
+      img.src = state.live.figure.data_url;
+      img.alt = "Plot of this turn";
+      frame.appendChild(img);
+      container.appendChild(frame);
+    }
     if (state.live.canvas) {
       const frame = document.createElement("div");
       frame.className = "canvas-frame";
@@ -1254,7 +1380,7 @@ function renderLiveCards() {
       m.className = "mono";
       m.style.fontSize = "13px";
       m.style.color = "var(--math-accent)";
-      m.textContent = `Verified float64: ${fmt.primary}`;
+      m.textContent = `Engine: ${fmt.primary}`;
       container.appendChild(m);
     }
 
@@ -1552,6 +1678,7 @@ async function sendPrompt(promptOverride = null, compare = false) {
     compareOn: "",
     math: null,
     canvas: null,
+    figure: null,
     startedAt: performance.now(),
     timerId: setInterval(() => renderLiveCards(), 180),
   };
@@ -1729,6 +1856,11 @@ async function bindTauriEvents() {
 
   await tauriEvent.listen("turn:live_canvas", (ev) => {
     state.live.canvas = ev.payload;
+    renderLiveCards();
+  });
+
+  await tauriEvent.listen("turn:live_figure", (ev) => {
+    state.live.figure = ev.payload;
     renderLiveCards();
   });
 
@@ -1992,7 +2124,7 @@ async function init() {
   wireEvents();
 
   const boot = await invokeCmd("get_bootstrap");
-  state.version = boot.version || "0.2.0";
+  state.version = boot.version;
   state.config = boot.config;
   state.sessions = boot.sessions || [];
   state.presets = boot.presets || [];
