@@ -9,6 +9,8 @@ mod check;
 mod coprocessor;
 mod figure;
 mod format;
+#[cfg(test)]
+mod live;
 mod llm_client;
 mod logic_pack;
 mod media;
