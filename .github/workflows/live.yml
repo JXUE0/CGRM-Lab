@@ -1,0 +1,45 @@
+# Temporary: tries Lab with a real Ollama, from no model to answers, on GitHub's own machines.
+name: Real Ollama
+
+on:
+  push:
+    branches: [claude/lab-engine-and-redesign-ym2mto]
+    paths: [.github/workflows/live.yml]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-ollama
+  cancel-in-progress: true
+
+jobs:
+  ollama:
+    name: Ollama
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: live-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --release --locked --no-run
+      - name: Start Ollama as it comes
+        run: |
+          docker run -d --name ollama -p 127.0.0.1:11434:11434 -v "$HOME/ollama:/root/.ollama" ollama/ollama
+          for i in $(seq 60); do curl -sf localhost:11434/api/version && break; sleep 2; done
+      - run: cargo test --release --locked -- --ignored --nocapture real_ollama
+      - name: Ask it, the longest questions first
+        env:
+          CGRM_LIVE_URL: http://localhost:11434
+          CGRM_LIVE_MODEL: qwen2.5-coder:7b
+          CGRM_LIVE_ONLY: "points-es,n-cool-en,entails-es,figure,mean,tone,z-code-en,z-frame-es,energy-es"
+        run: cargo test --release --locked -- --ignored --nocapture real_model
+      - if: always()
+        run: docker logs ollama 2>&1 | grep -iE "context|truncat|ctx|warn" | sort | uniq -c | tail -20

@@ -13,6 +13,7 @@ mod format;
 #[cfg(test)]
 mod live;
 mod llm_client;
+mod local_models;
 mod logic_pack;
 mod media;
 mod numbers;
@@ -42,7 +43,7 @@ use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEve
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
 use crate::storage::{
-    delete_session, load_config, load_sessions, save_config, save_session, AppConfig, ChatSession,
+    delete_session, has_config, is_temporary, load_config, load_sessions, save_config, save_session, AppConfig, ChatSession,
     StoredTurn,
 };
 
@@ -128,6 +129,8 @@ struct AppState {
     cancel_flag: Mutex<Arc<AtomicBool>>,
     proxy_state: Arc<RwLock<SharedProxyState>>,
     proxy_handle: Mutex<Option<ProxyHandle>>,
+    /// Stops the download of a model, while there is one.
+    download: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn new_session() -> ChatSession {
@@ -166,7 +169,88 @@ fn get_bootstrap(state: State<'_, AppState>) -> Value {
         "examples": EXAMPLES,
         "backpacks": backpacks,
         "proxy_running": proxy_running,
+        "configured": has_config(),
+        "temporary": std::env::current_exe().is_ok_and(|p| is_temporary(&p)),
     })
+}
+
+/// The programs on this computer that can answer, with their models.
+#[tauri::command]
+async fn find_servers_cmd() -> Vec<local_models::Found> {
+    tauri::async_runtime::spawn_blocking(local_models::find).await.unwrap_or_default()
+}
+
+/// Downloads the model that Lab offers. Only a button of the person does it.
+#[tauri::command]
+fn download_model_cmd(app: AppHandle, state: State<'_, AppState>) {
+    let mut download = state.download.lock().unwrap();
+    if download.is_some() {
+        return;
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    *download = Some(Arc::clone(&cancel));
+    thread::spawn(move || {
+        let mut told = SystemTime::UNIX_EPOCH;
+        let result = local_models::pull(local_models::OLLAMA, local_models::MODEL, &cancel, |done, all| {
+            if done == all || told.elapsed().is_ok_and(|t| t.as_millis() > 250) {
+                told = SystemTime::now();
+                let _ = app.emit("model:progress", json!({"done": done, "all": all}));
+            }
+        });
+        *app.state::<AppState>().download.lock().unwrap() = None;
+        let endpoint = json!({"base_url": format!("{}/v1", local_models::OLLAMA), "model": local_models::MODEL});
+        let _ = app.emit("model:done", json!({"error": result.err(), "endpoint": endpoint}));
+    });
+}
+
+#[tauri::command]
+fn stop_download_cmd(state: State<'_, AppState>) {
+    if let Some(cancel) = &*state.download.lock().unwrap() {
+        cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Opens the page of Ollama in the browser. The address is fixed: nothing can ask for another one.
+#[tauri::command]
+fn open_ollama_page_cmd() -> Result<(), String> {
+    let (program, first) = if cfg!(windows) {
+        ("rundll32", Some("url.dll,FileProtocolHandler"))
+    } else if cfg!(target_os = "macos") {
+        ("open", None)
+    } else {
+        ("xdg-open", None)
+    };
+    let page = local_models::OLLAMA_PAGE;
+    std::process::Command::new(program).args(first).arg(page).spawn().map(drop).map_err(|e| format!("The browser didn't open. The address is {page}: {e}"))
+}
+
+/// The program is one file, so its licenses go inside.
+#[tauri::command]
+fn licenses_cmd() -> String {
+    [
+        include_str!("../NOTICE"),
+        include_str!("../LICENSE"),
+        include_str!("../licenses/MIT-KaTeX.txt"),
+        include_str!("../licenses/OFL-HostGrotesk.txt"),
+        include_str!("../licenses/OFL-GFSNeohellenic.txt"),
+    ]
+    .join("\n\n----------------------------------------\n\n")
+}
+
+/// Saves this program where the person says, for when it was opened from inside a ZIP.
+#[tauri::command]
+async fn save_program_cmd() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let program = std::env::current_exe().map_err(|e| e.to_string())?;
+        let name = program.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let Some(path) = rfd::FileDialog::new().set_file_name(&name).save_file() else {
+            return Ok(json!({"cancelled": true}));
+        };
+        std::fs::copy(&program, &path).map_err(|e| format!("Write error: {e}"))?;
+        Ok(json!({"cancelled": false, "path": path.display().to_string()}))
+    })
+    .await
+    .map_err(|e| format!("The program could not be saved: {e}"))?
 }
 
 #[tauri::command]
@@ -642,6 +726,7 @@ fn main() {
         cancel_flag: Mutex::new(Arc::new(AtomicBool::new(false))),
         proxy_state,
         proxy_handle: Mutex::new(None),
+        download: Mutex::new(None),
     };
 
     tauri::Builder::default()
@@ -649,6 +734,12 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_bootstrap,
             probe_llm,
+            find_servers_cmd,
+            download_model_cmd,
+            stop_download_cmd,
+            open_ollama_page_cmd,
+            save_program_cmd,
+            licenses_cmd,
             save_app_config,
             create_session_cmd,
             delete_session_cmd,

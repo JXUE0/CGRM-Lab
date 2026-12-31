@@ -209,6 +209,26 @@ fn format_openai_sse(resp: &Value) -> String {
     format!("data: {c1}\n\ndata: {c2}\n\ndata: [DONE]\n\n")
 }
 
+/// A body that comes in pieces, each one after its size in hexadecimal.
+fn read_chunks(reader: &mut impl BufRead) -> Option<Vec<u8>> {
+    let mut body = Vec::new();
+    loop {
+        let mut line = String::new();
+        reader.read_line(&mut line).ok()?;
+        let size = usize::from_str_radix(line.split(';').next()?.trim(), 16).ok()?;
+        if size == 0 {
+            return Some(body);
+        }
+        if size > MAX_BODY_BYTES - body.len() {
+            return None;
+        }
+        let start = body.len();
+        body.resize(start + size, 0);
+        reader.read_exact(&mut body[start..]).ok()?;
+        reader.read_line(&mut String::new()).ok()?;
+    }
+}
+
 fn handle_client(
     mut stream: TcpStream,
     state: Arc<RwLock<SharedProxyState>>,
@@ -233,9 +253,18 @@ fn handle_client(
         return;
     }
     let method = parts[0];
-    let path = parts[1];
+    // Some apps add a query, and some leave out the /v1 of the address.
+    let path = parts[1].split('?').next().unwrap_or("");
+    let path = match path {
+        "/models" => "/v1/models",
+        "/chat/completions" => "/v1/chat/completions",
+        other => other.trim_end_matches('/'),
+    };
+    let path = if path.is_empty() { "/" } else { path };
 
     let mut content_length = 0usize;
+    let mut chunked = false;
+    let mut asks_first = false;
     let mut caller_auth: Option<String> = None;
     let mut origin_header: Option<String> = None;
     let mut host_header: Option<String> = None;
@@ -253,6 +282,10 @@ fn handle_client(
             let vv = v.trim();
             if kl == "content-length" {
                 content_length = vv.parse().unwrap_or(0);
+            } else if kl == "transfer-encoding" {
+                chunked = vv.to_ascii_lowercase().contains("chunked");
+            } else if kl == "expect" {
+                asks_first = vv.eq_ignore_ascii_case("100-continue");
             } else if kl == "authorization" {
                 caller_auth = Some(vv.to_string());
             } else if kl == "origin" {
@@ -352,11 +385,19 @@ fn handle_client(
         write_http(&mut stream, 413, "application/json", b"{\"error\":\"Payload too large\"}", cors);
         return;
     }
-    let mut body_bytes = vec![0u8; content_length];
-    if content_length > 0 && reader.read_exact(&mut body_bytes).is_err() {
+    if asks_first {
+        let _ = stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n");
+    }
+    let body = if chunked {
+        read_chunks(&mut reader)
+    } else {
+        let mut bytes = vec![0u8; content_length];
+        reader.read_exact(&mut bytes).map(|_| bytes).ok()
+    };
+    let Some(body_bytes) = body else {
         write_http(&mut stream, 400, "application/json", b"{\"error\":\"Incomplete body\"}", cors);
         return;
-    }
+    };
     let payload: Value = match serde_json::from_slice(&body_bytes) {
         Ok(v) => v,
         Err(_) => {
@@ -635,6 +676,15 @@ mod tests {
         assert_eq!(ev.total_tokens, 118);
 
         handle.stop();
+    }
+
+    #[test]
+    fn a_body_in_pieces_is_put_together() {
+        let read = |text: &str| read_chunks(&mut text.as_bytes()).map(|b| String::from_utf8(b).unwrap());
+        assert_eq!(read("4\r\nCGRM\r\n6;x=1\r\n works\r\n0\r\n\r\n").as_deref(), Some("CGRM works"));
+        assert_eq!(read("4\r\nCG"), None);
+        assert_eq!(read("FFFFFFFFFFFFFFFF\r\n"), None);
+        assert_eq!(read(""), None);
     }
 
     #[test]

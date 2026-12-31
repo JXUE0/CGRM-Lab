@@ -21,7 +21,7 @@ impl Default for EndpointConfig {
         Self {
             base_url: "http://127.0.0.1:1337/v1".into(),
             api_key: String::new(),
-            model: "qwen3.5-9b-generic-gpu".into(),
+            model: String::new(),
             temperature: 0.0,
         }
     }
@@ -73,12 +73,20 @@ fn build_probe_agent() -> ureq::Agent {
 }
 
 pub fn endpoint_url(base_url: &str, path: &str) -> String {
-    let base = base_url.trim().trim_end_matches('/');
-    let rel = if base.ends_with("/v1") && path.starts_with("/v1/") {
-        &path[3..]
+    // People paste an address as a program shows it: without http://, or with the whole route.
+    let mut base = base_url.trim().trim_end_matches('/');
+    for route in ["/chat/completions", "/models"] {
+        base = base.strip_suffix(route).unwrap_or(base);
+    }
+    let base = if base.contains("://") {
+        base.to_string()
     } else {
-        path
+        // A server at home has a port, and one on the internet gets the key only over https.
+        let host = base.split('/').next().unwrap_or("");
+        let scheme = if host.contains(':') || host.eq_ignore_ascii_case("localhost") { "http" } else { "https" };
+        format!("{scheme}://{base}")
     };
+    let rel = if base.ends_with("/v1") && path.starts_with("/v1/") { &path[3..] } else { path };
     format!("{base}{rel}")
 }
 
@@ -505,6 +513,15 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::thread;
+
+    #[test]
+    fn an_address_works_as_people_write_it() {
+        for written in ["http://localhost:11434", "http://localhost:11434/", "http://localhost:11434/v1", "http://localhost:11434/v1/", "localhost:11434", " http://localhost:11434/v1/chat/completions"] {
+            assert_eq!(endpoint_url(written, "/v1/models"), "http://localhost:11434/v1/models", "{written}");
+        }
+        assert_eq!(endpoint_url("api.openai.com/v1", "/v1/models"), "https://api.openai.com/v1/models");
+        assert_eq!(endpoint_url("https://opencode.ai/zen/v1", "/v1/chat/completions"), "https://opencode.ai/zen/v1/chat/completions");
+    }
 
     fn spawn_mock_server<H: Fn(String) -> String + Send + 'static>(handler: H) -> String {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

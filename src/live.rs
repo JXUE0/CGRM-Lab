@@ -46,6 +46,44 @@ fn is_right(q: &Value, command: &Value, result: &Value) -> bool {
     }
 }
 
+/// Everything that a person does with Ollama, against a real one that has no models yet.
+#[test]
+#[ignore]
+fn real_ollama() {
+    use crate::local_models::{find, pull, MODEL, OLLAMA};
+    use crate::proxy_bridge::{ProxyHandle, SharedProxyState};
+    use std::sync::RwLock;
+
+    let models = || find().into_iter().find(|f| f.name == "Ollama").map(|f| f.models);
+    assert_eq!(models(), Some(vec![]), "Ollama answers, and has no models");
+    let mut told = Vec::new();
+    pull(OLLAMA, MODEL, &AtomicBool::new(false), |done, all| told.push((done, all))).unwrap();
+    println!("PULL {} notes, the last one {:?}", told.len(), told.last());
+    assert_eq!(models(), Some(vec![MODEL.to_string()]));
+
+    // Another app, which speaks to Lab with an address of Ollama behind it
+    for address in ["http://localhost:11434", "127.0.0.1:11434/v1"] {
+        let endpoint = EndpointConfig { base_url: address.into(), model: MODEL.into(), ..Default::default() };
+        let state = Arc::new(RwLock::new(SharedProxyState { endpoint, toggles: ModuleToggles::default() }));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let mut lab = ProxyHandle::start(0, state, Arc::new(ModuleRegistry::default_scientific()), tx, None).unwrap();
+        let curl = |route: &str, more: &[&str]| {
+            let out = std::process::Command::new("curl").args(["-sS", "-i", "--max-time", "600"]).args(more).arg(format!("http://localhost:{}{route}", lab.port)).output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+            println!("PROXY {address} {route} {more:?}\n{text}\n");
+            text
+        };
+        assert!(curl("/v1/models?limit=20", &[]).contains(MODEL));
+        assert!(curl("/models", &[]).contains(MODEL));
+        let ask = |stream: bool| json!({"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "A capacitor of 47 uF is charged to 12 V. How much energy does it store?"}]}).to_string();
+        let whole = curl("/v1/chat/completions", &["-H", "Content-Type: application/json", "-d", &ask(false)]);
+        assert!(whole.contains("\"cgrm_used\":true") && whole.contains("3.38"), "the engine calculated it");
+        let pieces = curl("/chat/completions", &["-H", "Content-Type: application/json", "-H", "Transfer-Encoding: chunked", "-H", "Expect: 100-continue", "-d", &ask(true)]);
+        assert!(pieces.contains("text/event-stream") && pieces.contains("data: [DONE]") && pieces.contains("3.38"));
+        lab.stop();
+    }
+}
+
 #[test]
 #[ignore]
 fn real_model() {

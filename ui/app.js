@@ -16,6 +16,10 @@ const state = {
   backpacks: [],
   models: [],
   connection: "connecting",
+  configured: false, // whether somebody chose a model already
+  temporary: false, // whether this program is in a folder that will be deleted
+  found: null, // programs on this computer that run models: [{ name, base_url, models }]
+  download: null, // { done, all } in bytes
   proxy: { on: false, calls: 0, used: 0 },
   live: null, // { session, prompt, stage, text, off, picture }
   pictures: new Map(),
@@ -100,6 +104,7 @@ async function drawSheet(keepScroll = false) {
 
   if (!s || (!s.turns.length && !s.calculations?.length && !live)) {
     main.replaceChildren(start());
+    drawSetup();
     return;
   }
   const opened = await Promise.all(s.turns.map((_, i) => call("open_turn_cmd", { sessionId: s.id, turnIndex: i }).catch((e) => ({ error: String(e) }))));
@@ -118,7 +123,85 @@ function start() {
   const groups = ["answer", "proof", "figure"].map((kind) => h("section", h("h2", t(`kind_${kind}`)),
     state.examples.filter((e) => e.kind === kind).map((e) => h("button.example", { type: "button", onclick: () => ask(e.prompt[lang]) },
       e.title[lang], h("small", e.prompt[lang].replace(/\s+/g, " "))))));
-  return h("div.start", h("h1", t("startTitle")), h("p", t("startText")), h("div.examples", groups));
+  return h("div.start", h("h1", t("startTitle")), h("p", t("startText")), h("div", { id: "setup" }), h("div.examples", groups));
+}
+
+// ---------------------------------------------------------------- The first model
+
+const OFFERED = { name: "Qwen2.5 Coder 7B", size: "4.7 GB" };
+const gigas = (bytes) => (bytes / 1e9).toFixed(1);
+
+// What to do when no model answers. The window looks again by itself, so it draws only what changed.
+function drawSetup() {
+  const place = $("setup");
+  if (!place) return;
+  const { connection, found, download, temporary } = state;
+  const ready = (found || []).filter((s) => s.models.length);
+  const now = JSON.stringify([language(), temporary, download ? "download" : connection === "online" ? "" : [found, state.config.endpoint.base_url]]);
+  if (place.dataset.now !== now) {
+    place.dataset.now = now;
+    const button = (words, onclick, kind = "link") => h(`button.${kind}`, { type: "button", onclick: attempt(onclick) }, words);
+    const block = (title, ...content) => h("section.setup", h("h2", title), ...content);
+    const parts = [];
+    if (temporary) parts.push(block(t("temporary"), h("p", t("temporaryText")), h("div.buttons", button(t("saveProgram"), saveProgram, "main"))));
+    if (download) {
+      parts.push(block(t("downloading", OFFERED.name), h("progress", { id: "progress", max: 1 }), h("p.note", { id: "progressText" }), h("div.buttons", button(t("stop"), () => call("stop_download_cmd")))));
+    } else if (connection !== "online" && found) {
+      const own = h("p.note", t("ownServer"));
+      if (ready.length) {
+        parts.push(block(t("otherModel"), h("p", t("otherModelText", state.config.endpoint.base_url)),
+          h("div.buttons", ready.map((s, i) => button(t("useServer", s.name, s.models[0]), () => useModel(s), i ? "link" : "main"))), own));
+      } else if (found.length) {
+        parts.push(block(t("oneDownload"), h("p", t("oneDownloadText", OFFERED.name, OFFERED.size)), h("div.buttons", button(t("download", OFFERED.size), startDownload, "main")), own));
+      } else {
+        parts.push(block(t("needsModel"), h("p", t("needsModelText")),
+          h("ol", h("li", t("installOllama")), h("li", t("comeBack", OFFERED.size))),
+          h("div.buttons", button(t("openOllama"), () => call("open_ollama_page_cmd"), "main"), button(t("calculateNow"), () => calculate("m_e*c_0**2"))), own));
+      }
+    }
+    place.replaceChildren(...parts);
+  }
+  if (download && $("progress")) {
+    if (download.all) $("progress").value = download.done / download.all;
+    $("progressText").textContent = download.all ? t("downloaded", gigas(download.done), gigas(download.all)) : t("downloadStarts");
+  }
+}
+
+async function useModel({ base_url, models }) {
+  Object.assign(state.config.endpoint, { base_url, model: models[0], api_key: "" });
+  state.configured = true;
+  await call("save_app_config", { config: state.config });
+  await connect();
+}
+
+async function saveProgram() {
+  const r = await call("save_program_cmd");
+  if (!r.cancelled) notice(t("programSaved", r.path));
+}
+
+async function startDownload() {
+  state.download = { done: 0, all: 0 };
+  drawSetup();
+  await call("download_model_cmd");
+}
+
+async function lookForModels() {
+  const found = await call("find_servers_cmd").catch(() => []);
+  const ready = found.find((s) => s.models.length);
+  if (ready && !state.configured && state.connection !== "online") return useModel(ready);
+  state.found = found;
+  drawSetup();
+}
+
+// While nothing answers, the person may be installing or starting a program in another window.
+async function keepLooking() {
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 4000));
+    if (document.hidden || state.live || state.download || state.connection === "online") continue;
+    if ($("settings").open) continue;
+    await connect(state.config.endpoint, true);
+    if (state.connection !== "online") await attempt(lookForModels)();
+  }
 }
 
 function actionsOf(s, i) {
@@ -330,7 +413,7 @@ function grow() {
 }
 
 async function listen() {
-  const on = (name, work) => events?.listen(name, ({ payload }) => (state.live || name.startsWith("proxy") ? work(payload) : null));
+  const on = (name, work) => events?.listen(name, ({ payload }) => (state.live || !name.startsWith("turn") ? work(payload) : null));
   const set = (change) => (Object.assign(state.live, change), drawLive());
   await Promise.all([
     on("turn:stage", ({ key }) => set({ stage: key })),
@@ -338,6 +421,16 @@ async function listen() {
     on("turn:compare_delta", ({ is_on, text }) => set(is_on ? { text: state.live.text + text } : { off: state.live.off + text })),
     on("turn:live_picture", ({ data_url }) => set({ picture: data_url })),
     on("turn:done", finish),
+    on("model:progress", (now) => {
+      state.download = now;
+      drawSetup();
+    }),
+    on("model:done", attempt(async ({ error, endpoint }) => {
+      state.download = null;
+      if (error && error !== "cancelled") notice(error, true);
+      if (!error) await useModel({ base_url: endpoint.base_url, models: [endpoint.model] });
+      drawSetup();
+    })),
     on("proxy:telemetry", ({ cgrm_used }) => {
       state.proxy.calls += 1;
       state.proxy.used += cgrm_used ? 1 : 0;
@@ -355,20 +448,22 @@ function drawModel() {
   $("models").replaceChildren(...state.models.map((m) => h("option", { value: m })));
 }
 
-async function connect(endpoint = state.config.endpoint) {
-  state.connection = "connecting";
+async function connect(endpoint = state.config.endpoint, quiet = false) {
+  if (!quiet) state.connection = "connecting";
   drawModel();
   const r = await call("probe_llm", { endpoint }).catch((e) => ({ ok: false, error: String(e) }));
   state.connection = r.ok ? "online" : "offline";
   if (r.ok) state.models = r.models || [];
   if (r.ok && !state.config.endpoint.model && state.models.length) state.config.endpoint.model = state.models[0];
   drawModel();
+  drawSetup();
   return r;
 }
 
 const SERVERS = {
   "Foundry Local": "http://127.0.0.1:1337/v1",
   Ollama: "http://127.0.0.1:11434/v1",
+  "LM Studio": "http://127.0.0.1:1234/v1",
   "llama.cpp": "http://127.0.0.1:8080/v1",
   "OpenCode Zen": "https://opencode.ai/zen/v1",
   OpenAI: "https://api.openai.com/v1",
@@ -468,6 +563,7 @@ function wire() {
   };
   $("model").onclick = openSettings;
   $("openSettings").onclick = openSettings;
+  $("licenses").ontoggle = attempt(async () => ($("licensesText").textContent ||= await call("licenses_cmd")));
   $("closeSettings").onclick = () => $("settings").close();
   $("temperature").oninput = (e) => ($("temperatureText").textContent = Number(e.target.value).toFixed(2));
   $("test").onclick = async () => {
@@ -477,6 +573,7 @@ function wire() {
   };
   $("saveModel").onclick = attempt(async () => {
     state.config.endpoint = endpointOf();
+    state.configured = true;
     state.config.remember_api_key = $("remember").checked;
     await call("save_app_config", { config: state.config });
     $("settings").close();
@@ -517,14 +614,16 @@ async function init() {
   setWords();
   wire();
   const boot = await call("get_bootstrap");
-  Object.assign(state, { version: boot.version, config: boot.config, sessions: boot.sessions, examples: boot.examples, backpacks: boot.backpacks });
+  Object.assign(state, { version: boot.version, config: boot.config, sessions: boot.sessions, examples: boot.examples, backpacks: boot.backpacks, configured: boot.configured, temporary: boot.temporary });
   state.proxy.on = !!boot.proxy_running;
   state.current = state.sessions[0]?.id;
   await listen();
   drawBusy();
   await drawAll();
-  connect();
   $("question").focus();
+  await connect();
+  if (state.connection !== "online") await attempt(lookForModels)();
+  keepLooking();
 }
 
 init().catch((e) => notice(String(e?.message || e), true));

@@ -153,6 +153,17 @@ pub fn save_config_to(dir: &Path, cfg: &AppConfig) -> Result<(), String> {
     fs::write(dir.join("config.json"), json).map_err(|e| format!("Failed to write config: {e}"))
 }
 
+/// Whether the person, or Lab for them, already chose a model.
+pub fn has_config() -> bool {
+    app_data_dir().join("config.json").exists()
+}
+
+/// Programs that open a ZIP put its files in the temporary folder, and delete them afterwards.
+pub fn is_temporary(program: &Path) -> bool {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    real(program).starts_with(real(&env::temp_dir()))
+}
+
 pub fn load_config() -> AppConfig {
     load_config_from(&app_data_dir())
 }
