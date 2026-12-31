@@ -290,7 +290,7 @@ fn lex(cleaned: &str) -> Result<Vec<Tok>, String> {
                 toks.push(Tok::Op(c.to_string()));
                 i += 1;
             } else {
-                let words = if matches!(c, '"' | '\'') { " The code draws only shapes: put every text in the 'labels' field of the command." } else { "" };
+                let words = if matches!(c, '"' | '\'' | '[' | '{') { " The code draws only shapes: put every text in the 'labels' field of the command." } else { "" };
                 return Err(format!("Unexpected character '{c}' in canvas DSL.{words}"));
             }
         }
@@ -1910,6 +1910,12 @@ mod tests {
         ] {
             assert_eq!(drawn(&format!("{rad}{code}\n{grey}")).rgb, drawn(&format!("{rad}{same}{grey}")).rgb, "{code}");
         }
+    }
+
+    #[test]
+    fn labels_inside_the_code_are_told_where_to_go() {
+        let list = refused("r = 0; g = 0; b = 0; labels = [{text: \"Lens\", x: 0, y: 0}]");
+        assert!(list.contains("'labels' field"), "{list}");
     }
 
     #[test]
