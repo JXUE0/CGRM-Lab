@@ -10,6 +10,7 @@ const WORDS: &[&str] = &[
     "sound", "sonido", "audio", "melody", "melodía", "melodia", "chord", "acorde", "listen", "escuchar", "doppler",
     "beat frequency", "beats per second", "batido", "pulsaciones", "synth", "sintetiza", "musical", "música", "musica",
     "overtone", "armónico", "armonico", "tuning fork", "diapasón", "diapason", " tone ", " tono ", "440 hz", ".wav",
+    " sonar", "suene", "campana", "guitar", "piano", "violin", "violín",
 ];
 
 const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of these forms:

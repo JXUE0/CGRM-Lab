@@ -6,7 +6,7 @@ use std::time::Duration;
 use cgrm_3d::{build_scene, GeometryDiagnostics, Scene3DSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{four, with_numbers, Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
+use crate::backpack::{four, with_numbers, Answer, Backpack, Doubt, Field, Refusal, Table, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -79,7 +79,7 @@ impl Backpack for SolidPack {
         Duration::from_secs(30)
     }
 
-    fn doubt(&self, command: &Value, _: &Value, question: &str) -> Option<String> {
+    fn doubt(&self, command: &Value, _: &Value, question: &str) -> Option<Doubt> {
         doubt(command, question)
     }
 
@@ -156,7 +156,7 @@ impl Backpack for SolidPack {
 const TEXTS: &[&str] = &["op", "title", "name", "material", "axis", "color"];
 
 /// The engine measures any solid well, also one that isn't what the question describes.
-fn doubt(command: &Value, question: &str) -> Option<String> {
+fn doubt(command: &Value, question: &str) -> Option<Doubt> {
     const HOLLOW: &[&str] = &[
         "hole", "inner", "hollow", "wall", "tube", "ring", "bushing", "agujero", "taladro", "interior", "hueco", "hueca", "pared", "paredes", "tubo", "anillo", "casquillo",
     ];
@@ -168,13 +168,15 @@ fn doubt(command: &Value, question: &str) -> Option<String> {
     look(&command, &mut materials, &mut takes_out, &mut through);
 
     if let Some(hollow) = HOLLOW.iter().find(|w| word(w)).filter(|_| !takes_out) {
-        return Some(format!("The question has something hollow (\"{hollow}\"), and no \"subtract\" takes anything out: take the hole or the inside out of its piece."));
+        let text = format!("The question has something hollow (\"{hollow}\"), and no \"subtract\" takes anything out: take the hole or the inside out of its piece.");
+        return Some(Doubt { key: "doubt_hollow", text });
     }
     let named: Vec<&str> = NAMES.iter().filter(|(alias, _)| word(alias)).map(|(_, name)| *name).collect();
     if let Some(wrong) = materials.iter().find(|m| !named.is_empty() && !named.contains(&m.as_str())) {
-        return Some(format!("The material {wrong} is not in the question, which says {}.", named.join(", ")));
+        let text = format!("The material {wrong} is not in the question, which says {}.", named.join(", "));
+        return Some(Doubt { key: "doubt_material", text });
     }
-    through
+    through.map(|text| Doubt { key: "doubt_halfway", text })
 }
 
 /// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.
@@ -203,7 +205,7 @@ fn stops_halfway(children: &Value) -> Option<String> {
     };
     let (piece, holes) = children.as_array()?.split_first()?;
     let (bottom, top) = ends(piece)?;
-    holes.iter().filter(|h| h["op"] == "cylinder").find_map(|h| {
+    holes.iter().filter(|h| h["op"] == "cylinder" || h["op"] == "box").find_map(|h| {
         let (from, to) = ends(h)?;
         let inside = |y: f64| y > bottom + 1e-6 && y < top - 1e-6;
         (inside(from) != inside(to)).then(|| {
@@ -407,9 +409,9 @@ mod tests {
         let tube = "A brass tube of 30 mm outside, 20 mm inside and 40 mm long. What does it weigh?";
         let cylinder = |d: f64, h: f64, y: f64| json!({"op": "cylinder", "diameter": d, "height": h, "translate": [0, y, 0]});
         let minus = |hole: Value| json!({"op": "subtract", "children": [cylinder(30.0, 40.0, 0.0), hole]});
-        assert!(of(cylinder(30.0, 40.0, 0.0), "brass", tube).unwrap().contains("hollow"));
-        assert!(of(minus(cylinder(20.0, 40.0, 0.0)), "aluminum_6061", tube).unwrap().contains("says brass"));
-        assert!(of(minus(cylinder(20.0, 40.0, 20.0)), "brass", tube).unwrap().contains("doesn't go through"));
+        assert!(of(cylinder(30.0, 40.0, 0.0), "brass", tube).unwrap().text.contains("hollow"));
+        assert!(of(minus(cylinder(20.0, 40.0, 0.0)), "aluminum_6061", tube).unwrap().text.contains("says brass"));
+        assert!(of(minus(cylinder(20.0, 40.0, 20.0)), "brass", tube).unwrap().text.contains("doesn't go through"));
         assert_eq!(of(minus(cylinder(20.0, 40.0, 0.0)), "brass", tube), None);
         assert_eq!(of(minus(cylinder(20.0, 50.0, 0.0)), "latón", tube), None);
         assert_eq!(of(minus(cylinder(20.0, 30.0, 0.0)), "brass", tube), None, "an inside closed on both ends is hollow too");

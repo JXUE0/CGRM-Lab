@@ -93,13 +93,36 @@ fn names_a_field(text: &str) -> bool {
     end.is_some_and(|(i, _)| text[i + 1..].trim_start().starts_with(':'))
 }
 
-/// Closes what was left open and drops what closes nothing. Only brackets change, and never inside a text. `missing` says
-/// what to do with one that doesn't close the last: put the ones that it skips, or drop it.
+/// Closes what was left open and drops what closes nothing. Only brackets and the quotes of a field's name change, and
+/// never inside a text. `missing` says what to do with a bracket that doesn't close the last one: put the ones that it
+/// skips, or drop it.
 fn mend(text: &str, whole: bool, missing: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 4);
     let mut open: Vec<char> = Vec::new();
     let (mut in_text, mut escaped) = (false, false);
+    let mut bare = 0;
     for (i, c) in text.char_indices() {
+        if bare > 0 {
+            bare -= 1;
+            if bare == 0 {
+                out.push(c);
+                out.push('"');
+                continue;
+            }
+        } else if !in_text {
+            // {x: 1} for {"x": 1}
+            let name = text[i..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').count();
+            let starts = c.is_ascii_alphabetic() && open.last() == Some(&'}') && out.trim_end().ends_with(['{', ',']);
+            if starts && text[i + name..].trim_start().starts_with(':') {
+                out.push('"');
+                out.push(c);
+                bare = name - 1;
+                if bare == 0 {
+                    out.push('"');
+                }
+                continue;
+            }
+        }
         if in_text {
             in_text = escaped || c != '"';
             escaped = c == '\\' && !escaped;
@@ -184,6 +207,13 @@ mod tests {
         let text = r#"[{"op":"solid","parts":[{"name":"a","root":{"op":"box"}},"name":"b","root":{"op":"sphere"}}]}]}]"#;
         let read = read(text, true).unwrap();
         assert_eq!(read.commands, [json!({"op":"solid","parts":[{"name":"a","root":{"op":"box"}},{"name":"b","root":{"op":"sphere"}}]})]);
+    }
+
+    #[test]
+    fn a_name_without_quotes_gets_them() {
+        let text = r##"[{"op":"canvas","code":"r=1, g:2","labels":[{"text":"A, b:","x":0.1,y:0.05,color:"#FF0000", scale : 1.0}]}]"##;
+        let read = read(text, true).unwrap();
+        assert_eq!(read.commands, [json!({"op":"canvas","code":"r=1, g:2","labels":[{"text":"A, b:","x":0.1,"y":0.05,"color":"#FF0000","scale":1.0}]})]);
     }
 
     #[test]

@@ -4,6 +4,7 @@ use cgrm::guide::{needs_data_tools, COMMANDS, DATA_COMMANDS, EXAMPLE};
 use cgrm::proxy::needs_cgrm_backpack;
 use serde_json::{json, Value};
 
+use crate::backpack::Doubt;
 use crate::coprocessor::{Coprocessor, TurnContext};
 
 /// Mistakes that small models make when they write commands.
@@ -93,13 +94,14 @@ impl Coprocessor for CgrmSciModule {
     }
 
     /// "distance/time*1000/3600", when the engine has converted the units already.
-    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<String> {
+    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
         const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000"];
         let code = command["code"].as_str().filter(|_| result["unit"].is_string())?;
         let factor = code
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
             .find(|n| FACTORS.contains(n) && !question.contains(*n))?;
-        Some(format!("The formula has {factor}, which I didn't give. CGRM converts every unit by itself, so a conversion factor makes the result wrong: write the formula without it."))
+        let text = format!("The formula has {factor}, which I didn't give. CGRM converts every unit by itself, so a conversion factor makes the result wrong: write the formula without it.");
+        Some(Doubt { key: "doubt_factor", text })
     }
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {

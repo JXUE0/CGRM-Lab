@@ -137,6 +137,11 @@ fn for_the_model(results: &[Value]) -> String {
     json!(results).to_string()
 }
 
+/// For the explanation of a result that Lab still doubts.
+fn still_doubtful(why: Option<&str>) -> String {
+    why.map_or(String::new(), |why| format!(" One doubt is left: {why} Unless it is mistaken, start by telling me that the result may not be what I asked for, and why."))
+}
+
 /// What a question asked to make and no command made. Small models calculate and forget the drawing.
 fn not_made(active: &[&'static str], used: &[&'static str], prompt: &str) -> Option<&'static str> {
     [("canvas", "drawing"), ("audio", "sound"), ("solid", "3D solid")]
@@ -373,6 +378,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // How much of the conversation holds before the first commands that failed.
     let mut sound = conv.len();
     let mut reminded = false;
+    // The doubt about the last commands, and the one that the model was already asked about.
+    let mut doubt: Option<String> = None;
     let mut doubted: Option<String> = None;
     let mut again = cfg.clone();
     for round in 1..=MAX_TOOL_ROUNDS {
@@ -444,7 +451,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             }
         };
         if written.iter().any(|w| w.mended) {
-            let note = "Lab closed the brackets that the model left open in its commands".to_string();
+            let note = "Lab mended the brackets or quotes that the model missed in its commands".to_string();
             turn.process_log.push(note.clone());
             on_event(ProgressEvent::ProcessStep(note));
         }
@@ -460,7 +467,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             });
             conv.push(ChatMsg {
                 role: "user".into(),
-                content: "Then write the answer now, in the SAME language as my question, with the results above if there are any. Do NOT emit tags or commands.".into(),
+                content: "Then write the answer now, in the SAME language as my question, with the results above if there are any. Do NOT emit tags or commands.".to_string() + &still_doubtful(doubt.as_deref()),
             });
             break;
         }
@@ -576,10 +583,13 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             });
             break;
         }
-        let asked_again = turn.trace.last().filter(|_| round < MAX_TOOL_ROUNDS).and_then(|step| {
-            step.commands.iter().zip(&step.results).find_map(|(c, r)| registry.doubt(c, r, &question))
+        doubt = turn.trace.last().and_then(|step| {
+            if step.commands.iter().all(|c| c["op"] == "assert") {
+                return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
+            }
+            step.commands.iter().zip(&step.results).find_map(|(c, r)| registry.doubt(c, r, &question)).map(|d| d.text)
         });
-        if let Some(why) = asked_again.filter(|why| doubted.as_ref() != Some(why)) {
+        if let Some(why) = doubt.clone().filter(|_| doubt != doubted && round < MAX_TOOL_ROUNDS) {
             doubted = Some(why.clone());
             let note = format!("Lab doubts a command and asks the model again: {why}");
             turn.process_log.push(note.clone());
@@ -604,7 +614,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags."
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}",
+                    still_doubtful(doubt.as_deref())
                 ),
             });
             break;
@@ -924,7 +935,7 @@ mod tests {
         let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("second chance");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["logic".into()]));
         assert_eq!((out.rounds, out.reply.as_str()), (3, "A is a knight and B a knave."));
-        assert!(out.process_log.iter().any(|l| l.contains("closed the brackets")));
+        assert!(out.process_log.iter().any(|l| l.contains("mended the brackets")));
         let sent = reqs.lock().unwrap();
         assert!(sent[1].contains("There is no command in it") && !sent[1].contains("A is a knave and B is a knight") && sent[1].contains("\"temperature\":0.5"));
     }
@@ -940,6 +951,20 @@ mod tests {
         assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap().round(), 20.0);
         assert_eq!((out.trace[0].results[2]["code"].as_str(), out.trace[1].results[2]["ok"].as_bool()), (Some("REPLACED"), Some(true)));
         assert!(reqs.lock().unwrap()[1].contains("The formula has 1000"));
+    }
+
+    #[test]
+    fn a_doubt_that_the_model_leaves_reaches_the_person() {
+        let box_only = r#"<cgrm>[{"op":"solid","material":"pla","root":{"op":"box","size":[50,20,30]}}]</cgrm>"#;
+        let (base, reqs) = spawn_scripted_server(vec![(false, box_only.into(), 60, 40), (false, "<cgrm>[]</cgrm>".into(), 90, 4), (true, "30 cm3.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "A closed 3D printed PLA box of 50 x 30 x 20 mm has walls of 2 mm. How much plastic does it need?";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("box");
+        assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
+        let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
+        assert_eq!(sheet.doubts, ["doubt_hollow"]);
     }
 
     #[test]

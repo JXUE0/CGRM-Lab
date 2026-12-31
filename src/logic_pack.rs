@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use cgrm_logic::{solve_logic, LogicOutcome, LogicReport, LogicSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{with_numbers, Answer, Backpack, Field, Refusal, Step, Table, Tone, Values, View};
+use crate::backpack::{with_numbers, Answer, Backpack, Doubt, Field, Refusal, Step, Table, Tone, Values, View};
 
 struct Form {
     op: &'static str,
@@ -135,7 +135,7 @@ const FORMS: &[Form] = &[
         op: "hoare",
         keys: &["inputs", "requires", "program", "ensures", "max_loop_iters", "max_states"],
         inside: "hoare",
-        when: "does a small whole-number program keep its promises for every input in a range. Use old_x and result in ensures",
+        when: "does a small whole-number program keep its promises for every input in a range. Use old_x and result in ensures. Even is result % 2 == 0",
         question: "For every whole n from 1 to 20, does this give at most 9 and less than n? let k = n - 1; if (k > 9) { k = 9; } return k;",
         usage: r#"{"op":"hoare","inputs":{"n":[1,20]},"program":"let k = n - 1; if (k > 9) { k = 9; } return k;","ensures":["result <= 9","result < old_n"]}"#,
         words: &[
@@ -204,9 +204,10 @@ impl Backpack for LogicPack {
         forms.iter().take(EXAMPLES).map(|f| (f.question, f.usage)).collect()
     }
 
-    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<String> {
+    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<Doubt> {
         let names = result["check_the_names"].as_str()?;
-        Some(format!("A rule or the query uses something that no fact or rule gives, so nothing can follow from it: {names} Add the rule that is missing."))
+        let text = format!("A rule or the query uses something that no fact or rule gives, so nothing can follow from it: {names} Add the rule that is missing.");
+        Some(Doubt { key: "doubt_names", text })
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {

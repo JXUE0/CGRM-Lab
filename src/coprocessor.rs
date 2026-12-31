@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::audio_pack::AudioPack;
-use crate::backpack::{PackModule, View};
+use crate::backpack::{Doubt, PackModule, View};
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
 use crate::logic_pack::LogicPack;
@@ -92,9 +92,8 @@ pub trait Coprocessor: Send + Sync {
         Vec::new()
     }
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
-    /// Why a command that worked may not be what the question asks for, in words for the model. The engine is right about
-    /// the command, so nobody else would tell.
-    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<String> {
+    /// Why a command that worked may not be what the question asks for.
+    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<Doubt> {
         None
     }
 }
@@ -152,6 +151,9 @@ impl Coprocessor for CgrmCanvasModule {
         if cmd["code"].as_str().is_some_and(|c| c.contains("curve(") || c.contains("plot(")) {
             let mut figure = cmd.clone();
             figure["op"] = json!("figure");
+            if let Some(fields) = figure.as_object_mut() {
+                fields.remove("labels");
+            }
             return Some(draw_figure(ctx, &figure));
         }
         let Some(code) = cmd.get("code").and_then(|v| v.as_str()).map(str::trim) else {
@@ -342,7 +344,7 @@ impl ModuleRegistry {
         )
     }
 
-    pub fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<String> {
+    pub fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
         let op = command["op"].as_str().filter(|_| result["ok"] == true)?;
         self.modules.iter().find(|m| m.ops().contains(&op))?.doubt(command, result, question)
     }

@@ -109,6 +109,15 @@ pub struct Refusal {
     pub usage: Option<&'static str>,
 }
 
+/// Why a command that worked may not be what the question asks for.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Doubt {
+    /// A key that the window translates.
+    pub key: &'static str,
+    /// The same for the model, with what to do about it.
+    pub text: String,
+}
+
 pub trait Backpack: Send + Sync {
     fn id(&self) -> &'static str;
     fn name(&self) -> &'static str;
@@ -121,8 +130,8 @@ pub trait Backpack: Send + Sync {
         Vec::new()
     }
     fn run(&self, command: &Value) -> Result<Answer, Refusal>;
-    /// Why a command that worked may not be what the question asks for, in words for the model.
-    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<String> {
+    /// The engine is right about the command, so nobody else would tell that it isn't the question.
+    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<Doubt> {
         None
     }
     fn time_limit(&self) -> Duration {
@@ -215,7 +224,7 @@ impl Coprocessor for PackModule {
         self.0.examples(prompt)
     }
 
-    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<String> {
+    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
         self.0.doubt(command, result, question)
     }
 

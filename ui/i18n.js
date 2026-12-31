@@ -206,6 +206,12 @@ const WORDS = {
 
   // Sounds, solids and pictures
   warnings: ["Before you use it", "Antes de usarlo"],
+  doubts: ["This may not be your question", "Puede que esto no sea tu pregunta"],
+  doubt_hollow: ["You ask about something hollow, and the model took nothing out of the piece.", "Preguntas por algo hueco, y el modelo no quitó nada de la pieza."],
+  doubt_material: ["The model used a material that your question doesn't say.", "El modelo usó un material que tu pregunta no dice."],
+  doubt_halfway: ["A hole stops inside the piece and doesn't go through.", "Un agujero se queda dentro de la pieza y no la atraviesa."],
+  doubt_names: ["A rule uses something that no fact gives, so nothing can follow from it.", "Una regla usa algo que ningún hecho da, así que de ella no puede salir nada."],
+  doubt_factor: ["The formula converts units by hand, and CGRM already does it. Check the result.", "La fórmula convierte unidades a mano, y CGRM ya lo hace. Comprueba el resultado."],
   files: ["Files", "Archivos"],
   title_audio: ["Notes and formulas", "Notas y fórmulas"],
   note_audio: ["Change them and the sound is made again, without the model.", "Cámbialas y el sonido se hace otra vez, sin el modelo."],
