@@ -84,6 +84,11 @@ SCRIPT.push(
     ],
     reply: "The plate weighs what the sheet says. The five holes go through it, so what they take out is their area by the 8 mm of thickness.",
   },
+  {
+    about: "tile",
+    commands: [{ op: "assert", s: "x", r: "v", o: 0, err: 0.5, unit: "mm" }, { op: "eval", code: "x**2" }],
+    reply: "The square of the gap is close to zero, and its margin is not an exact one.",
+  },
   { about: "disc", commands: [], reply: "There is one red disc in the center of a white ground." }
 );
 
@@ -335,6 +340,15 @@ try {
   assert.match(requests.at(-1).at(-1).content, /<picture>.*circle_disc/s, "the model gets the reading");
   await look("13-picture");
 
+  // A margin that is not exact, because the formula bends inside it
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await type("#question", "A tile is out of place by x = 0 +/- 0.5 mm. Calculate the square of x.");
+  await click("#ask", "Ask");
+  await answered("the square");
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
+  await look("14-approximate");
+
   // With and without CGRM
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
@@ -347,7 +361,7 @@ try {
   await look("7-comparison");
 
   // The list, a sheet of before, and the settings
-  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 7);
+  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 8);
   await click("#sheets .open", "I timed one swing");
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");
