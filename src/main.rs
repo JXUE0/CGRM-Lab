@@ -43,7 +43,7 @@ use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEve
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
 use crate::storage::{
-    delete_session, has_config, is_temporary, load_config, load_sessions, save_config, save_session, AppConfig, ChatSession,
+    delete_session, is_temporary, load_config, load_sessions, save_config, save_session, AppConfig, ChatSession,
     StoredTurn,
 };
 
@@ -169,7 +169,6 @@ fn get_bootstrap(state: State<'_, AppState>) -> Value {
         "examples": EXAMPLES,
         "backpacks": backpacks,
         "proxy_running": proxy_running,
-        "configured": has_config(),
         "temporary": std::env::current_exe().is_ok_and(|p| is_temporary(&p)),
     })
 }
@@ -178,6 +177,12 @@ fn get_bootstrap(state: State<'_, AppState>) -> Value {
 #[tauri::command]
 async fn find_servers_cmd() -> Vec<local_models::Found> {
     tauri::async_runtime::spawn_blocking(local_models::find).await.unwrap_or_default()
+}
+
+/// Whether this model really answers.
+#[tauri::command]
+async fn try_model_cmd(endpoint: EndpointConfig) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || local_models::try_model(&endpoint)).await.map_err(|e| e.to_string())?
 }
 
 /// Downloads the model that Lab offers. Only a button of the person does it.
@@ -260,11 +265,14 @@ async fn probe_llm(endpoint: EndpointConfig) -> Value {
         .map_err(|e| format!("Join error: {e}"))
         .and_then(|r| r);
     match res {
-        Ok((models, latency_ms)) => json!({
+        Ok((mut models, latency_ms)) => {
+            models.retain(|m| local_models::can_answer(m));
+            json!({
             "ok": true,
             "models": models,
             "latency_ms": (latency_ms * 10.0).round() / 10.0,
-        }),
+            })
+        }
         Err(err) => json!({
             "ok": false,
             "error": err,
@@ -625,6 +633,9 @@ fn send_turn_cmd(
     }
     let session = session_copy(&state, &session_id)?;
     let cfg = state.config.lock().unwrap().clone();
+    if cfg.endpoint.model.trim().is_empty() {
+        return Err(local_models::NO_MODEL.into());
+    }
     let cancel = next_cancel_flag(&state);
     let registry = Arc::clone(&state.registry);
     let given: Vec<Value> = picture.into_iter().collect();
@@ -679,6 +690,9 @@ fn send_turn_cmd(
 fn rewrite_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<(), String> {
     let session = session_copy(&state, &session_id)?;
     let cfg = state.config.lock().unwrap().clone();
+    if cfg.endpoint.model.trim().is_empty() {
+        return Err(local_models::NO_MODEL.into());
+    }
     let cancel = next_cancel_flag(&state);
     let registry = Arc::clone(&state.registry);
 
@@ -735,6 +749,7 @@ fn main() {
             get_bootstrap,
             probe_llm,
             find_servers_cmd,
+            try_model_cmd,
             download_model_cmd,
             stop_download_cmd,
             open_ollama_page_cmd,

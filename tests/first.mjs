@@ -15,6 +15,7 @@ let models = null;
 const asked = [];
 const ollama = createServer((req, res) => {
   asked.push(req.url);
+  if (req.url === "/") return res.end("Ollama is running");
   if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: models }));
   let body = "";
   req.on("data", (d) => (body += d));
@@ -40,6 +41,31 @@ const ollama = createServer((req, res) => {
   });
 });
 
+// A program that lists a hundred models, those of the cloud among them, and answers only with the one that is running.
+let listed = [];
+const running = "qwen3.5-9b-generic-gpu";
+const sent = [];
+const catalogue = createServer((req, res) => {
+  res.setHeader("Content-Type", "application/json");
+  if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model" })) }));
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    if (req.url !== "/v1/chat/completions") return res.writeHead(404).end("{}");
+    const { model, messages, stream } = JSON.parse(body);
+    sent.push(model);
+    if (model !== running) {
+      const error = { code: "model_not_found", message: `No running session found for model '${model}'`, param: "model", type: "invalid_request_error" };
+      return res.writeHead(404).end(JSON.stringify({ error }));
+    }
+    if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
+    const first = !messages.at(-1).content.includes("<res>");
+    const text = first ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "The street can be wet for another reason.";
+    res.setHeader("Content-Type", "text/event-stream");
+    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
+  });
+});
+
 // WinRAR puts a program in a folder like this one, and deletes it when WinRAR closes.
 const unpacked = mkdtempSync(join(tmpdir(), "Rar$EXa"));
 const program = join(unpacked, basename(exe));
@@ -50,7 +76,7 @@ const ended = (app) => new Promise((done) => (app.exitCode === null ? app.once("
 const broken = [];
 let app = open(program, home);
 try {
-  let { evaluate, until, look, click, problems } = await drive(shots, broken);
+  let { evaluate, until, look, click, type, problems } = await drive(shots, broken);
   const page = () => evaluate("document.querySelector('#main').innerText");
 
   await until("what to do without a model", "document.querySelector('#setup')?.innerText.includes('Lab needs a model')");
@@ -103,10 +129,80 @@ try {
   await until("the same model", "document.querySelector('#model').className === 'online'");
   assert.doesNotMatch(await page(), /Save this program first/, "this copy is in a place of its own");
   assert.deepEqual(problems, []);
+  app.kill();
+  await ended(app);
+  await new Promise((done) => (ollama.close(done), ollama.closeAllConnections()));
+  await pause(2000);
+
+  // Another person, with one model in a program on another port, and nothing saved
+  const answered = "document.querySelector('#main .result')?.innerText.includes(\"It doesn't follow\") && !document.querySelector('#live')";
+  const online = `document.querySelector('#model').className === 'online' && document.querySelector('#modelText').textContent === '${running}'`;
+  listed = ["text-embedding-3-small", running];
+  await new Promise((done) => catalogue.listen(1337, "127.0.0.1", done));
+  app = open(exe, mkdtempSync(join(tmpdir(), "home-")));
+  ({ evaluate, until, look, click, problems } = await drive(shots, broken));
+  await until("the only model", online);
+  await click(".example", "Did it rain?");
+  await until("the answer of the only model", answered);
+  assert.deepEqual([...new Set(sent)], [running], "the question goes to the model that the window shows");
+  assert.deepEqual(problems, []);
+  app.kill();
+  await ended(app);
+  await pause(2000);
+
+  // And another one, with a hundred and three
+  listed = [...Array.from({ length: 101 }, (_, i) => `vendor-${i}/some-model-${i}`), running, "vendor/last-model"];
+  sent.length = 0;
+  const third = mkdtempSync(join(tmpdir(), "home-"));
+  app = open(exe, third);
+  ({ evaluate, until, look, click, type, problems } = await drive(shots, broken));
+  await until("the choice", "document.querySelector('#setup')?.innerText.includes('Choose your model')");
+  assert.equal(await evaluate("document.querySelector('#modelText').textContent"), "Choose a model", "no name that nobody chose");
+  assert.match(await page(), /103 models/);
+  assert.equal(await evaluate("document.querySelector('.models button').innerText.split('\\n')[0]"), running, "a model that was tried goes first");
+  await look("23-choose");
+  await click(".example", "Did it rain?");
+  await until("what is missing", "document.querySelector('#notice').innerText.includes('Choose a model first')");
+  assert.deepEqual(sent, [], "nothing is asked without a model");
+  assert.match(await evaluate("document.querySelector('#question').value"), /it rains/, "the question is not lost");
+
+  await type("#setup input[type=search]", "last");
+  assert.equal(await evaluate("document.querySelectorAll('.models button').length"), 1);
+  await click(".models button", "vendor/last-model");
+  await until("that it isn't running", "document.querySelector('#setup .no')?.innerText.includes(\"it isn't running\")");
+  assert.doesNotMatch(await evaluate("document.body.innerText"), /model_not_found|HTTP|\{/, "no code for the person to read");
+  await look("24-not-running");
+  await type("#setup input[type=search]", "");
+  await click(".models button", running);
+  await until("the model that runs", online);
+  assert.equal(JSON.parse(readFileSync(join(third, "cgrm-lab", "config.json"), "utf8")).endpoint.model, running);
+  await click("#ask", "Ask");
+  await until("the answer", answered);
+  assert.deepEqual(sent.slice(0, 2), ["vendor/last-model", running]);
+
+  // The model stops while the person works
+  await evaluate("document.querySelector('#openSettings').click()");
+  await until("the list in the settings", "document.querySelectorAll('#modelList .models button').length === 103");
+  await look("25-settings-models");
+  await click("#modelList .models button", "vendor-7/some-model-7");
+  await click("#test", "Test");
+  await until("the test of that model", "document.querySelector('#testResult').innerText.includes(\"it isn't running\")");
+  await click("#saveModel", "Save");
+  await pause(500);
+  await type("#question", "Does it follow that it rained?");
+  await click("#ask", "Ask");
+  await until("the way out", "!document.querySelector('#notice').hidden && document.querySelector('#notice').innerText.includes('Choose another model')");
+  console.log(await evaluate("document.querySelector('#notice').innerText"));
+  assert.match(await evaluate("document.querySelector('#question').value"), /Does it follow/);
+  await look("26-error");
+  await click("#notice button", "Choose another model");
+  assert.ok(await evaluate("document.querySelector('#settings').open"));
+  assert.deepEqual(problems, []);
   assert.deepEqual(broken, [], "something looks broken");
   console.log("The first time works.");
 } finally {
   if (broken.length) console.log(`Looks broken:\n${broken.join("\n")}`);
   app.kill();
   ollama.close();
+  catalogue.close();
 }

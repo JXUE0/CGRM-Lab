@@ -23,7 +23,7 @@ This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is
 
 1. **Download** `CGRM-Lab.exe` and open it. It is one file, with nothing to unpack or install.
 2. **The first time**, Windows may say that it protected your PC, because the program isn't signed yet. Press **More info** and then **Run anyway**.
-3. **Your model.** Lab looks for one on your computer and uses it. If there is none, it tells you what to install, and a button downloads a good one of 4.7 GB.
+3. **Your model.** Lab looks for the ones on your computer. If there are several, you press the one to use, and Lab checks that it answers. If there is none, it tells you what to install, and a button downloads a good one of 4.7 GB.
 
 Then press one of the eight examples. Your question becomes a sheet with the result, the data that you can change, and the explanation of the model.
 
@@ -32,7 +32,8 @@ You need Windows 10 or 11, and about 8 GB of memory for the model. With no model
 <details>
 <summary><strong>If something doesn't go as it says here</strong></summary>
 
-- **No model answers.** Open the program that runs it, such as Ollama. Lab looks again by itself. For a server with another address or a key, use **Settings**.
+- **No model answers.** Open the program that runs it, such as Ollama, and start its server there. Lab looks again by itself. For a server with another address or a key, use **Settings**.
+- **A model is in the list and doesn't answer.** Some programs list models that are not running, or that are in the cloud. Start yours in that program, or press another one.
 - **The model forgets the start of a long sheet.** Ollama keeps 4,096 tokens on most computers. Raise **Context length** in the settings of Ollama, or start a new sheet.
 - **You opened it from inside a ZIP.** It works, and your sheets are kept, but that folder gets deleted. Lab offers to save the program in another place.
 - **Another app has to use CGRM.** In **Settings**, start the address for other apps, and put it where that app asks for an OpenAI address.
@@ -41,7 +42,7 @@ Your sheets and settings are in `%APPDATA%\cgrm-lab`, on your computer.
 
 </details>
 
-It works with any server that speaks the OpenAI API: Ollama, LM Studio, Foundry Local, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
+It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Atomic Chat, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
 
 ---
 

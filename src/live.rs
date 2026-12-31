@@ -54,7 +54,7 @@ fn real_ollama() {
     use crate::proxy_bridge::{ProxyHandle, SharedProxyState};
     use std::sync::RwLock;
 
-    let models = || find().into_iter().find(|f| f.name == "Ollama").map(|f| f.models);
+    let models = || find().into_iter().find(|f| f.ollama).map(|f| f.models);
     assert_eq!(models(), Some(vec![]), "Ollama answers, and has no models");
     let mut told = Vec::new();
     pull(OLLAMA, MODEL, &AtomicBool::new(false), |done, all| told.push((done, all))).unwrap();

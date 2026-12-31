@@ -19,7 +19,7 @@ pub struct EndpointConfig {
 impl Default for EndpointConfig {
     fn default() -> Self {
         Self {
-            base_url: "http://127.0.0.1:1337/v1".into(),
+            base_url: "http://127.0.0.1:11434/v1".into(),
             api_key: String::new(),
             model: String::new(),
             temperature: 0.0,
@@ -135,7 +135,10 @@ pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
     if !cfg.api_key.trim().is_empty() {
         req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
     }
-    let resp = req.call().map_err(|e| format!("Failed to fetch models from {url}: {e}"))?;
+    let resp = req.call().map_err(|e| match e {
+        ureq::Error::Status(code, r) => format!("HTTP {code} from {url}: {}", r.into_string().unwrap_or_default()),
+        e => format!("Network error calling {url}: {e}"),
+    })?;
     let val: Value = resp.into_json().map_err(|e| format!("Invalid /models JSON: {e}"))?;
     let mut models = Vec::new();
     if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
@@ -148,7 +151,6 @@ pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
     Ok(models)
 }
 
-#[allow(dead_code)]
 pub fn chat_completion(
     cfg: &EndpointConfig,
     messages: &[ChatMsg],

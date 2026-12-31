@@ -43,9 +43,33 @@ const WORDS = {
   downloading: ["Downloading {0}", "Descargando {0}"],
   downloadStarts: ["Starting", "Empezando"],
   downloaded: ["{0} of {1} GB. If you stop, it goes on later from there.", "{0} de {1} GB. Si paras, luego sigue desde ahí."],
+  chooseModel: ["Choose your model", "Elige tu modelo"],
+  chooseModelText: [
+    "Lab found {0} on this computer. Press one, and Lab checks that it answers. If your program also offers models of the cloud, they are in the list too and may cost money.",
+    "Lab encontró {0} en este ordenador. Pulsa uno y Lab comprueba que contesta. Si tu programa también ofrece modelos de la nube, salen en la lista y pueden costar dinero.",
+  ],
+  chooseFirst: ["Choose a model first.", "Primero elige un modelo."],
+  findModel: ["Search for a model", "Buscar un modelo"],
+  noSuchModel: ["No model has that name.", "Ningún modelo se llama así."],
+  tried: ["Tried with Lab", "Probado con Lab"],
+  trying: ["Checking that {0} answers. The first time it can take a minute.", "Comprobando que {0} contesta. La primera vez puede tardar un minuto."],
+  refused: ["{0} doesn't answer. {1}", "{0} no contesta. {1}"],
+  changeModel: ["Choose another model", "Elegir otro modelo"],
+  e_model: [
+    "It is in the list of {0}, but it isn't running. Start it in the program where you have it, or choose another one.",
+    "Está en la lista de {0}, pero no está en marcha. Ábrelo en el programa donde lo tienes o elige otro.",
+  ],
+  e_nothing: ["Nothing answers at {0}. Open the program that runs your model.", "Nada contesta en {0}. Abre el programa que hace funcionar tu modelo."],
+  e_slow: ["The model took more than two minutes without a word. It may be too big for this computer.", "El modelo tardó más de dos minutos sin decir nada. Puede ser demasiado grande para este ordenador."],
+  e_cut: ["The model stopped in the middle of its answer. Ask again.", "El modelo se cortó a media respuesta. Pregunta otra vez."],
+  e_key: ["{0} asks for an API key, or doesn't accept the one in Settings.", "{0} pide una clave de API o no acepta la que hay en Ajustes."],
+  e_limit: ["The server of the model says that you reached a limit. {0}", "El servidor del modelo dice que llegaste a un límite. {0}"],
+  e_long: ["The question is too long for this model. Start a new sheet, or raise its context length.", "La pregunta es demasiado larga para este modelo. Empieza una hoja nueva o amplía su contexto."],
+  e_other: ["{0} answered with the error {1}. {2}", "{0} contestó con el error {1}. {2}"],
+  models_1: ["one model", "un modelo"],
+  models_n: ["{0} models", "{0} modelos"],
   otherModel: ["Your model doesn't answer", "Tu modelo no contesta"],
-  otherModelText: ["Nothing answers at {0}. This other model is on this computer:", "Nada contesta en {0}. En este ordenador hay otro modelo:"],
-  useServer: ["Use {1}, in {0}", "Usar {1}, en {0}"],
+  otherModelText: ["Nothing answers at {0}. Open its program, or choose another model of this computer:", "Nada contesta en {0}. Abre su programa o elige otro modelo de este ordenador:"],
   temporary: ["Save this program first", "Primero guarda este programa"],
   temporaryText: [
     "It is open from inside a ZIP or a temporary folder, which gets deleted. Lab works and your sheets are kept, but to open it again you need the program in a place of yours.",
@@ -338,8 +362,8 @@ const WORDS = {
   rememberKey: ["Keep the key on this computer", "Guardar la clave en este ordenador"],
   temperature: ["Temperature", "Temperatura"],
   test: ["Test the connection", "Probar la conexión"],
-  testOk: ["Connected in {0} ms. Models found: {1}.", "Conectado en {0} ms. Modelos encontrados: {1}."],
-  testBad: ["No connection: {0}", "No hay conexión: {0}"],
+  testOk: ["{0} answers.", "{0} contesta."],
+  testChoose: ["Connected. Choose a model of the list.", "Hay conexión. Elige un modelo de la lista."],
   backpacks: ["Backpacks", "Mochilas"],
   backpacksHelp: ["A backpack that is off is never offered to the model.", "Una mochila apagada nunca se ofrece al modelo."],
   pack_sci: ["Calculation, units, uncertainty, data and fits", "Cálculo, unidades, incertidumbre, datos y ajustes"],
@@ -453,6 +477,32 @@ const ENGINE = [
 ];
 
 const lower = (text) => text[0].toLowerCase() + text.slice(1);
+
+/** What a model or its server answered, as something that the person can act on. */
+export function modelError(text) {
+  if (text === "No model is chosen.") return t("chooseFirst");
+  const lost = text.match(/^Network error calling (\S+?): (.*)$/s);
+  if (lost) return /timed? ?out/i.test(lost[2]) ? t("e_slow") : t("e_nothing", server(lost[1]));
+  if (/^Stream read error/.test(text)) return t("e_cut");
+  const http = text.match(/^HTTP (\d+) from (\S+?): (.*)$/s);
+  if (!http) return text;
+  const [, code, url, body] = http;
+  let said = body.trim();
+  try {
+    const { error, message } = JSON.parse(body);
+    said = error?.message || (typeof error === "string" ? error : message) || said;
+  } catch {
+    if (said.startsWith("<")) said = "";
+  }
+  said = said.slice(0, 200);
+  const model = /model/i.test(said) && /not (be )?found|no running|not loaded|not running|does ?n.t exist|does not exist|unknown/i.test(said);
+  if (model || body.includes("model_not_found")) return t("e_model", server(url));
+  if (code === "401" || code === "403") return t("e_key", server(url));
+  if (code === "402" || code === "429") return t("e_limit", said);
+  if (/context|too (long|large|many tokens)|maximum.*tokens/i.test(said)) return t("e_long");
+  return t("e_other", server(url), code, said).trim();
+}
+const server = (url) => url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 
 export function engineText(text) {
   const found = index === 1 && ENGINE.map(([pattern, words]) => [text.match(pattern), words]).find(([m]) => m);

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { engineText, setLanguage } from "../ui/i18n.js";
-import { blocks, inline, markNumbers, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
+import { engineText, modelError, setLanguage } from "../ui/i18n.js";
+import { blocks, inline, markNumbers, orderModels, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
 
 const sources = (text) => inline(text).filter((t) => t.number).map((t) => [t.number, t.source]);
 
@@ -97,4 +97,34 @@ test("a margin that isn't exact comes with its range", () => {
   const wild = resultLines({ kind: "scalar", value: 1, err_rss: 0.33, unit: "1", nonlinear: { interval_95: [0.63, 2.4] } })[0];
   assert.equal(wild.bends.mean, null);
   assert.ok(!("bends" in resultLines({ kind: "scalar", value: 1, err_rss: 0.1 })[0]));
+});
+
+test("models that were tried go first, and the others keep their order", () => {
+  const list = ["b/x", "qwen2.5-coder:7b-base", "qwen3:4b", "a/y", "qwen2.5-coder:7b", "qwen3.5-9b-generic-gpu"];
+  assert.deepEqual(orderModels(list).map((m) => m.id), ["qwen3.5-9b-generic-gpu", "qwen2.5-coder:7b", "qwen3:4b", "b/x", "qwen2.5-coder:7b-base", "a/y"]);
+  assert.deepEqual(orderModels(list).filter((m) => m.tried).length, 3);
+});
+
+test("what a server answers is told in plain words", () => {
+  const url = "http://127.0.0.1:1337/v1/chat/completions";
+  const jan = `HTTP 404 from ${url}: {"error":{"code":"model_not_found","message":"No running session found for model ''","param":"model","type":"invalid_request_error"}}`;
+  const cases = [
+    [jan, /no está en marcha/],
+    [`HTTP 404 from ${url}: {"error":{"message":"model \\"a\\" not found, try pulling it first"}}`, /no está en marcha/],
+    [`HTTP 401 from ${url}: {"error":{"message":"Invalid API key"}}`, /clave de API/],
+    [`HTTP 429 from ${url}: {"error":{"message":"Rate limit"}}`, /límite\. Rate limit$/],
+    [`HTTP 400 from ${url}: {"error":{"message":"the request exceeds the available context size"}}`, /demasiado larga/],
+    [`HTTP 502 from ${url}: <html>Bad gateway</html>`, /^127\.0\.0\.1:1337 contestó con el error 502\.$/],
+    [`Network error calling ${url}: ${url}: Connection Failed: Connect error: refused`, /Nada contesta en 127\.0\.0\.1:1337/],
+    [`Network error calling ${url}: timed out reading response`, /más de dos minutos/],
+    ["No model is chosen.", /elige un modelo/],
+  ];
+  setLanguage("es");
+  for (const [text, plainWords] of cases) {
+    assert.match(modelError(text), plainWords, text);
+    assert.doesNotMatch(modelError(text), /[{}]|HTTP|undefined/);
+  }
+  setLanguage("en");
+  assert.match(modelError(jan), /isn't running/);
+  assert.equal(modelError("The comparison stopped."), "The comparison stopped.");
 });

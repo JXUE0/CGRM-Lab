@@ -197,6 +197,14 @@ export function resultLines(result) {
 }
 
 /** What a person types: 1.5, 1,5 or 1.5e-3. NaN when it isn't a number. */
+// The models that were tried with all the backpacks, the best first. A list can have a hundred names.
+const TRIED = [/(^|\/)qwen3\.5[-:]9b/i, /(^|\/)qwen2\.5-coder[-:]7b/i, /(^|\/)qwen3[-:]4b/i];
+export function orderModels(models) {
+  const place = (id) => (/base/i.test(id) ? -1 : TRIED.findIndex((p) => p.test(id)));
+  return models.map((id) => ({ id, place: place(id) })).sort((a, b) => (a.place < 0 ? 9 : a.place) - (b.place < 0 ? 9 : b.place))
+    .map((m) => ({ id: m.id, tried: m.place >= 0 }));
+}
+
 export function readNumber(text) {
   const t = text.trim().replace(/−/g, "-").replace(/^([^.,]*),([^.,]*)$/, "$1.$2");
   return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t) ? Number(t) : NaN;
