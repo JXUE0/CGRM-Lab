@@ -534,7 +534,7 @@ dependencies = [
 [[package]]
 name = "cgrm-figure"
 version = "0.1.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Canvas.git?rev=e71fa132f67a8ee8b36e9bdae17b47a7a0642aee#e71fa132f67a8ee8b36e9bdae17b47a7a0642aee"
+source = "git+https://github.com/Xue-Studios/CGRM-Canvas.git?rev=f519b0728d6b6f85407587cdc75d1233d1b2c2ca#f519b0728d6b6f85407587cdc75d1233d1b2c2ca"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
