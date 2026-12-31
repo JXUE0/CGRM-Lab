@@ -249,7 +249,8 @@ async fn open_turn_cmd(state: State<'_, AppState>, session_id: String, turn_inde
         .map_err(|e| format!("The sheet could not be calculated: {e}"))?
 }
 
-/// Runs the question again with commands that the person changed. Without any, the original ones come back.
+/// Runs the question again with commands that the person changed. Without any, the original ones come back, with
+/// their explanation.
 #[tauri::command]
 async fn edit_turn_cmd(
     state: State<'_, AppState>,
@@ -260,6 +261,12 @@ async fn edit_turn_cmd(
     with_session(&state, &session_id, |sess| {
         let turn = sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")?;
         turn.edited = commands;
+        if turn.edited.is_none() {
+            if let Some((reply, check)) = turn.first_reply.take() {
+                turn.assistant_reply = reply;
+                turn.number_check = check;
+            }
+        }
         save_session(sess)
     })?;
     open_turn_cmd(state, session_id, turn_index).await
@@ -546,8 +553,8 @@ fn rewrite_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: Stri
             let check = sheet::open(&registry, &session, turn_index)?.check;
             with_session(&state, &session_id, |sess| {
                 let turn = sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")?;
-                turn.assistant_reply = done.content;
-                turn.number_check = check;
+                let old = (std::mem::replace(&mut turn.assistant_reply, done.content), std::mem::replace(&mut turn.number_check, check));
+                turn.first_reply.get_or_insert(old);
                 turn.usage.add(&done.usage);
                 turn.llm_ms += done.latency_ms;
                 turn.rounds += 1;

@@ -70,6 +70,9 @@ pub struct StoredTurn {
     /// The commands as the person left them, when they changed any.
     #[serde(default)]
     pub edited: Option<Vec<Value>>,
+    /// The first explanation and its check, when the model wrote another for the changes.
+    #[serde(default)]
+    pub first_reply: Option<(String, Option<NumberCheck>)>,
 }
 
 impl StoredTurn {
@@ -100,6 +103,7 @@ impl StoredTurn {
             compare_use_off_in_context: false,
             compare_off_check: None,
             edited: None,
+            first_reply: None,
         }
     }
 }
@@ -323,6 +327,7 @@ mod tests {
                 compare_use_off_in_context: false,
                 compare_off_check: None,
                 edited: None,
+                first_reply: None,
             }],
             calculations: Vec::new(),
         };
@@ -335,7 +340,7 @@ mod tests {
         let path = dir.join("sessions").join("s1.json");
         let mut old: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let turn = old["turns"][0].as_object_mut().unwrap();
-        for key in ["figure", "number_check", "compare_off_check", "edited"] {
+        for key in ["figure", "number_check", "compare_off_check", "edited", "first_reply"] {
             assert!(turn.remove(key).is_some());
         }
         old.as_object_mut().unwrap().remove("calculations");

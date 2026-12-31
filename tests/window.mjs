@@ -163,6 +163,9 @@ try {
   await send("Log.enable");
 
   const audit = readFileSync(new URL("audit.js", import.meta.url), "utf8");
+  // Where each part is, for whoever can only read the log.
+  const OUTLINE = `[...document.querySelectorAll("dialog[open] section, #main h1, #main .result, #main .col, #main section, #main .text, #main .check, #main .picture, #main .pair")]
+    .filter((e) => e.checkVisibility()).map((e) => { const r = e.getBoundingClientRect(); return "  " + [r.x, r.y, r.width, r.height].map(Math.round).join(" ") + " " + e.tagName.toLowerCase() + "." + e.className + " " + e.innerText.slice(0, 40).replaceAll("\\n", " / "); }).join("\\n")`;
   // Looks at the window as it is, wide and narrow, light and dark.
   const look = async (name) => {
     for (const [width, height, theme] of [[1380, 860, "light"], [1380, 860, "dark"], [900, 860, "light"], [500, 860, "light"]]) {
@@ -170,6 +173,7 @@ try {
       await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
       await pause(400);
       await shot(`${name}-${width}-${theme}`);
+      if (width === 1380 && theme === "light") console.log(`${name}\n${await evaluate(OUTLINE)}`);
       broken.push(...(await evaluate(audit)).map((p) => `${name}, ${width} ${theme}: ${p}`));
     }
     await send("Emulation.clearDeviceMetricsOverride");
@@ -216,6 +220,7 @@ try {
   assert.match(requests.at(-1).at(-1).content, /2\.1\b/, "the model gets the new data");
   await click(".tools button", "original");
   await until("the original data", "document.querySelector(\"input[aria-label='T, row 7']\").value === '1.97'");
+  assert.match(await sheet(), /so the slope of the line gives gravity/, "the first explanation comes back too");
 
   // A calculation of the person, with the names of the sheet
   await type("#question", "= g/2");
@@ -268,7 +273,7 @@ try {
   await pause(300);
   assert.equal(JSON.parse(readFileSync(join(home, "cgrm-lab", "config.json"), "utf8")).toggles.packs.logic, false);
   await evaluate("(() => { const l = document.querySelector('#language'); l.value = 'es'; l.dispatchEvent(new Event('change')); document.querySelector('#closeSettings').click(); })()");
-  await until("the window in Spanish", "document.querySelector('.check')?.innerText.includes('vienen de CGRM')");
+  await until("the window in Spanish", "document.querySelector('.check')?.innerText.includes('El razonamiento es del modelo')");
   await look("9-spanish");
 
   assert.ok(requests.every((messages) => messages.every((m) => !m.content.includes("<svg"))), "the model doesn't get the drawing");

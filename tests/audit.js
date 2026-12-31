@@ -44,6 +44,7 @@
         if (r.width < 1) continue;
         if (!scroller(el) && (r.right > innerWidth + 1 || r.left < -1)) problems.push(`outside the window: ${name(el)}`);
         const box = el.getBoundingClientRect();
+        if (style.overflowY === "hidden" && r.bottom > box.bottom + 2) continue; // the lines that a summary leaves out
         if (r.right > box.right + 2 && style.display !== "inline" && !scroller(el)) problems.push(`outside its box: ${name(el)}`);
         texts.push([r, el]);
       }
@@ -52,6 +53,8 @@
   texts.forEach(([a, x], i) => {
     for (const [b, y] of texts.slice(i + 1)) {
       if (x === y || x.contains(y) || y.contains(x)) continue;
+      // The sheet goes on under the bar of the question, where it can't be seen.
+      if (!main.contains(x) !== !main.contains(y)) continue;
       const w = Math.min(a.right, b.right) - Math.max(a.left, b.left);
       const height = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
       // Lines of a paragraph touch each other a little.

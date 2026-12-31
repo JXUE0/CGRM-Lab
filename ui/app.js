@@ -134,7 +134,10 @@ function actionsOf(s, i) {
     }),
     reset: attempt(async () => {
       await call("edit_turn_cmd", { ...at, commands: null });
-      s.turns[i].edited = null;
+      const turn = s.turns[i];
+      turn.edited = null;
+      if (turn.first_reply) [turn.assistant_reply, turn.number_check] = turn.first_reply;
+      turn.first_reply = null;
       await drawSheet(true);
     }),
     rewrite: () => run({ session: s.id, prompt: s.turns[i].user_prompt }, () => call("rewrite_turn_cmd", at)),
