@@ -37,15 +37,16 @@ const FORMS: &[Form] = &[
             "premise", "premisa", "does it follow", "follows from", "follow that", "se deduce", "se sigue", "valid argument",
             "argument valid", "argumento", "syllogism", "silogismo", "fallacy", "falacia", "implies", "implica", "logically",
             "lógicamente", "logicamente", "contradict", "contradic", "modus",
+            "can we conclude", "can i conclude", "we conclude that", "podemos concluir", "puedo concluir", "se concluye",
         ],
     },
     Form {
         op: "sat",
         keys: &["formula"],
         inside: "",
-        when: "find who is lying, or a case where everything holds. X says S is (X <-> (S))",
-        question: "Knights tell the truth and knaves lie. P says: we are both knaves. What are P and Q?",
-        usage: r#"{"op":"sat","formula":"P <-> (!P && !Q)"}"#,
+        when: "find who is lying, or a case where everything holds. X says S is (X <-> (S)), one for each that speaks, joined with &&",
+        question: "Knights tell the truth and knaves lie. P says: at least one of us is a knave. Q says: P is not a knight. What are P and Q?",
+        usage: r#"{"op":"sat","formula":"(P <-> (!P || !Q)) && (Q <-> !P)"}"#,
         words: &[
             "knight", "knave", "caballero", "truth-teller", "liar", "mentiroso", "miente", "dice la verdad", "satisfiable",
             "satisfacible", "boolean", "booleana", "truth table", "tabla de verdad",
@@ -90,7 +91,7 @@ const FORMS: &[Form] = &[
         op: "deduce",
         keys: &["facts", "rules", "query"],
         inside: "datalog",
-        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation and no or: one rule for each case",
+        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation, and one rule for each case",
         question: "Bruno manages Carla, and Carla manages Diego. Whoever manages someone is above them and above everyone below them. Who is above Diego?",
         usage: r#"{"op":"deduce","facts":["manages(bruno, carla)","manages(carla, diego)"],"rules":["above(X, Y) :- manages(X, Y)","above(X, Z) :- manages(X, Y), above(Y, Z)"],"query":"above(?, diego)"}"#,
         words: &[
@@ -152,6 +153,7 @@ const EXAMPLES: usize = 2;
 const RULES: &str = "\
 Checks true/false statements exactly. Not for algebra or calculus.\n\
 - Name each statement with letters and _ taken from the question. Operators: ! && || ^ -> <->\n\
+- A statement and its opposite are ONE name: if down is that it is down, then that it is up is !down.\n\
 - Write only what the question gives. NEVER add the answer as a premise, and NEVER write the verdict yourself.";
 
 const NOTE: &str = "Checked as written in the command. Whether the command says the same as the question is not checked.";
@@ -200,6 +202,11 @@ impl Backpack for LogicPack {
         let forms = asked(prompt);
         let forms = if forms.is_empty() { FORMS.iter().collect() } else { forms };
         forms.iter().take(EXAMPLES).map(|f| (f.question, f.usage)).collect()
+    }
+
+    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<String> {
+        let names = result["check_the_names"].as_str()?;
+        Some(format!("A rule or the query uses something that no fact or rule gives, so nothing can follow from it: {names} Add the rule that is missing."))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -257,6 +264,7 @@ fn long_form(key: &str, value: &Value) -> Result<Value, String> {
         }
         ("max_solutions" | "max_loop_iters" | "max_states", _) => with_numbers(value, &[]),
         ("start" | "end", _) => as_text(value),
+        ("rules", Value::Array(rules)) => rules.iter().flat_map(one_for_each_case).collect(),
         ("nodes", Value::Array(nodes)) => nodes.iter().map(as_text).collect(),
         ("inputs", Value::Object(_)) => with_numbers(value, &[])
             .as_object()
@@ -296,6 +304,14 @@ fn long_form(key: &str, value: &Value) -> Result<Value, String> {
 /// A place can be called 1, and the engine takes its name as a text.
 fn as_text(name: &Value) -> Value {
     if name.is_number() { json!(name.to_string()) } else { name.clone() }
+}
+
+/// The engine has no "or" in a rule: `a :- b || c` is the two rules `a :- b` and `a :- c`.
+fn one_for_each_case(rule: &Value) -> Vec<Value> {
+    match rule.as_str().and_then(|r| r.split_once(":-")).filter(|(_, body)| body.contains("||")) {
+        Some((head, body)) => body.split("||").map(|case| json!(format!("{} :- {}", head.trim(), case.trim()))).collect(),
+        None => vec![rule.clone()],
+    }
 }
 
 /// The possible values of a variable. Models also write names here, which is the puzzle turned around.
@@ -648,6 +664,9 @@ mod tests {
         assert_eq!(verdict(json!({"op":"csp","variables":{"A":["1","2"],"B":["1"]},"all_different":[["A","B"]]})).0, "one_solution");
         assert_eq!(verdict(json!({"op":"graph","edges":[[1,2,"4"],[2,3,1]],"start":1,"end":3})).0, "shortest_path");
         assert_eq!(verdict(json!({"op":"hoare","inputs":{"x":["0","9"]},"program":"return x;","ensures":["result >= 0"]})).0, "holds_in_range");
+        let or = json!({"op":"deduce","facts":["mother(ana, luis)","father(luis, eva)"],
+            "rules":["parent(X, Y) :- mother(X, Y) || father(X, Y)","grandparent(X, Z) :- parent(X, Y), parent(Y, Z)"],"query":"grandparent(ana, eva)"});
+        assert_eq!(verdict(or).0, "derived");
         let turned = LogicPack.run(&json!({"op":"csp","variables":{"A":["Ana","Luis"]}})).unwrap_err();
         assert!(turned.error.contains("each person or thing a variable"), "{}", turned.error);
         let circle = LogicPack.run(&json!({"op":"graph","edges":[["a","b"],["b","a"]],"start":"a","end":"a"})).unwrap_err();

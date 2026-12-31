@@ -24,11 +24,12 @@ pub fn read(text: &str, whole: bool) -> Result<Written, String> {
         Ok(commands) => return checked(commands, false),
         Err(e) => e,
     };
-    match mend(text, whole) {
-        Some(mended) => values(&mended).map_err(|_| error).and_then(|commands| checked(commands, true)),
-        None if !whole => Err("The commands were cut at the token limit. Write shorter ones.".into()),
-        None => Err(error),
+    // A closing bracket in the wrong place is one too many, or the one before it is missing. Only one of them gives commands.
+    let ways: Vec<String> = [true, false].into_iter().filter_map(|missing| mend(text, whole, missing)).collect();
+    if ways.is_empty() && !whole {
+        return Err("The commands were cut at the token limit. Write shorter ones.".into());
     }
+    ways.iter().find_map(|w| checked(values(w).ok()?, true).ok()).ok_or(error)
 }
 
 fn checked(commands: Vec<Value>, mended: bool) -> Result<Written, String> {
@@ -81,12 +82,24 @@ fn snippet(text: &str, at: usize) -> String {
     text[from..].chars().take(60).collect()
 }
 
-/// Closes what was left open and drops what closes nothing. Only brackets change, and never inside a text.
-fn mend(text: &str, whole: bool) -> Option<String> {
+/// Whether the text that starts here, at its quote, is the name of a field.
+fn names_a_field(text: &str) -> bool {
+    let mut escaped = false;
+    let end = text.char_indices().skip(1).find(|(_, c)| {
+        let ends = *c == '"' && !escaped;
+        escaped = *c == '\\' && !escaped;
+        ends
+    });
+    end.is_some_and(|(i, _)| text[i + 1..].trim_start().starts_with(':'))
+}
+
+/// Closes what was left open and drops what closes nothing. Only brackets change, and never inside a text. `missing` says
+/// what to do with one that doesn't close the last: put the ones that it skips, or drop it.
+fn mend(text: &str, whole: bool, missing: bool) -> Option<String> {
     let mut out = String::with_capacity(text.len() + 4);
     let mut open: Vec<char> = Vec::new();
     let (mut in_text, mut escaped) = (false, false);
-    for c in text.chars() {
+    for (i, c) in text.char_indices() {
         if in_text {
             in_text = escaped || c != '"';
             escaped = c == '\\' && !escaped;
@@ -94,11 +107,18 @@ fn mend(text: &str, whole: bool) -> Option<String> {
             continue;
         }
         match c {
-            '"' => in_text = true,
+            '"' => {
+                in_text = true;
+                // A list has no named fields, so the object that they belong to was not opened.
+                if open.last() == Some(&']') && names_a_field(&text[i..]) {
+                    out.push('{');
+                    open.push('}');
+                }
+            }
             '[' => open.push(']'),
             '{' => open.push('}'),
             ']' | '}' => {
-                if !open.contains(&c) {
+                if !open.contains(&c) || (!missing && open.last() != Some(&c)) {
                     continue;
                 }
                 while let Some(closing) = open.pop().filter(|o| *o != c) {
@@ -149,6 +169,21 @@ mod tests {
             read.commands,
             [json!({"op":"solid","root":{"op":"subtract","children":[{"op":"box"},{"op":"union","children":[{"op":"cylinder"}]}]}}), json!({"op":"state"})]
         );
+    }
+
+    #[test]
+    fn a_bracket_too_many_is_dropped() {
+        // The first part closes the whole command, and the second one would be left outside.
+        let text = r#"[{"op":"solid","parts":[{"name":"a","root":{"op":"box"}}},{"name":"b","root":{"op":"sphere"}}]}]"#;
+        let read = read(text, true).unwrap();
+        assert_eq!(read.commands, [json!({"op":"solid","parts":[{"name":"a","root":{"op":"box"}},{"name":"b","root":{"op":"sphere"}}]})]);
+    }
+
+    #[test]
+    fn an_object_that_was_not_opened_is_opened() {
+        let text = r#"[{"op":"solid","parts":[{"name":"a","root":{"op":"box"}},"name":"b","root":{"op":"sphere"}}]}]}]"#;
+        let read = read(text, true).unwrap();
+        assert_eq!(read.commands, [json!({"op":"solid","parts":[{"name":"a","root":{"op":"box"}},{"name":"b","root":{"op":"sphere"}}]})]);
     }
 
     #[test]

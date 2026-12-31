@@ -370,7 +370,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     on_event(ProgressEvent::ProcessStep(route_step));
 
     let mut failed: Vec<Value> = Vec::new();
+    // How much of the conversation holds before the first commands that failed.
+    let mut sound = conv.len();
     let mut reminded = false;
+    let mut doubted: Option<String> = None;
     let mut again = cfg.clone();
     for round in 1..=MAX_TOOL_ROUNDS {
         let step_lbl = format!("Round {round} of {MAX_TOOL_ROUNDS}: the model writes its commands");
@@ -420,14 +423,18 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             Err(err) => {
                 turn.unreadable(round, comp.content.clone(), &err);
                 on_event(ProgressEvent::ProcessStep(format!("The commands could not be read: {err}")));
-                conv.push(said("assistant", comp.content));
                 if round < MAX_TOOL_ROUNDS {
-                    conv.push(said("user", format!(
-                        "I couldn't read that, so nothing was calculated. {err} Write only <cgrm>[{{\"op\":...}}]</cgrm>, a JSON array of commands as in the examples, and STOP."
-                    )));
+                    // Without the text that failed: a small model that sees it copies it again.
+                    if let Some(last) = conv.last_mut() {
+                        last.content = format!(
+                            "{}\n\n(Your last commands could not be read. {err} Write only <cgrm>[{{\"op\":...}}]</cgrm>, a JSON array of commands as in the examples.)",
+                            last.content.split("\n\n(Your last commands").next().unwrap_or_default()
+                        );
+                    }
                     again.temperature = again.temperature.max(RETRY_TEMPERATURE);
                     continue;
                 }
+                conv.push(said("assistant", comp.content));
                 conv.push(said("user", if turn.used.is_empty() {
                     "I couldn't read that either, so CGRM calculated nothing. Answer my question yourself, briefly and in its SAME language. Do NOT emit tags or commands, and do NOT say that CGRM checked anything.".into()
                 } else {
@@ -456,6 +463,15 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 content: "Then write the answer now, in the SAME language as my question, with the results above if there are any. Do NOT emit tags or commands.".into(),
             });
             break;
+        }
+
+        // The sheet runs every command that worked, and a corrected one takes the place of the doubtful one.
+        if let Some(step) = turn.trace.last_mut().filter(|_| doubted.is_some()) {
+            for (command, result) in step.commands.iter().zip(step.results.iter_mut()) {
+                if registry.doubt(command, result, &question).is_some() {
+                    *result = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
+                }
+            }
         }
 
         let t_exec = Instant::now();
@@ -528,6 +544,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             kernel_ms: (step_ms * 1000.0).round() / 1000.0,
         });
 
+        if same_mistake {
+            // One copy of a mistake is enough to correct it, and two teach it.
+            conv.truncate(sound);
+        }
         conv.push(ChatMsg {
             role: "assistant".into(),
             content: comp.content,
@@ -556,6 +576,20 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             });
             break;
         }
+        let asked_again = turn.trace.last().filter(|_| round < MAX_TOOL_ROUNDS).and_then(|step| {
+            step.commands.iter().zip(&step.results).find_map(|(c, r)| registry.doubt(c, r, &question))
+        });
+        if let Some(why) = asked_again.filter(|why| doubted.as_ref() != Some(why)) {
+            doubted = Some(why.clone());
+            let note = format!("Lab doubts a command and asks the model again: {why}");
+            turn.process_log.push(note.clone());
+            on_event(ProgressEvent::ProcessStep(note));
+            conv.push(said("user", format!(
+                "<res>{res_json}</res>\n{why} Send all the commands again, corrected, in <cgrm>[...]</cgrm> and STOP. If they were right as they are, write only <cgrm>[]</cgrm>."
+            )));
+            sound = conv.len();
+            continue;
+        }
         let missing = not_made(&active_ids, &turn.used, prompt).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
         if let Some(thing) = missing {
             reminded = true;
@@ -565,11 +599,12 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(said("user", format!(
                 "<res>{res_json}</res>\nIf my question also asks for a {thing}, no command has made it yet: send it now in <cgrm>[...]</cgrm> and STOP. If it doesn't, write only <cgrm>[]</cgrm>."
             )));
+            sound = conv.len();
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow write your answer in the SAME language as my question. Say first what I asked for, and then what helps to understand it (theory, equations or steps if I asked for them), using ONLY the numbers, units and verdicts above. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags."
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags."
                 ),
             });
             break;
@@ -891,7 +926,20 @@ mod tests {
         assert_eq!((out.rounds, out.reply.as_str()), (3, "A is a knight and B a knave."));
         assert!(out.process_log.iter().any(|l| l.contains("closed the brackets")));
         let sent = reqs.lock().unwrap();
-        assert!(sent[1].contains("There is no command in it") && sent[1].contains("\"temperature\":0.5"));
+        assert!(sent[1].contains("There is no command in it") && !sent[1].contains("A is a knave and B is a knight") && sent[1].contains("\"temperature\":0.5"));
+    }
+
+    #[test]
+    fn a_doubtful_command_is_asked_again_and_replaced() {
+        let car = |code: &str| format!(r#"<cgrm>[{{"op":"assert","s":"d","r":"v","o":120,"unit":"km"}},{{"op":"assert","s":"t","r":"v","o":100,"unit":"min"}},{{"op":"eval","code":"{code}"}}]</cgrm>"#);
+        let (base, reqs) = spawn_scripted_server(vec![(false, car("d*1000/(t*60)"), 60, 40), (false, car("d/t"), 90, 40), (true, "20 m/s.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "A car goes 120 km in 100 min. What is its speed in m/s?", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("car");
+        assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap().round(), 20.0);
+        assert_eq!((out.trace[0].results[2]["code"].as_str(), out.trace[1].results[2]["ok"].as_bool()), (Some("REPLACED"), Some(true)));
+        assert!(reqs.lock().unwrap()[1].contains("The formula has 1000"));
     }
 
     #[test]

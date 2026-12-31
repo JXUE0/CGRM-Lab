@@ -121,6 +121,10 @@ pub trait Backpack: Send + Sync {
         Vec::new()
     }
     fn run(&self, command: &Value) -> Result<Answer, Refusal>;
+    /// Why a command that worked may not be what the question asks for, in words for the model.
+    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<String> {
+        None
+    }
     fn time_limit(&self) -> Duration {
         TIME_LIMIT
     }
@@ -209,6 +213,10 @@ impl Coprocessor for PackModule {
 
     fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
         self.0.examples(prompt)
+    }
+
+    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<String> {
+        self.0.doubt(command, result, question)
     }
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {

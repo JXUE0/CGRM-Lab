@@ -62,7 +62,7 @@ Every pull request builds the Windows app and opens it with a scripted model. Th
 
 - The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sessions and the files that you export. **Settings** lists the limits.
 - `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings, `CGRM-Logic` the true/false statements, `CGRM-Audio` the sounds, `CGRM-3D` the solids, and `CGRM-Inverse` reads pictures.
-- Each of these backpacks can be off. Lab reads the question and offers the model only the operations that it may need, so a small model keeps its memory for the question. If a command is wrong, the model gets the error and its right form.
+- Each of these backpacks can be off. Lab reads the question and offers the model only the operations that it may need, so a small model keeps its memory for the question. If a command is wrong, the model gets the error and its right form. If it works but doesn't look like the question, such as a tube with no hole or a unit converted twice, Lab asks the model again.
 - Each reply says whether CGRM was used, skipped or cut off, with the tokens of every round.
 
 </details>
@@ -101,6 +101,7 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/media.rs` | The sounds, pictures and files of the open sheets, made again from the commands and never stored |
 | `src/coprocessor.rs` & `src/sci_module.rs` | The list of modules, which ones a question needs, and the calculation and drawing modules |
 | `src/orchestrator.rs` | The conversation with the model: commands, results, corrections and explanation, and the comparison with and without CGRM |
+| `src/commands.rs` | Reads the commands that a model wrote, and mends the brackets that small models miss |
 | `src/sheet.rs` | Runs the stored commands of a sheet again when it is opened or edited |
 | `src/numbers.rs` & `src/check.rs` | Finds the numbers of a reply, in either decimal style and any SI unit, and compares them with the results |
 | `src/figure.rs` & `src/canvas_dsl.rs` | Data plots in SVG, and pictures written as formulas |
@@ -109,6 +110,7 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/storage.rs` | Settings and sheets, in JSON on your computer |
 | `ui/` | The window, in plain HTML, CSS and JavaScript |
 | `tests/window.mjs` | Opens the real app on Windows and works with it, with a scripted model |
+| `src/live.rs` & `tests/live.json` | Questions for a real model, with the words and engines of the app. Start your model and run `CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model` |
 
 The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://github.com/Xue-Studios/CGRM-Lab/tree/legacy/egui).
 

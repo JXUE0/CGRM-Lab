@@ -92,6 +92,11 @@ pub trait Coprocessor: Send + Sync {
         Vec::new()
     }
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
+    /// Why a command that worked may not be what the question asks for, in words for the model. The engine is right about
+    /// the command, so nobody else would tell.
+    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<String> {
+        None
+    }
 }
 
 const CANVAS_SPEC: &str = "\
@@ -142,6 +147,12 @@ impl Coprocessor for CgrmCanvasModule {
         }
         if op != "canvas" {
             return None;
+        }
+        // The two drawings are easy to mix up, and only a figure has these.
+        if cmd["code"].as_str().is_some_and(|c| c.contains("curve(") || c.contains("plot(")) {
+            let mut figure = cmd.clone();
+            figure["op"] = json!("figure");
+            return Some(draw_figure(ctx, &figure));
         }
         let Some(code) = cmd.get("code").and_then(|v| v.as_str()).map(str::trim) else {
             return Some(json!({"ok": false, "code": "ERR_SYNTAX", "error": "canvas requires string 'code'."}));
@@ -331,6 +342,11 @@ impl ModuleRegistry {
         )
     }
 
+    pub fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<String> {
+        let op = command["op"].as_str().filter(|_| result["ok"] == true)?;
+        self.modules.iter().find(|m| m.ops().contains(&op))?.doubt(command, result, question)
+    }
+
     pub fn dispatch_command(
         &self,
         ctx: &mut TurnContext,
@@ -351,11 +367,16 @@ impl ModuleRegistry {
                 return res;
             }
         }
-        json!({
+        let ops: Vec<&str> = self.modules.iter().filter(|m| enabled_ids.contains(&m.id())).flat_map(|m| m.ops()).copied().collect();
+        let mut refused = json!({
             "ok": false,
             "code": "ERR_UNSUPPORTED_OP",
-            "error": format!("Operation '{op}' is unsupported or its module is disabled.")
-        })
+            "error": format!("There is no operation '{op}' here. The operations are: {}.", ops.join(", "))
+        });
+        if ops.contains(&"eval") {
+            refused["hint"] = json!("A function such as mean or sqrt goes in the code of an eval: {\"op\":\"eval\",\"code\":\"mean(m)\"}.");
+        }
+        refused
     }
 }
 
@@ -414,7 +435,8 @@ mod tests {
     #[test]
     fn the_plots_of_the_prompt_are_drawn() {
         let reg = ModuleRegistry::default_scientific();
-        for (question, commands) in [PLOT_DATA, PLOT_CURVE] {
+        let mixed_up = PLOT_CURVE.1.replace("\"figure\"", "\"canvas\"");
+        for (question, commands) in [PLOT_DATA, PLOT_CURVE, ("the wrong operation", mixed_up.as_str())] {
             let mut ctx = TurnContext::new();
             for c in serde_json::from_str::<Vec<Value>>(commands).unwrap() {
                 let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);

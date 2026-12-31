@@ -14,14 +14,14 @@ const WORDS: &[&str] = &[
 
 const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of these forms:
 - a formula of t in seconds, for left l and right r, with duration_s: "math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"
-- notes as NOTE:BEATS@VOLUME with letters from A to G, one after the other: "bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 ~:1 E4:2@0.7". ~ is a rest. Notes that sound together go in brackets: [A3,C4,E4]:2. At 60 bpm a beat is a second.
+- notes as NOTE:BEATS@VOLUME, one after the other, with the names of the question (A3 or La3): "bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 ~:1 E4:2@0.7". ~ is a rest. ONLY notes that sound at the same time go in brackets, as a chord: [A3,C4,E4]:2. A beat lasts 60/bpm seconds.
 - several at once: "tracks":[{"name":"bass","engine":"fm","pattern":"A2:4"},{"name":"wind","math_code":"s = 0.2*noise(300*t,0); l = s; r = s"}]
 engine: karplus (plucked string), fm (bell, piano), subtractive (strings, bass), percussion (kick snare hihat clap timpani).
 Keep the sum below 1, or it is cut. A formula has only t: give every other name its value first."#;
 
 const CHORD: (&str, &str) = (
-    "Play an A minor chord on a piano for 2 seconds.",
-    r#"{"op":"audio","title":"A minor","bpm":60,"engine":"fm","pattern":"[A3,C4,E4]:2"}"#,
+    "Play on a piano, at 120 bpm, F4 and then E4, half a second each, and an A minor chord of 1 second at the end.",
+    r#"{"op":"audio","title":"Two notes and a chord","bpm":120,"engine":"fm","pattern":"F4:1 E4:1 [A3,C4,E4]:2"}"#,
 );
 const SWELL: (&str, &str) = (
     "Make a 3 s sound of a 200 Hz tone that grows from nothing.",
