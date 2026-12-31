@@ -276,13 +276,13 @@ impl Parser {
         slots.insert("r".into(), SLOT_R);
         slots.insert("g".into(), SLOT_G);
         slots.insert("b".into(), SLOT_B);
-        // Only a drawing that sets them is transparent. In any other, `a` may be a value of the engine.
+        // Only a drawing that sets `alpha` is transparent. `a` is a plain name: an angle, an amplitude or an
+        // acceleration of the engine, and as transparency it made those drawings vanish.
         let sets_alpha = toks.windows(2).any(|t| {
             matches!((&t[0], &t[1]), (Tok::Id(name), Tok::Op(op))
-                if op == "=" && matches!(name.to_ascii_lowercase().as_str(), "a" | "alpha"))
+                if op == "=" && name.eq_ignore_ascii_case("alpha"))
         });
         if sets_alpha {
-            slots.insert("a".into(), SLOT_A);
             slots.insert("alpha".into(), SLOT_A);
         }
         Self {
@@ -1600,14 +1600,14 @@ mod tests {
 
     #[test]
     fn test_canvas_native_alpha_transparency_and_opaque_compat() {
-        // 1. Opaque shader (no `a`/`alpha`) stays alpha=255 everywhere
+        // 1. Opaque shader (no `alpha`) stays alpha=255 everywhere
         let op = render_canvas_code("r=0.2; g=0.6; b=0.8", 32, 32, &HashMap::new()).unwrap();
         assert!(!op.has_alpha);
         assert!(op.rgba.chunks_exact(4).all(|px| px[3] == 255));
 
-        // 2. Transparent SDF badge (`a` with smoothstep edge)
+        // 2. Transparent SDF badge (`alpha` with smoothstep edge)
         let tr = render_canvas_with_labels(
-            "d=hypot(x,y); a=smoothstep(0.65,0.45,d); r=0.12; g=0.88; b=0.76",
+            "d=hypot(x,y); alpha=smoothstep(0.65,0.45,d); r=0.12; g=0.88; b=0.76",
             128,
             128,
             &HashMap::new(),
@@ -1641,8 +1641,10 @@ mod tests {
         let read = render_canvas_code("r=a; g=a; b=0", 8, 8, &vars).unwrap();
         assert!(!read.has_alpha);
         assert_eq!(read.rgba[..4], [128, 128, 0, 255]);
-        let set = render_canvas_code("r=1; g=1; b=0; a=0.5", 8, 8, &vars).unwrap();
+        let set = render_canvas_code("r=1; g=1; b=0; alpha=0.5", 8, 8, &vars).unwrap();
         assert!(set.has_alpha);
         assert_eq!(set.rgba[..4], [255, 255, 0, 128]);
+        let angle = render_canvas_code("a=atan2(y,x); v=0.5+0.5*sin(6*a); r=v; g=v; b=v", 32, 32, &HashMap::new()).unwrap();
+        assert!(!angle.has_alpha && angle.rgba.chunks_exact(4).all(|px| px[3] == 255));
     }
 }
