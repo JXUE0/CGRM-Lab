@@ -10,12 +10,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::audio_pack::AudioPack;
-use crate::backpack::{PackModule, View};
+use crate::backpack::{Doubt, PackModule, View};
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
 use crate::logic_pack::LogicPack;
 use crate::picture_pack::PicturePack;
-use crate::sci_module::{CgrmSciModule, WORKED};
+use crate::sci_module::{asks_to_calculate, CgrmSciModule, WORKED};
 use crate::solid_pack::SolidPack;
 
 pub const PREVIEW_WIDTH: u32 = 480;
@@ -87,7 +87,15 @@ pub trait Coprocessor: Send + Sync {
     fn ops(&self) -> &'static [&'static str];
     fn matches_prompt(&self, prompt: &str) -> bool;
     fn system_spec(&self, prompt: &str) -> String;
+    /// Questions like this one, each with the commands that answer it.
+    fn examples(&self, _: &str) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
+    /// Why a command that worked may not be what the question asks for.
+    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<Doubt> {
+        None
+    }
 }
 
 const CANVAS_SPEC: &str = "\
@@ -114,7 +122,8 @@ impl Coprocessor for CgrmCanvasModule {
     }
 
     fn matches_prompt(&self, prompt: &str) -> bool {
-        let low = prompt.to_lowercase();
+        // A wavelength is a number, and "onda" alone is a drawing.
+        let low = prompt.to_lowercase().replace("longitud de onda", "");
         const VISUAL_KEYWORDS: &[&str] = &[
             "draw", "plot", "visualize", "render", "diagram", "schematic", "illustrate",
             "canvas", "figure", "graph", "field plot", "interference pattern", "dipole field",
@@ -137,6 +146,15 @@ impl Coprocessor for CgrmCanvasModule {
         }
         if op != "canvas" {
             return None;
+        }
+        // The two drawings are easy to mix up, and only a figure has these.
+        if cmd["code"].as_str().is_some_and(|c| c.contains("curve(") || c.contains("plot(")) {
+            let mut figure = cmd.clone();
+            figure["op"] = json!("figure");
+            if let Some(fields) = figure.as_object_mut() {
+                fields.remove("labels");
+            }
+            return Some(draw_figure(ctx, &figure));
         }
         let Some(code) = cmd.get("code").and_then(|v| v.as_str()).map(str::trim) else {
             return Some(json!({"ok": false, "code": "ERR_SYNTAX", "error": "canvas requires string 'code'."}));
@@ -185,15 +203,32 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
             ctx.latest_figure = Some((payload, figure));
             summary
         }
-        Err(error) => error.to_json(),
+        Err(error) => {
+            let mut refused = error.to_json();
+            if refused["hint"].is_null() && cmd["code"].as_str().is_some_and(|c| c.contains('\'')) {
+                refused["hint"] = json!("Write formulas and names without quotes: curve(x*exp(-x), x, 0, 8). Only words go between double quotes.");
+            }
+            refused
+        }
     }
 }
 
+/// Plots as a model should write them, for data and for a formula.
+const PLOT_DATA: (&str, &str) = (
+    "Draw these points with their best line: t = 0, 1, 2, 3 s and h = 5.1, 7, 8.8, 11.2 cm.",
+    r#"[{"op":"assert","s":"t","r":"v","o":[0,1,2,3],"unit":"s"},{"op":"assert","s":"h","r":"v","o":[5.1,7,8.8,11.2],"unit":"cm"},{"op":"eval","code":"f = fit_line(t, h)"},{"op":"figure","code":"title(\"Height\"); plot(t, h, f); show(f_slope)"}]"#,
+);
+const PLOT_CURVE: (&str, &str) = (
+    "Plot y = 3 sin(2x) for x from 0 to 5.",
+    r#"[{"op":"figure","code":"title(\"A sine\"); curve(3*sin(2*x), x, 0, 5)"}]"#,
+);
+
 /// Whether a drawing is a plot of data or of a formula, which needs the engine too.
-fn asks_for_plot(prompt: &str) -> bool {
+pub fn asks_for_plot(prompt: &str) -> bool {
     const WORDS: &[&str] = &[
         "plot", "graph", "chart", "curve", "histogram", "scatter", "best fit", "gráfica", "grafica", "gráfico",
         "grafico", "curva", "ajuste", "dispersión", "dispersion",
+        "la función", "la funcion", "the function",
     ];
     let low = prompt.to_lowercase();
     WORDS.iter().any(|w| low.contains(w)) || needs_data_tools(prompt)
@@ -255,14 +290,26 @@ impl ModuleRegistry {
 
     pub fn build_system_prompt(&self, active_ids: &[&'static str], prompt: &str) -> String {
         let mut specs = Vec::new();
-        for m in &self.modules {
-            if active_ids.contains(&m.id()) {
-                specs.push(format!("[{}]\n{}", m.display_name(), m.system_spec(prompt)));
-            }
-        }
         let mut examples = Vec::new();
+        let worked = |(q, c): &(&str, &str)| format!("Question: {q}\n<cgrm>[{c}]</cgrm>");
+        // A backpack made for the question goes first, and the general one is then a single line.
+        let special = |id: &str| active_ids.contains(&id) && !matches!(id, "sci" | "canvas");
+        let brief = self.modules.iter().any(|m| special(m.id())) && !asks_to_calculate(prompt) && !active_ids.contains(&"canvas");
+        for m in self.modules.iter().filter(|m| special(m.id())) {
+            specs.push(format!("[{}]\n{}", m.display_name(), m.system_spec(prompt)));
+            examples.extend(m.examples(prompt).iter().map(worked));
+        }
+        for m in self.modules.iter().filter(|m| active_ids.contains(&m.id()) && !special(m.id())) {
+            let spec = if brief { CgrmSciModule::brief() } else { m.system_spec(prompt) };
+            specs.push(format!("[{}]\n{spec}", m.display_name()));
+        }
         let data = needs_data_tools(prompt);
-        if active_ids.contains(&"sci") {
+        let plots = active_ids.contains(&"sci") && active_ids.contains(&"canvas") && asks_for_plot(prompt);
+        if plots {
+            specs.push(format!("[Data plots and curves: use this and not canvas]\n{}", cgrm_figure::GUIDE.trim()));
+            examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", PLOT_DATA.0, PLOT_DATA.1));
+            examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", PLOT_CURVE.0, PLOT_CURVE.1));
+        } else if active_ids.contains(&"sci") && !brief {
             examples.push(format!("Example (math): <cgrm>{EXAMPLE}</cgrm>"));
             if data {
                 examples.push(format!("Example (data): <cgrm>{DATA_EXAMPLE}</cgrm>"));
@@ -270,10 +317,7 @@ impl ModuleRegistry {
                 examples.extend(WORKED.iter().map(|(q, c)| format!("Question: {q}\n<cgrm>{c}</cgrm>")));
             }
         }
-        if active_ids.contains(&"sci") && active_ids.contains(&"canvas") && asks_for_plot(prompt) {
-            specs.push(format!("[Data plots and curves: use this and not canvas]\n{}", cgrm_figure::GUIDE.trim()));
-        }
-        if active_ids.contains(&"canvas") {
+        if active_ids.contains(&"canvas") && !plots {
             examples.push(
                 "Example (canvas): <cgrm>[{\"op\":\"canvas\",\"code\":\"rad=hypot(x,y); sun=circle(x,y,0,0,0.16); o1=ring(x,y,0,0,0.38,0.008); p1=circle(x,y,0.38,0,0.05); r=clamp(sun+0.25*o1+0.9*p1,0,1); g=clamp(0.78*sun+0.35*o1+0.55*p1,0,1); b=clamp(0.18*sun+0.6*o1+0.95*p1,0,1)\",\"labels\":[{\"text\":\"Sun\",\"x\":0,\"y\":-0.25,\"color\":\"#FDE047\",\"scale\":1.0}]}]</cgrm>".to_string(),
             );
@@ -288,6 +332,8 @@ impl ModuleRegistry {
              STRICT TURN-1 PROTOCOL:\n\
              - NEVER do mental arithmetic, and NEVER output <res> or </res> tags (the runtime injects <res> automatically).\n\
              - Start your Turn-1 visible output IMMEDIATELY with <cgrm>[ and end with ]</cgrm>. No prose or markdown fences before/after.\n\
+             - Between the tags goes only a JSON array of commands, each one an object with \"op\". Numbers are plain digits, never a formula. NEVER write there the reasoning or the answer.\n\
+             - Take every value from the question, not from the examples.\n\
              {canvas_rules}\
              - Keep any internal thinking brief so you emit <cgrm>[...]</cgrm> quickly.\n\
              Available commands:\n{}\n{}\n\
@@ -297,6 +343,11 @@ impl ModuleRegistry {
             specs.join("\n"),
             examples.join("\n")
         )
+    }
+
+    pub fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
+        let op = command["op"].as_str().filter(|_| result["ok"] == true)?;
+        self.modules.iter().find(|m| m.ops().contains(&op))?.doubt(command, result, question)
     }
 
     pub fn dispatch_command(
@@ -319,11 +370,16 @@ impl ModuleRegistry {
                 return res;
             }
         }
-        json!({
+        let ops: Vec<&str> = self.modules.iter().filter(|m| enabled_ids.contains(&m.id())).flat_map(|m| m.ops()).copied().collect();
+        let mut refused = json!({
             "ok": false,
             "code": "ERR_UNSUPPORTED_OP",
-            "error": format!("Operation '{op}' is unsupported or its module is disabled.")
-        })
+            "error": format!("There is no operation '{op}' here. The operations are: {}.", ops.join(", "))
+        });
+        if ops.contains(&"eval") {
+            refused["hint"] = json!("A function such as mean or sqrt goes in the code of an eval: {\"op\":\"eval\",\"code\":\"mean(m)\"}.");
+        }
+        refused
     }
 }
 
@@ -370,7 +426,27 @@ mod tests {
         let plain = reg.build_system_prompt(&["sci"], "Compute 2+2");
         assert!(plain.contains("case-sensitive") && plain.contains(WORKED[0].1) && !plain.contains("fit_line") && !plain.contains("figure"));
         let data = reg.build_system_prompt(&ids, "Fit a line to these measurements and plot them");
-        assert!(data.contains("fit_line") && data.contains("residuals(f)") && data.contains(DATA_EXAMPLE));
+        assert!(data.contains("fit_line") && data.contains("residuals(f)") && data.contains(PLOT_DATA.1));
+        let alone = reg.build_system_prompt(&["logic"], "Does it follow that Ana passed?");
+        assert!(alone.contains("<cgrm>[{\"op\":\"entails\"") && !alone.contains("CODATA"));
+        // A measure in a question for another backpack doesn't fill the prompt with the general one.
+        let steel = "Make in 3D a steel cylinder of 20 mm. What is its mass?";
+        let solid = reg.build_system_prompt(&reg.active_ids_for_prompt(steel, &ModuleToggles::default()), steel);
+        assert!(solid.contains("NEVER from eval") && solid.contains(EXAMPLE) && !solid.contains("Built-in SI constants"), "{solid}");
+    }
+
+    #[test]
+    fn the_plots_of_the_prompt_are_drawn() {
+        let reg = ModuleRegistry::default_scientific();
+        let mixed_up = PLOT_CURVE.1.replace("\"figure\"", "\"canvas\"");
+        for (question, commands) in [PLOT_DATA, PLOT_CURVE, ("the wrong operation", mixed_up.as_str())] {
+            let mut ctx = TurnContext::new();
+            for c in serde_json::from_str::<Vec<Value>>(commands).unwrap() {
+                let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);
+                assert_eq!(r["ok"], true, "{question}: {r}");
+            }
+            assert!(ctx.latest_figure.is_some());
+        }
     }
 
     #[test]

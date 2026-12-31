@@ -1,9 +1,10 @@
 //! CGRM-Sci coprocessor module wrapping `cgrm::engine::CgrmEngine`.
 
-use cgrm::guide::{needs_data_tools, COMMANDS, DATA_COMMANDS};
+use cgrm::guide::{needs_data_tools, COMMANDS, DATA_COMMANDS, EXAMPLE};
 use cgrm::proxy::needs_cgrm_backpack;
-use serde_json::Value;
+use serde_json::{json, Value};
 
+use crate::backpack::Doubt;
 use crate::coprocessor::{Coprocessor, TurnContext};
 
 /// Mistakes that small models make when they write commands.
@@ -27,7 +28,44 @@ pub const WORKED: &[(&str, &str)] = &[
     ),
 ];
 
+/// For a question that another backpack answers and that may still need a calculation.
+const ONLY_IF_NEEDED: &str = "Only for a calculation that the backpack above can't make. Bind each value, and then write the formula with its names:";
+
+/// Whether the question asks for a calculation in so many words, and not only because it has a measure in it.
+pub fn asks_to_calculate(prompt: &str) -> bool {
+    let no_digits: String = prompt.chars().filter(|c| !c.is_ascii_digit()).collect();
+    needs_cgrm_backpack(&no_digits)
+}
+
+/// A question with a measure in it, such as "47 uF at 12 V", that the engine's own list of words lets pass.
+fn asks_about_a_measure(prompt: &str) -> bool {
+    const UNITS: &[&str] = &[
+        "V", "mV", "kV", "A", "mA", "uA", "µA", "W", "mW", "kW", "MW", "J", "kJ", "MJ", "kWh", "Wh", "cal", "kcal", "eV", "keV", "MeV", "N", "kN",
+        "Pa", "kPa", "MPa", "GPa", "bar", "atm", "psi", "F", "mF", "uF", "µF", "μF", "nF", "pF", "H", "mH", "uH", "ohm", "ohms", "Ω", "kΩ", "kohm",
+        "C", "°C", "ºC", "°F", "K", "g", "mg", "kg", "ug", "µg", "L", "l", "mL", "ml", "m", "mm", "cm", "km", "nm", "um", "µm", "s", "ms", "min", "h",
+        "Hz", "kHz", "MHz", "GHz", "mol", "mmol", "m/s", "km/h", "m/s²", "m²", "m³", "cm²", "cm³", "m^2", "m^3", "cm^2", "cm^3", "rpm", "T", "mT",
+    ];
+    const ASKS: &[&str] = &["?", "how ", "find ", "what ", "convert", "estimate", "cuánt", "cuant", "halla", "determina", "convierte", "obtén", "estima"];
+    let low = prompt.to_lowercase();
+    if !ASKS.iter().any(|w| low.contains(w)) {
+        return false;
+    }
+    let words: Vec<&str> = prompt.split_whitespace().map(|w| w.trim_matches(['.', ',', ';', ':', '?', '¿', '(', ')'])).collect();
+    words.iter().enumerate().any(|(i, word)| {
+        let unit = word.trim_start_matches(|c: char| c.is_ascii_digit() || matches!(c, '.' | ','));
+        let starts = word.starts_with(|c: char| c.is_ascii_digit());
+        starts && (UNITS.contains(&unit) || (unit.is_empty() && words.get(i + 1).is_some_and(|next| UNITS.contains(next))))
+    })
+}
+
 pub struct CgrmSciModule;
+
+impl CgrmSciModule {
+    /// One line for a question that belongs to another backpack.
+    pub fn brief() -> String {
+        format!("{ONLY_IF_NEEDED} {EXAMPLE}")
+    }
+}
 
 impl Coprocessor for CgrmSciModule {
     fn id(&self) -> &'static str {
@@ -43,7 +81,7 @@ impl Coprocessor for CgrmSciModule {
     }
 
     fn matches_prompt(&self, prompt: &str) -> bool {
-        needs_cgrm_backpack(prompt)
+        needs_cgrm_backpack(prompt) || asks_about_a_measure(prompt)
     }
 
     /// The engine's own words, so a function that it adds is known here without a change.
@@ -55,12 +93,27 @@ impl Coprocessor for CgrmSciModule {
         }
     }
 
+    /// "distance/time*1000/3600", when the engine has converted the units already.
+    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
+        const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000"];
+        let code = command["code"].as_str().filter(|_| result["unit"].is_string())?;
+        let factor = code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
+            .find(|n| FACTORS.contains(n) && !question.contains(*n))?;
+        let text = format!("The formula has {factor}, which I didn't give. CGRM converts every unit by itself, so a conversion factor makes the result wrong: write the formula without it.");
+        Some(Doubt { key: "doubt_factor", text })
+    }
+
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         let op = cmd.get("op").and_then(|v| v.as_str())?;
         if !self.ops().contains(&op) {
             return None;
         }
-        let res = ctx.engine.execute_json(&cmd.to_string());
+        let mut res = ctx.engine.execute_json(&cmd.to_string());
+        // The engine names the bitwise operation, and a model that meant a power doesn't see why.
+        if res["ok"] == false && cmd["code"].as_str().is_some_and(|c| c.contains('^')) {
+            res["hint"] = json!("A power is **, as in d**2. Here ^ is the bitwise xor.");
+        }
         if res["ok"].as_bool().unwrap_or(false) {
             // What a figure needs to repeat the calculation.
             if matches!(op, "assert" | "eval") {
@@ -96,6 +149,25 @@ impl Coprocessor for CgrmSciModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_measure_in_a_question_is_enough() {
+        for asks in ["Un condensador de 47 uF se carga a 12 V. ¿Cuánta energía guarda?", "What current goes through 220Ω at 5 V?"] {
+            assert!(CgrmSciModule.matches_prompt(asks), "{asks}");
+        }
+        for not in ["What happened in 1492?", "Write a poem of 4 lines", "Give me 3 ideas for a logo"] {
+            assert!(!CgrmSciModule.matches_prompt(not), "{not}");
+        }
+        assert!(asks_to_calculate("Compute the mass of a 3D part") && !asks_to_calculate("A 3D steel cylinder of 20 mm. What is its mass?"));
+    }
+
+    #[test]
+    fn a_power_written_as_xor_gets_a_hint() {
+        let mut ctx = TurnContext::new();
+        CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "assert", "s": "d", "r": "v", "o": 20, "unit": "mm"}));
+        let r = CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "eval", "code": "pi*d^2/4"})).unwrap();
+        assert!(r["ok"] == false && r["hint"].as_str().unwrap().contains("d**2"), "{r}");
+    }
 
     #[test]
     fn the_worked_examples_give_the_right_answer() {

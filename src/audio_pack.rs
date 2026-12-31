@@ -3,25 +3,44 @@
 use cgrm_audio::{render_audio, render_audio_viz_png, AudioSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{four, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
+use crate::backpack::{four, with_numbers, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
     "sound", "sonido", "audio", "melody", "melodía", "melodia", "chord", "acorde", "listen", "escuchar", "doppler",
     "beat frequency", "beats per second", "batido", "pulsaciones", "synth", "sintetiza", "musical", "música", "musica",
     "overtone", "armónico", "armonico", "tuning fork", "diapasón", "diapason", " tone ", " tono ", "440 hz", ".wav",
+    " sonar", "suene", "campana", "guitar", "piano", "violin", "violín",
 ];
 
 const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of these forms:
-- a formula of t in seconds, for left l and right r: {"op":"audio","title":"Two forks","duration_s":4,"math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"}
-- notes as NOTE:BEATS@VOLUME, chords with commas and ~ for a rest: {"op":"audio","title":"Arpeggio","bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 [A3,C4,E4]:2@0.7 ~:1"}
+- a formula of t in seconds, for left l and right r, with duration_s: "math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"
+- notes as NOTE:BEATS@VOLUME, one after the other, with the names of the question (A3 or La3): "bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 ~:1 E4:2@0.7". ~ is a rest. ONLY notes that sound at the same time go in brackets, as a chord: [A3,C4,E4]:2. A beat lasts 60/bpm seconds.
 - several at once: "tracks":[{"name":"bass","engine":"fm","pattern":"A2:4"},{"name":"wind","math_code":"s = 0.2*noise(300*t,0); l = s; r = s"}]
 engine: karplus (plucked string), fm (bell, piano), subtractive (strings, bass), percussion (kick snare hihat clap timpani).
-Keep the sum below 1, or it is cut. Give duration_s with a formula."#;
+Keep the sum below 1, or it is cut. A formula has only t: give every other name its value first."#;
 
-const DOPPLER: &str = "\nA source of frequency f0 that passes at speed v and distance d, with c = 343: ts = t - t_pass; te = (c*c*ts - sqrt(c*c*v*v*ts*ts + (c*c - v*v)*d*d))/(c*c - v*v); phase = tau*f0*te. Never multiply a changing frequency by t.";
+const CHORD: (&str, &str) = (
+    "Play on a piano, at 120 bpm, F4 and then E4, half a second each, and an A minor chord of 1 second at the end.",
+    r#"{"op":"audio","title":"Two notes and a chord","bpm":120,"engine":"fm","pattern":"F4:1 E4:1 [A3,C4,E4]:2"}"#,
+);
+const SWELL: (&str, &str) = (
+    "Make a 3 s sound of a 200 Hz tone that grows from nothing.",
+    r#"{"op":"audio","title":"Growing tone","duration_s":3,"math_code":"s = 0.6*(t/3)*sin(tau*200*t); l = s; r = s"}"#,
+);
+const PASSES: (&str, &str) = (
+    "A horn of 400 Hz passes at 20 m/s, 5 m from me. Let me hear 8 s of it.",
+    r#"{"op":"audio","title":"Passing horn","duration_s":8,"math_code":"c = 343; v = 20; d = 5; ts = t - 4; te = (c*c*ts - sqrt(c*c*v*v*ts*ts + (c*c - v*v)*d*d))/(c*c - v*v); s = 0.6*d/sqrt(d*d + v*v*ts*ts)*sin(tau*400*te); l = s; r = s"}"#,
+);
+
+const DOPPLER: &str = "\nFor something that passes by, take the formula of the example whole and change f0, v, d and the middle of ts. Never multiply a changing frequency by t.";
 
 const USAGE: &str = r#"{"op":"audio","duration_s":2,"math_code":"s = 0.5*sin(tau*440*t); l = s; r = s"} or {"op":"audio","bpm":96,"engine":"karplus","pattern":"A3:1 E4:1"}"#;
+
+fn passes_by(prompt: &str) -> bool {
+    let low = prompt.to_lowercase();
+    ["doppler", "siren", "ambulanc"].iter().any(|w| low.contains(w))
+}
 
 pub struct AudioPack;
 
@@ -45,9 +64,11 @@ impl Backpack for AudioPack {
     }
 
     fn guide(&self, prompt: &str) -> String {
-        let low = prompt.to_lowercase();
-        let passes = ["doppler", "siren", "sirena"].iter().any(|w| low.contains(w));
-        format!("{GUIDE}{}", if passes { DOPPLER } else { "" })
+        format!("{GUIDE}{}", if passes_by(prompt) { DOPPLER } else { "" })
+    }
+
+    fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
+        if passes_by(prompt) { vec![PASSES] } else { vec![CHORD, SWELL] }
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -120,7 +141,11 @@ impl Backpack for AudioPack {
 /// The keys of a track that a command with a single one can have at its top.
 const OF_TRACK: &[&str] = &["name", "synth", "engine", "pattern", "math_code", "start_beat", "repeat", "gain", "pan"];
 
+/// The fields that hold words, a formula or notes, where digits are not a number.
+const TEXTS: &[&str] = &["op", "title", "name", "engine", "synth", "pattern", "math_code"];
+
 fn request(command: &Value) -> Result<AudioSpec, String> {
+    let command = with_numbers(command, TEXTS);
     let mut spec = command.as_object().ok_or("The command is not an object.")?.clone();
     spec.remove("op");
     if !spec.contains_key("tracks") {
@@ -155,10 +180,61 @@ fn long_form(track: &mut Map<String, Value>) {
     if let Some(engine) = engine {
         synth.entry("engine").or_insert(engine);
     }
+    // A formula is its own instrument. With another one, the engine looks for notes and finds none.
+    if track.contains_key("math_code") && !track.contains_key("pattern") {
+        synth.insert("engine".into(), json!("math"));
+    }
     if !synth.contains_key("engine") {
         synth.insert("engine".into(), json!(if track.contains_key("math_code") { "math" } else { "subtractive" }));
     }
     track.insert("synth".into(), Value::Object(synth));
+    if let Some(Value::String(pattern)) = track.get_mut("pattern") {
+        *pattern = letters(&together(pattern));
+    }
+}
+
+/// `C4,E4,G4:2` is one chord. Without its brackets the engine plays the notes one after the other.
+fn together(pattern: &str) -> String {
+    let chord = |token: &str| {
+        let Some((before, last)) = token.rsplit_once(',') else { return false };
+        !token.contains(['[', ']']) && !before.is_empty() && !before.contains(':') && last.contains(':')
+    };
+    let token = |t: &str| match t.split_once(':') {
+        Some((notes, rest)) if chord(t) => format!("[{notes}]:{rest}"),
+        _ => t.to_string(),
+    };
+    pattern.split_whitespace().map(token).collect::<Vec<_>>().join(" ")
+}
+
+/// Do re mi, as in Spanish, to letters. La4 is A4.
+fn letters(pattern: &str) -> String {
+    const NAMES: &[(&str, char)] = &[("sol", 'G'), ("do", 'C'), ("re", 'D'), ("mi", 'E'), ("fa", 'F'), ("la", 'A'), ("si", 'B')];
+    let mut out = String::with_capacity(pattern.len());
+    let mut rest = pattern;
+    let mut inside = false;
+    while let Some(c) = rest.chars().next() {
+        let named = NAMES.iter().filter(|_| !inside).find(|(name, _)| {
+            rest.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name))
+                && rest[name.len()..].trim_start_matches(['#', 'b', '♯', '♭']).starts_with(|c: char| c.is_ascii_digit())
+        });
+        let taken = match named {
+            Some((name, letter)) => {
+                out.push(*letter);
+                name.len()
+            }
+            None => {
+                out.push(match c {
+                    '♯' => '#',
+                    '♭' => 'b',
+                    c => c,
+                });
+                c.len_utf8()
+            }
+        };
+        inside = c.is_alphanumeric();
+        rest = &rest[taken..];
+    }
+    out
 }
 
 fn fields_of(command: &Value) -> Vec<Field> {
@@ -212,6 +288,27 @@ mod tests {
     }
 
     #[test]
+    fn what_small_models_write_is_understood() {
+        assert_eq!(letters("La3:1 [Do4,Mib4]:2 sol#4:1 snare:1 ~:1"), "A3:1 [C4,Eb4]:2 G#4:1 snare:1 ~:1");
+        assert_eq!(letters("A3:1 Bb4:1 F#3:2"), "A3:1 Bb4:1 F#3:2");
+        assert_eq!(together("C4,E4,G4:2@0.8 A3:1, B3:1 [C4,E4]:1"), "[C4,E4,G4]:2@0.8 A3:1, B3:1 [C4,E4]:1");
+        let a = run(json!({"op": "audio", "bpm": "60", "engine": "karplus", "pattern": "La3:1 Si3:1"}));
+        assert_eq!(a.view.fields[0].value, "La3:1 Si3:1", "the sheet keeps what was written");
+        run(json!({"op": "audio", "duration_s": "1", "engine": "fm", "math_code": "s = 0.5*sin(tau*440*t); l = s; r = s"}));
+    }
+
+    #[test]
+    fn the_examples_make_the_sound_that_their_question_asks_for() {
+        let heard = |(_, command): (&str, &str)| run(serde_json::from_str(command).unwrap());
+        for (example, hertz, within) in [(SWELL, 200.0, 0.01), (PASSES, 400.0, 0.1)] {
+            let a = heard(example);
+            let f = a.result["strongest_frequency"]["value"].as_f64().unwrap();
+            assert!((f / hertz - 1.0).abs() < within && a.view.warnings.is_empty(), "{f} {:?}", a.view.warnings);
+        }
+        assert!(heard(CHORD).view.warnings.is_empty());
+    }
+
+    #[test]
     fn notes_play_and_a_loud_sound_is_told() {
         assert_eq!(run(json!({"op": "audio", "engine": "karplus", "pattern": "A3:1 E4:1"})).view.fields[0].label, "notes");
         let loud = run(json!({"op": "audio", "duration_s": 1, "math_code": "s = 3*sin(tau*440*t); l = s; r = s"}));
@@ -223,7 +320,7 @@ mod tests {
     fn only_a_question_about_sounds_needs_it() {
         assert!(AudioPack.matches("Let me hear the sound of two forks") && AudioPack.matches("Haz un sonido de 440 Hz"));
         assert!(!AudioPack.matches("What is the speed of sound at 20 degC?"));
-        assert!(AudioPack.guide("an ambulance and its Doppler effect").contains("t_pass") && !AudioPack.guide("a chord").contains("t_pass"));
+        assert!(AudioPack.examples("an ambulance and its Doppler effect")[0].1.contains("sqrt") && AudioPack.examples("a chord").len() == 2);
     }
 
     #[test]

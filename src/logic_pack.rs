@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use cgrm_logic::{solve_logic, LogicOutcome, LogicReport, LogicSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{Answer, Backpack, Field, Refusal, Step, Table, Tone, Values, View};
+use crate::backpack::{with_numbers, Answer, Backpack, Doubt, Field, Refusal, Step, Table, Tone, Values, View};
 
 struct Form {
     op: &'static str,
@@ -18,6 +18,8 @@ struct Form {
     /// The object of the engine's request that holds the fields. Empty for the ones at its top.
     inside: &'static str,
     when: &'static str,
+    /// A question and its command. A small model copies an example more than it follows a rule.
+    question: &'static str,
     usage: &'static str,
     /// Words of a question that may need it, in English and Spanish.
     words: &'static [&'static str],
@@ -29,19 +31,22 @@ const FORMS: &[Form] = &[
         keys: &["premises", "conclusion"],
         inside: "",
         when: "does a conclusion follow from what is given",
-        usage: r#"{"op":"entails","premises":["rain -> wet","rain"],"conclusion":"wet"}"#,
+        question: "Every pilot has a licence. Omar has no licence. Does it follow that Omar is not a pilot?",
+        usage: r#"{"op":"entails","premises":["pilot -> licence","!licence"],"conclusion":"!pilot"}"#,
         words: &[
             "premise", "premisa", "does it follow", "follows from", "follow that", "se deduce", "se sigue", "valid argument",
             "argument valid", "argumento", "syllogism", "silogismo", "fallacy", "falacia", "implies", "implica", "logically",
             "lógicamente", "logicamente", "contradict", "contradic", "modus",
+            "can we conclude", "can i conclude", "we conclude that", "podemos concluir", "puedo concluir", "se concluye",
         ],
     },
     Form {
         op: "sat",
         keys: &["formula"],
         inside: "",
-        when: "find who is lying, or a case where everything holds. X says S is (X <-> (S))",
-        usage: r#"{"op":"sat","formula":"(A <-> !B) && (A || C)"}"#,
+        when: "find who is lying, or a case where everything holds. X says S is (X <-> (S)), one for each that speaks, joined with &&",
+        question: "Knights tell the truth and knaves lie. P says: at least one of us is a knave. Q says: P is not a knight. What are P and Q?",
+        usage: r#"{"op":"sat","formula":"(P <-> (!P || !Q)) && (Q <-> !P)"}"#,
         words: &[
             "knight", "knave", "caballero", "truth-teller", "liar", "mentiroso", "miente", "dice la verdad", "satisfiable",
             "satisfacible", "boolean", "booleana", "truth table", "tabla de verdad",
@@ -52,15 +57,17 @@ const FORMS: &[Form] = &[
         keys: &["formula"],
         inside: "",
         when: "is a formula always true",
-        usage: r#"{"op":"tautology","formula":"p || !p"}"#,
+        question: "Is it always true that p gives q or q gives p?",
+        usage: r#"{"op":"tautology","formula":"(p -> q) || (q -> p)"}"#,
         words: &["tautolog", "always true", "siempre verdadera", "siempre cierta", "truth table", "tabla de verdad"],
     },
     Form {
         op: "equivalent",
         keys: &["lhs", "rhs"],
         inside: "",
-        when: "are two conditions the same",
-        usage: r#"{"op":"equivalent","lhs":"!(a && b)","rhs":"!a || !b"}"#,
+        when: "are two conditions the same. Copy each one as the question writes it, even if it looks wrong",
+        question: "Is `(a && b) || (a && c)` the same condition as `a && (b || c)`?",
+        usage: r#"{"op":"equivalent","lhs":"(a && b) || (a && c)","rhs":"a && (b || c)"}"#,
         words: &[
             "logically equivalent", "lógicamente equivalente", "equivalent condition", "condiciones equivalentes",
             "equivalent expression", "expresiones equivalentes", "same condition", "misma condición", "refactor", "de morgan",
@@ -71,8 +78,9 @@ const FORMS: &[Form] = &[
         op: "csp",
         keys: &["variables", "all_different", "constraints", "max_solutions"],
         inside: "csp",
-        when: "place whole numbers under conditions, with each variable's possible values. Use == != < <= > >= + - * abs()",
-        usage: r#"{"op":"csp","variables":{"A":[1,2,3],"B":[1,2,3]},"all_different":[["A","B"]],"constraints":["A < B"]}"#,
+        when: "place whole numbers under conditions, with the possible values of each variable. The variables are the people or things, and the values are their places. Use == != < <= > >= + - * abs()",
+        question: "Rosa, Tom and Ivo speak on different days, from 1 to 4. Tom speaks before Rosa, and Ivo two days after Rosa. When does each one speak?",
+        usage: r#"{"op":"csp","variables":{"Rosa":[1,2,3,4],"Tom":[1,2,3,4],"Ivo":[1,2,3,4]},"all_different":[["Rosa","Tom","Ivo"]],"constraints":["Tom < Rosa","Ivo == Rosa + 2"]}"#,
         words: &[
             "puzzle", "acertijo", "rompecabezas", "schedule", "horario", "turnos", "calendario", "seat", "sentar", "sienta",
             "constraint", "restriccion", "restricción", "all different", "sudoku", "queens", "reinas", "assign", "asigna",
@@ -83,8 +91,9 @@ const FORMS: &[Form] = &[
         op: "deduce",
         keys: &["facts", "rules", "query"],
         inside: "datalog",
-        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation and no or: one rule for each case",
-        usage: r#"{"op":"deduce","facts":["parent(ana, luis)"],"rules":["older(X, Y) :- parent(X, Y)"],"query":"older(ana, ?)"}"#,
+        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation, and one rule for each case",
+        question: "Bruno manages Carla, and Carla manages Diego. Whoever manages someone is above them and above everyone below them. Who is above Diego?",
+        usage: r#"{"op":"deduce","facts":["manages(bruno, carla)","manages(carla, diego)"],"rules":["above(X, Y) :- manages(X, Y)","above(X, Z) :- manages(X, Y), above(Y, Z)"],"query":"above(?, diego)"}"#,
         words: &[
             "permission", "permiso", "ancestor", "antepasado", "ancestro", "descendant", "descendiente",
             "grandparent", "abuel", "facts and rules", "hechos y reglas", "datalog", "transitiv",
@@ -94,10 +103,22 @@ const FORMS: &[Form] = &[
         op: "graph",
         keys: &["nodes", "edges", "directed", "start", "end"],
         inside: "graph",
-        when: "shortest route with start and end, or an order and its cycles without them. An edge is [from, to, length]",
-        usage: r#"{"op":"graph","edges":[["A","B",4],["B","C",1]],"directed":false,"start":"A","end":"C"}"#,
+        when: "shortest route, with start and end. An edge is [from, to, length]",
+        question: "P-Q is 3 km, Q-R is 2 km and P-R is 7 km. What is the shortest route from P to R?",
+        usage: r#"{"op":"graph","edges":[["P","Q",3],["Q","R",2],["P","R",7]],"directed":false,"start":"P","end":"R"}"#,
         words: &[
             "shortest path", "shortest route", "camino más corto", "camino mas corto", "ruta más corta", "ruta mas corta",
+        ],
+    },
+    // The same operation for another question. A refused command gets the form above.
+    Form {
+        op: "graph",
+        keys: &["nodes", "edges", "directed", "start", "end"],
+        inside: "graph",
+        when: "an order, or the cycle that makes it impossible. An edge is [what comes first, what comes after], with no start or end",
+        question: "The roof needs the walls and the walls need the base. In what order are they built?",
+        usage: r#"{"op":"graph","edges":[["walls","roof"],["base","walls"]],"directed":true}"#,
+        words: &[
             "dependenc", "depends on", "depende de", "topological", "topológic", "deadlock", "cycle in the graph", "ciclo en el grafo",
         ],
     },
@@ -106,6 +127,7 @@ const FORMS: &[Form] = &[
         keys: &["axioms", "lemmas", "theorems"],
         inside: "theory",
         when: "axioms, and the theorems that should follow from them, in order",
+        question: "Take as axioms that a gives b and that b gives c. Prove the lemma that a gives c, and the theorem that without c there is no a.",
         usage: r#"{"op":"theory","axioms":["a -> b","b -> c"],"lemmas":["a -> c"],"theorems":["!c -> !a"]}"#,
         words: &["axiom", "lemma", "lema ", "lemas", "consistent theory", "teoría consistente"],
     },
@@ -113,8 +135,9 @@ const FORMS: &[Form] = &[
         op: "hoare",
         keys: &["inputs", "requires", "program", "ensures", "max_loop_iters", "max_states"],
         inside: "hoare",
-        when: "does a small whole-number program keep its promises for every input in a range. Use old_x and result in ensures",
-        usage: r#"{"op":"hoare","inputs":{"x":[0,20]},"requires":["x > 0"],"program":"let y = x - 1; if (y > 9) { y = 9; } return y;","ensures":["result >= 0","result < old_x"]}"#,
+        when: "does a small whole-number program keep its promises for every input in a range. Use old_x and result in ensures. Even is result % 2 == 0",
+        question: "For every whole n from 1 to 20, does this give at most 9 and less than n? let k = n - 1; if (k > 9) { k = 9; } return k;",
+        usage: r#"{"op":"hoare","inputs":{"n":[1,20]},"program":"let k = n - 1; if (k > 9) { k = 9; } return k;","ensures":["result <= 9","result < old_n"]}"#,
         words: &[
             "precondition", "precondición", "postcondition", "postcondición", "this function", "esta función", "this code",
             "este código", "este codigo", "this program", "este programa", "loop invariant", "invariante del bucle",
@@ -124,9 +147,13 @@ const FORMS: &[Form] = &[
 
 const OPS: &[&str] = &["entails", "sat", "tautology", "equivalent", "csp", "deduce", "graph", "theory", "hoare"];
 
+/// Operations that come with a question and its command. The others only have their form.
+const EXAMPLES: usize = 2;
+
 const RULES: &str = "\
 Checks true/false statements exactly. Not for algebra or calculus.\n\
 - Name each statement with letters and _ taken from the question. Operators: ! && || ^ -> <->\n\
+- A statement and its opposite are ONE name: if down is that it is down, then that it is up is !down.\n\
 - Write only what the question gives. NEVER add the answer as a premise, and NEVER write the verdict yourself.";
 
 const NOTE: &str = "Checked as written in the command. Whether the command says the same as the question is not checked.";
@@ -160,8 +187,27 @@ impl Backpack for LogicPack {
         if forms.is_empty() {
             forms = FORMS.iter().collect();
         }
-        let lines: Vec<String> = forms.iter().map(|f| format!("- {}: {}", f.when, f.usage)).collect();
+        let lines: Vec<String> = forms
+            .iter()
+            .enumerate()
+            .map(|(i, f)| match i < EXAMPLES {
+                true => format!("- {}: {}", f.op, f.when),
+                false => format!("- {}: {}", f.when, f.usage),
+            })
+            .collect();
         format!("{RULES}\n{}", lines.join("\n"))
+    }
+
+    fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
+        let forms = asked(prompt);
+        let forms = if forms.is_empty() { FORMS.iter().collect() } else { forms };
+        forms.iter().take(EXAMPLES).map(|f| (f.question, f.usage)).collect()
+    }
+
+    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<Doubt> {
+        let names = result["check_the_names"].as_str()?;
+        let text = format!("A rule or the query uses something that no fact or rule gives, so nothing can follow from it: {names} Add the rule that is missing.");
+        Some(Doubt { key: "doubt_names", text })
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -190,6 +236,9 @@ fn request(form: &Form, command: &Value) -> Result<LogicSpec, String> {
     if form.op == "graph" && body.contains_key("start") != body.contains_key("end") {
         return Err("A route needs both 'start' and 'end'.".into());
     }
+    if form.op == "graph" && body.get("start").is_some_and(|s| body.get("end") == Some(s)) {
+        return Err("'start' and 'end' are the same place. To find an order or a cycle, leave both out.".into());
+    }
     let mut spec = if form.inside.is_empty() { body } else { Map::from_iter([(form.inside.to_string(), Value::Object(body))]) };
     spec.insert("kind".into(), json!(form.op));
     serde_json::from_value(Value::Object(spec)).map_err(|e| e.to_string())
@@ -207,13 +256,21 @@ fn long_form(key: &str, value: &Value) -> Result<Value, String> {
         value.as_array().into_iter().flatten().filter_map(Value::as_object).try_for_each(|o| only(o, known, &format!("'{key}'")))
     };
     Ok(match (key, value) {
-        ("variables", Value::Object(named)) => named.iter().map(|(n, d)| json!({"name": n, "domain": d})).collect(),
+        ("variables", Value::Object(named)) => {
+            named.iter().map(|(n, d)| Ok(json!({"name": n, "domain": places(n, d)?}))).collect::<Result<Value, String>>()?
+        }
         ("variables", _) => {
             objects(&["name", "domain"])?;
             value.clone()
         }
-        ("inputs", Value::Object(named)) => named
-            .iter()
+        ("max_solutions" | "max_loop_iters" | "max_states", _) => with_numbers(value, &[]),
+        ("start" | "end", _) => as_text(value),
+        ("rules", Value::Array(rules)) => rules.iter().flat_map(one_for_each_case).collect(),
+        ("nodes", Value::Array(nodes)) => nodes.iter().map(as_text).collect(),
+        ("inputs", Value::Object(_)) => with_numbers(value, &[])
+            .as_object()
+            .into_iter()
+            .flatten()
             .map(|(n, range)| match range.as_array().map(Vec::as_slice) {
                 Some([min, max]) => Ok(json!({"name": n, "min": min, "max": max})),
                 _ => Err(format!("'{n}' needs its range as [min, max].")),
@@ -226,8 +283,8 @@ fn long_form(key: &str, value: &Value) -> Result<Value, String> {
         ("edges", Value::Array(edges)) => {
             objects(&["from", "to", "weight"])?;
             let edge = |e: &Value| match e.as_array().map(Vec::as_slice) {
-                Some([from, to]) => json!({"from": from, "to": to}),
-                Some([from, to, weight]) => json!({"from": from, "to": to, "weight": weight}),
+                Some([from, to]) => json!({"from": as_text(from), "to": as_text(to)}),
+                Some([from, to, weight]) => json!({"from": as_text(from), "to": as_text(to), "weight": with_numbers(weight, &[])}),
                 _ => e.clone(),
             };
             edges.iter().map(edge).collect()
@@ -243,6 +300,30 @@ fn long_form(key: &str, value: &Value) -> Result<Value, String> {
         }
         _ => value.clone(),
     })
+}
+
+/// A place can be called 1, and the engine takes its name as a text.
+fn as_text(name: &Value) -> Value {
+    if name.is_number() { json!(name.to_string()) } else { name.clone() }
+}
+
+/// The engine has no "or" in a rule: `a :- b || c` is the two rules `a :- b` and `a :- c`.
+fn one_for_each_case(rule: &Value) -> Vec<Value> {
+    match rule.as_str().and_then(|r| r.split_once(":-")).filter(|(_, body)| body.contains("||")) {
+        Some((head, body)) => body.split("||").map(|case| json!(format!("{} :- {}", head.trim(), case.trim()))).collect(),
+        None => vec![rule.clone()],
+    }
+}
+
+/// The possible values of a variable. Models also write names here, which is the puzzle turned around.
+fn places(variable: &str, domain: &Value) -> Result<Value, String> {
+    let domain = with_numbers(domain, &[]);
+    match domain.as_array().is_some_and(|d| d.iter().any(Value::is_string)) {
+        true => Err(format!(
+            "The values of '{variable}' have to be whole numbers. Make each person or thing a variable, and number the places where it can go: \"Ana\":[1,2,3]."
+        )),
+        false => Ok(domain),
+    }
 }
 
 fn nodes_of(edges: &Value) -> Value {
@@ -508,9 +589,11 @@ mod tests {
 
     #[test]
     fn every_example_of_the_guide_runs() {
-        assert_eq!(FORMS.iter().map(|f| f.op).collect::<Vec<_>>(), OPS);
+        let mut ops: Vec<_> = FORMS.iter().map(|f| f.op).collect();
+        ops.dedup();
+        assert_eq!(ops, OPS);
         let expected = [
-            "follows", "possible", "always_true", "equivalent", "a_solution", "derived", "shortest_path", "all_follow",
+            "follows", "possible", "always_true", "equivalent", "one_solution", "derived", "shortest_path", "no_cycles", "all_follow",
             "holds_in_range",
         ];
         for (form, expected) in FORMS.iter().zip(expected) {
@@ -536,7 +619,7 @@ mod tests {
     #[test]
     fn a_program_shows_the_range_that_was_tried() {
         let view = run(serde_json::from_str(FORMS.last().unwrap().usage).unwrap()).view;
-        assert_eq!((view.values[0].label, view.values[0].items[0].1.as_str()), ("range", "0 … 20"));
+        assert_eq!((view.values[0].label, view.values[0].items[0].1.as_str()), ("range", "1 … 20"));
     }
 
     #[test]
@@ -575,6 +658,20 @@ mod tests {
         for field in &view.fields {
             assert_eq!(command.pointer(&field.path).unwrap(), &json!(field.value));
         }
+    }
+
+    #[test]
+    fn what_small_models_write_is_understood() {
+        assert_eq!(verdict(json!({"op":"csp","variables":{"A":["1","2"],"B":["1"]},"all_different":[["A","B"]]})).0, "one_solution");
+        assert_eq!(verdict(json!({"op":"graph","edges":[[1,2,"4"],[2,3,1]],"start":1,"end":3})).0, "shortest_path");
+        assert_eq!(verdict(json!({"op":"hoare","inputs":{"x":["0","9"]},"program":"return x;","ensures":["result >= 0"]})).0, "holds_in_range");
+        let or = json!({"op":"deduce","facts":["mother(ana, luis)","father(luis, eva)"],
+            "rules":["parent(X, Y) :- mother(X, Y) || father(X, Y)","grandparent(X, Z) :- parent(X, Y), parent(Y, Z)"],"query":"grandparent(ana, eva)"});
+        assert_eq!(verdict(or).0, "derived");
+        let turned = LogicPack.run(&json!({"op":"csp","variables":{"A":["Ana","Luis"]}})).unwrap_err();
+        assert!(turned.error.contains("each person or thing a variable"), "{}", turned.error);
+        let circle = LogicPack.run(&json!({"op":"graph","edges":[["a","b"],["b","a"]],"start":"a","end":"a"})).unwrap_err();
+        assert!(circle.error.contains("leave both out"), "{}", circle.error);
     }
 
     #[test]

@@ -13,13 +13,16 @@ use serde_json::{json, Value};
 
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{check_reply, describe};
-use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
+use crate::commands;
+use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, TokenUsage};
 use crate::numbers::NumberCheck;
 
 const MAX_TOOL_ROUNDS: usize = 3;
 const COMPILER_MAX_TOKENS: u32 = 2048;
 const FINAL_MAX_TOKENS: u32 = 1600;
+/// At zero, a model repeats its mistake word for word.
+const RETRY_TEMPERATURE: f32 = 0.5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TurnStatus {
@@ -104,74 +107,48 @@ pub enum ProgressEvent {
     CompareDone(Result<CompareOutcome, String>),
 }
 
+/// What the person reads. A model that wants to correct itself can write commands here, where nobody runs them.
 fn sanitize_visible_reply(text: &str) -> String {
-    text.replace("<res>", "")
-        .replace("</res>", "")
-        .trim()
-        .to_string()
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<cgrm>") {
+        out.push_str(&rest[..start]);
+        rest = rest[start..].find("</cgrm>").map_or("", |end| &rest[start + end + 7..]);
+    }
+    out.push_str(rest);
+    out.replace("<res>", "").replace("</res>", "").replace("```json\n\n```", "").trim().to_string()
 }
 
-/// Fallback for base models that emit a raw or fenced JSON array of CGRM commands
-/// on Turn 1 without wrapping it in `<cgrm>...</cgrm>`.
-fn extract_fallback_json_commands(content: &str, registry: &ModuleRegistry) -> Option<String> {
-    let trimmed = content.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let start = trimmed.find('[')?;
-    let end = trimmed.rfind(']')?;
-    if end <= start {
-        return None;
-    }
-    let slice = &trimmed[start..=end];
-    let val: Value = serde_json::from_str(slice).ok()?;
-    let arr = val.as_array()?;
-    if arr.is_empty() {
-        return None;
-    }
-    let all_valid = arr.iter().all(|item| {
-        item.get("op")
-            .and_then(|v| v.as_str())
-            .map(|op| op == "explain" || registry.owner(op).is_some())
-            .unwrap_or(false)
-    });
-    if all_valid {
-        Some(slice.to_string())
-    } else {
-        None
-    }
+/// Commands that a model wrote without the `<cgrm>` tags. A program that it only shows is not one.
+fn untagged(content: &str, registry: &ModuleRegistry) -> Option<Vec<Value>> {
+    let written = commands::read(content, true).ok()?.commands;
+    let known = |c: &Value| c["op"].as_str().is_some_and(|op| op == "explain" || registry.owner(op).is_some());
+    (!written.is_empty() && written.iter().all(known)).then_some(written)
 }
 
-fn parse_cgrm_block_json(raw: &str) -> Result<Vec<Value>, String> {
-    let cleaned = raw
-        .trim()
-        .trim_start_matches("```json")
-        .trim_start_matches("```")
-        .trim_end_matches("```")
-        .trim();
-    if cleaned.is_empty() || cleaned == "[]" {
-        return Ok(Vec::new());
-    }
-    if let Ok(val) = serde_json::from_str::<Value>(cleaned) {
-        return match val {
-            Value::Array(arr) => Ok(arr),
-            Value::Object(_) => Ok(vec![val]),
-            _ => Err("CGRM block JSON must be an array or command object.".into()),
-        };
-    }
-    // Try extracting outermost [...] if trailing text slipped into block
-    if let (Some(a), Some(b)) = (cleaned.find('['), cleaned.rfind(']')) {
-        if a < b {
-            if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(&cleaned[a..=b]) {
-                return Ok(arr);
-            }
+/// The results without what a model repeats and nobody asked for: hashes, sizes and times.
+fn for_the_model(results: &[Value]) -> String {
+    let mut results = results.to_vec();
+    for fields in results.iter_mut().filter_map(Value::as_object_mut) {
+        for key in ["sha256", "bytes", "width", "height", "render_ms", "latency_ms", "labels"] {
+            fields.remove(key);
         }
     }
-    if cleaned.contains('[') && !cleaned.trim_end().ends_with(']') {
-        Err("Compiler JSON truncated before closing ']' (max_tokens reached).".into())
-    } else {
-        Err("Compiler emitted invalid JSON inside <cgrm> block.".into())
-    }
+    json!(results).to_string()
+}
+
+/// For the explanation of a result that Lab still doubts.
+fn still_doubtful(why: Option<&str>) -> String {
+    why.map_or(String::new(), |why| format!(" One doubt is left: {why} Unless it is mistaken, start by telling me that the result may not be what I asked for, and why."))
+}
+
+/// What a question asked to make and no command made. Small models calculate and forget the drawing.
+fn not_made(active: &[&'static str], used: &[&'static str], prompt: &str) -> Option<&'static str> {
+    [("canvas", "drawing"), ("audio", "sound"), ("solid", "3D solid")]
+        .into_iter()
+        .filter(|(id, _)| active.contains(id) && !used.contains(id))
+        .map(|(id, thing)| if id == "canvas" && asks_for_plot(prompt) { "plot, with \"op\":\"figure\"" } else { thing })
+        .next()
 }
 
 /// What a turn has gathered so far.
@@ -186,6 +163,8 @@ struct Turn {
     verified_math: Option<Value>,
     /// The modules that answered, in the order of the registry.
     used: Vec<&'static str>,
+    /// Why the last commands could not be read.
+    unread: Option<String>,
     thinking: String,
     process_log: Vec<String>,
 }
@@ -202,6 +181,7 @@ impl Turn {
             trace: Vec::new(),
             verified_math: None,
             used: Vec::new(),
+            unread: None,
             thinking: String::new(),
             process_log: Vec::new(),
         }
@@ -226,10 +206,10 @@ impl Turn {
     }
 
     fn used_status(&self) -> TurnStatus {
-        if self.used.is_empty() {
-            TurnStatus::PassiveBypassed
-        } else {
-            TurnStatus::CgrmUsed(self.used.iter().map(|id| id.to_string()).collect())
+        match &self.unread {
+            _ if !self.used.is_empty() => TurnStatus::CgrmUsed(self.used.iter().map(|id| id.to_string()).collect()),
+            Some(error) => TurnStatus::CompilerTruncated(error.clone()),
+            None => TurnStatus::PassiveBypassed,
         }
     }
 
@@ -265,8 +245,9 @@ impl Turn {
         }
     }
 
-    fn unreadable(mut self, round: usize, raw_block: String, err: String, question: &str) -> TurnOutcome {
-        self.process_log.push(format!("Error: {err}"));
+    fn unreadable(&mut self, round: usize, raw_block: String, err: &str) {
+        self.process_log.push(format!("The commands could not be read: {err}"));
+        self.unread = Some(err.to_string());
         self.trace.push(TraceStep {
             round,
             raw_block,
@@ -274,7 +255,6 @@ impl Turn {
             results: vec![json!({"ok": false, "code": "ERR_PARSE", "error": err})],
             kernel_ms: 0.0,
         });
-        self.finish(format!("CGRM compiler output could not be parsed: {err}"), TurnStatus::CompilerTruncated(err), question)
     }
 }
 
@@ -394,6 +374,14 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     turn.process_log.push(route_step.clone());
     on_event(ProgressEvent::ProcessStep(route_step));
 
+    let mut failed: Vec<Value> = Vec::new();
+    // How much of the conversation holds before the first commands that failed.
+    let mut sound = conv.len();
+    let mut reminded = false;
+    // The doubt about the last commands, and the one that the model was already asked about.
+    let mut doubt: Option<String> = None;
+    let mut doubted: Option<String> = None;
+    let mut again = cfg.clone();
     for round in 1..=MAX_TOOL_ROUNDS {
         let step_lbl = format!("Round {round} of {MAX_TOOL_ROUNDS}: the model writes its commands");
         turn.process_log.push(step_lbl.clone());
@@ -401,7 +389,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         on_event(ProgressEvent::ProcessStep(step_lbl));
 
         let comp = chat_completion_stream_ex(
-            cfg,
+            &again,
             &conv,
             COMPILER_MAX_TOKENS,
             Some("</cgrm>"),
@@ -410,20 +398,21 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         )?;
         turn.add_completion(&comp);
 
-        let mut blocks = extract_cgrm_blocks(&comp.content);
-        if blocks.is_empty() && !comp.content.contains("<cgrm>") {
-            if let Some(recovered) = extract_fallback_json_commands(&comp.content, registry) {
-                let rec_msg = "Recovered raw JSON CGRM command array (model omitted <cgrm> tags).".to_string();
-                turn.process_log.push(rec_msg.clone());
-                on_event(ProgressEvent::ProcessStep(rec_msg));
-                blocks.push(recovered);
-            }
-        }
-        if blocks.is_empty() {
-            if comp.content.contains("<cgrm>") {
-                let err = "Compiler emitted an empty or truncated <cgrm> tag.".to_string();
-                return Ok(turn.unreadable(round, comp.content, err, &question));
-            }
+        let said = |role: &str, content: String| ChatMsg { role: role.into(), content };
+        let blocks = extract_cgrm_blocks(&comp.content);
+        let tagged = comp.content.contains("<cgrm>");
+        let whole = comp.usage.completion_tokens < u64::from(COMPILER_MAX_TOKENS);
+        let read = if tagged {
+            blocks.iter().map(|b| commands::read(b, whole)).collect::<Result<Vec<_>, _>>().and_then(|w| match w.is_empty() {
+                true => Err("The <cgrm> tag is empty.".to_string()),
+                false => Ok(w),
+            })
+        } else if let Some(commands) = untagged(&comp.content, registry) {
+            let note = "The model wrote its commands without the <cgrm> tags".to_string();
+            turn.process_log.push(note.clone());
+            on_event(ProgressEvent::ProcessStep(note));
+            Ok(vec![commands::Written { commands, mended: false }])
+        } else {
             let reply = if comp.content.trim().is_empty() {
                 turn.process_log.push("Finished · Model returned empty content (stopped during thinking).".into());
                 "The model finished without emitting a visible answer or <cgrm> command (inspect Thinking & Process above).".to_string()
@@ -435,15 +424,38 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             };
             let status = turn.used_status();
             return Ok(turn.finish(reply, status, &question));
-        }
-
-        let mut all_cmds = Vec::new();
-        for b in &blocks {
-            match parse_cgrm_block_json(b) {
-                Ok(mut cmds) => all_cmds.append(&mut cmds),
-                Err(err) => return Ok(turn.unreadable(round, b.clone(), err, &question)),
+        };
+        let written = match read {
+            Ok(written) => written,
+            Err(err) => {
+                turn.unreadable(round, comp.content.clone(), &err);
+                on_event(ProgressEvent::ProcessStep(format!("The commands could not be read: {err}")));
+                if round < MAX_TOOL_ROUNDS {
+                    // Without the text that failed: a small model that sees it copies it again.
+                    if let Some(last) = conv.last_mut() {
+                        last.content = format!(
+                            "{}\n\n(Your last commands could not be read. {err} Write only <cgrm>[{{\"op\":...}}]</cgrm>, a JSON array of commands as in the examples.)",
+                            last.content.split("\n\n(Your last commands").next().unwrap_or_default()
+                        );
+                    }
+                    again.temperature = again.temperature.max(RETRY_TEMPERATURE);
+                    continue;
+                }
+                conv.push(said("assistant", comp.content));
+                conv.push(said("user", if turn.used.is_empty() {
+                    "I couldn't read that either, so CGRM calculated nothing. Answer my question yourself, briefly and in its SAME language. Do NOT emit tags or commands, and do NOT say that CGRM checked anything.".into()
+                } else {
+                    "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands.".into()
+                }));
+                break;
             }
+        };
+        if written.iter().any(|w| w.mended) {
+            let note = "Lab mended the brackets or quotes that the model missed in its commands".to_string();
+            turn.process_log.push(note.clone());
+            on_event(ProgressEvent::ProcessStep(note));
         }
+        let all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
 
         if all_cmds.is_empty() {
             let s = "Model emitted <cgrm>[]</cgrm> — switching to direct answer.".to_string();
@@ -455,9 +467,18 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             });
             conv.push(ChatMsg {
                 role: "user".into(),
-                content: "No tool commands were needed. Please write your concise final answer directly.".into(),
+                content: "Then write the answer now, in the SAME language as my question, with the results above if there are any. Do NOT emit tags or commands.".to_string() + &still_doubtful(doubt.as_deref()),
             });
             break;
+        }
+
+        // The sheet runs every command that worked, and a corrected one takes the place of the doubtful one.
+        if let Some(step) = turn.trace.last_mut().filter(|_| doubted.is_some()) {
+            for (command, result) in step.commands.iter().zip(step.results.iter_mut()) {
+                if registry.doubt(command, result, &question).is_some() {
+                    *result = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
+                }
+            }
         }
 
         let t_exec = Instant::now();
@@ -475,7 +496,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 Some(_) => "making",
             }));
             let t_cmd = Instant::now();
-            let res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
+            let mut res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
             let ok = res["ok"].as_bool().unwrap_or(false);
             let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
             if !ok {
@@ -512,11 +533,16 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 turn.process_log.push(msg.clone());
                 on_event(ProgressEvent::ProcessStep(msg));
             }
+            if ok && op_name == "solid" && cmd.get("parts").is_none() && all_cmds.iter().filter(|c| c["op"] == "solid").count() > 1 {
+                res["note"] = json!("Built apart from the other solids, so whether they fit or collide was NOT checked. For that, send one command with \"parts\".");
+            }
             step_results.push(res);
         }
         let step_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
         turn.kernel_ms += (step_ms - round_canvas_ms).max(0.0);
-        let res_json = serde_json::to_string(&step_results).unwrap_or_else(|_| "[]".into());
+        let res_json = for_the_model(&step_results);
+        let same_mistake = had_error && all_cmds == failed;
+        failed = all_cmds.clone();
         turn.trace.push(TraceStep {
             round,
             raw_block: blocks.join("\n"),
@@ -525,6 +551,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             kernel_ms: (step_ms * 1000.0).round() / 1000.0,
         });
 
+        if same_mistake {
+            // One copy of a mistake is enough to correct it, and two teach it.
+            conv.truncate(sound);
+        }
         conv.push(ChatMsg {
             role: "assistant".into(),
             content: comp.content,
@@ -536,23 +566,56 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nOne or more commands returned ok=false. Emit a corrected <cgrm>[...]</cgrm> JSON array and STOP."
+                    "<res>{res_json}</res>\nOne or more commands returned ok=false.{} Emit a corrected <cgrm>[...]</cgrm> JSON array with all the commands, and STOP.",
+                    if same_mistake { " These are the SAME commands as before, and they fail in the same way: change what \"error\" says." } else { "" }
                 ),
             });
+            if same_mistake {
+                again.temperature = again.temperature.max(RETRY_TEMPERATURE);
+            }
             continue;
         } else if had_error {
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). Report the error honestly and do NOT invent the missing results."
+                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). In the SAME language as my question, say in plain words what CGRM could not do and why. Do NOT invent the missing results, and do NOT emit tags or commands."
                 ),
             });
             break;
+        }
+        doubt = turn.trace.last().and_then(|step| {
+            if step.commands.iter().all(|c| c["op"] == "assert") {
+                return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
+            }
+            step.commands.iter().zip(&step.results).find_map(|(c, r)| registry.doubt(c, r, &question)).map(|d| d.text)
+        });
+        if let Some(why) = doubt.clone().filter(|_| doubt != doubted && round < MAX_TOOL_ROUNDS) {
+            doubted = Some(why.clone());
+            let note = format!("Lab doubts a command and asks the model again: {why}");
+            turn.process_log.push(note.clone());
+            on_event(ProgressEvent::ProcessStep(note));
+            conv.push(said("user", format!(
+                "<res>{res_json}</res>\n{why} Send all the commands again, corrected, in <cgrm>[...]</cgrm> and STOP. If they were right as they are, write only <cgrm>[]</cgrm>."
+            )));
+            sound = conv.len();
+            continue;
+        }
+        let missing = not_made(&active_ids, &turn.used, prompt).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
+        if let Some(thing) = missing {
+            reminded = true;
+            let note = format!("No command made the {thing}, so Lab asks the model for it");
+            turn.process_log.push(note.clone());
+            on_event(ProgressEvent::ProcessStep(note));
+            conv.push(said("user", format!(
+                "<res>{res_json}</res>\nIf my question also asks for a {thing}, no command has made it yet: send it now in <cgrm>[...]</cgrm> and STOP. If it doesn't, write only <cgrm>[]</cgrm>."
+            )));
+            sound = conv.len();
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the numbers, units and verdicts above. Do NOT emit <cgrm> or <res> tags."
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}",
+                    still_doubtful(doubt.as_deref())
                 ),
             });
             break;
@@ -856,6 +919,66 @@ mod tests {
         let out = run_turn(&cfg, &[], "Draw the solar system", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("trunc");
         assert!(matches!(out.status, TurnStatus::CompilerTruncated(_)));
         assert!(!out.trace.is_empty());
+    }
+
+    #[test]
+    fn commands_that_cannot_be_read_get_a_second_chance() {
+        let (base, reqs) = spawn_scripted_server(vec![
+            (false, "<cgrm>[A is a knave and B is a knight.]</cgrm>".into(), 40, 12),
+            (false, r#"<cgrm>[{"op":"sat","formula":"(A <-> !B) && (B <-> (A && B))"]</cgrm>"#.into(), 90, 30),
+            (true, "A is a knight and B a knave.\n<cgrm>[{\"op\":\"sat\"}]</cgrm>".into(), 110, 12),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "Knights tell the truth and knaves lie. A says: B is a knave. B says: we are both knights. What are they?";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("second chance");
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["logic".into()]));
+        assert_eq!((out.rounds, out.reply.as_str()), (3, "A is a knight and B a knave."));
+        assert!(out.process_log.iter().any(|l| l.contains("mended the brackets")));
+        let sent = reqs.lock().unwrap();
+        assert!(sent[1].contains("There is no command in it") && !sent[1].contains("A is a knave and B is a knight") && sent[1].contains("\"temperature\":0.5"));
+    }
+
+    #[test]
+    fn a_doubtful_command_is_asked_again_and_replaced() {
+        let car = |code: &str| format!(r#"<cgrm>[{{"op":"assert","s":"d","r":"v","o":120,"unit":"km"}},{{"op":"assert","s":"t","r":"v","o":100,"unit":"min"}},{{"op":"eval","code":"{code}"}}]</cgrm>"#);
+        let (base, reqs) = spawn_scripted_server(vec![(false, car("d*1000/(t*60)"), 60, 40), (false, car("d/t"), 90, 40), (true, "20 m/s.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let out = run_turn(&cfg, &[], "A car goes 120 km in 100 min. What is its speed in m/s?", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("car");
+        assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap().round(), 20.0);
+        assert_eq!((out.trace[0].results[2]["code"].as_str(), out.trace[1].results[2]["ok"].as_bool()), (Some("REPLACED"), Some(true)));
+        assert!(reqs.lock().unwrap()[1].contains("The formula has 1000"));
+    }
+
+    #[test]
+    fn a_doubt_that_the_model_leaves_reaches_the_person() {
+        let box_only = r#"<cgrm>[{"op":"solid","material":"pla","root":{"op":"box","size":[50,20,30]}}]</cgrm>"#;
+        let (base, reqs) = spawn_scripted_server(vec![(false, box_only.into(), 60, 40), (false, "<cgrm>[]</cgrm>".into(), 90, 4), (true, "30 cm3.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "A closed 3D printed PLA box of 50 x 30 x 20 mm has walls of 2 mm. How much plastic does it need?";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("box");
+        assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
+        let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
+        assert_eq!(sheet.doubts, ["doubt_hollow"]);
+    }
+
+    #[test]
+    fn a_forgotten_plot_is_asked_for_once() {
+        let fit = r#"<cgrm>[{"op":"assert","s":"x","r":"v","o":[1,2,3,4]},{"op":"assert","s":"y","r":"v","o":[2.1,3.9,6.2,7.8]},{"op":"eval","code":"f = fit_line(x, y)"}]</cgrm>"#;
+        let prompt = "Dibuja la gráfica de x = 1, 2, 3, 4; y = 2.1, 3.9, 6.2, 7.8 con su recta";
+        for (second, drawn) in [(r#"<cgrm>[{"op":"figure","code":"plot(x, y, f)"}]</cgrm>"#, true), ("<cgrm>[]</cgrm>", false)] {
+            let (base, _) = spawn_scripted_server(vec![(false, fit.into(), 60, 40), (false, second.into(), 90, 20), (true, "Listo.".into(), 110, 12)]);
+            let cfg = EndpointConfig { base_url: base, ..Default::default() };
+            let reg = ModuleRegistry::default_scientific();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("plot");
+            assert_eq!((out.figure.is_some(), out.rounds, out.reply.as_str()), (drawn, 3, "Listo."));
+        }
     }
 
     #[test]

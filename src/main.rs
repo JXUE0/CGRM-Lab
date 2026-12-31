@@ -6,9 +6,12 @@ mod audio_pack;
 mod backpack;
 mod canvas_dsl;
 mod check;
+mod commands;
 mod coprocessor;
 mod figure;
 mod format;
+#[cfg(test)]
+mod live;
 mod llm_client;
 mod logic_pack;
 mod media;

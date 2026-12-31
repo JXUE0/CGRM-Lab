@@ -6,7 +6,7 @@ use std::time::Duration;
 use cgrm_3d::{build_scene, GeometryDiagnostics, Scene3DSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{four, Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
+use crate::backpack::{four, with_numbers, Answer, Backpack, Doubt, Field, Refusal, Table, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -16,16 +16,25 @@ const WORDS: &[&str] = &[
     "bearing", "rodamiento", "center of mass of", "centro de masa de",
 ];
 
-const GUIDE: &str = r##"Builds a solid in millimeters, with y up, and measures its volume, mass, balance and collisions. One command:
-- one piece: {"op":"solid","title":"Plate","material":"aluminum_6061","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","radius":5,"height":20}]}}
-- several: "parts":[{"name":"base","material":"steel_304","root":{...}},{"name":"shaft","material":"brass","root":{...}}] instead of material and root.
-Shapes: box size [x,y,z] | sphere radius | cylinder radius, height (along y) | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height | hex_prism radius, height | strut from, to, radius
-They take translate [x,y,z] and rotate_deg [x,y,z]. Each is centered on its own middle.
-Operations, with children: union | subtract (the first minus the rest, which must go right through) | intersect | polar_array count, array_radius, axis | linear_array count, step [x,y,z] | mirror axis | shell thickness
-Materials: pla petg abs aluminum_6061 steel_304 titanium_ti64 copper brass carbon_fiber oak_wood glass water silicon
-Use the measures of the question. A hole of diameter 10 has radius 5."##;
+const GUIDE: &str = r##"Builds a solid in millimeters and measures its volume, mass, balance and collisions. The mass and the volume of a solid come from here, NEVER from eval or from a density of yours. One command:
+- one piece: "material" and "root", which is a shape or an operation
+- several that touch, fit or collide: all in the "parts" of ONE command, each with name, material and root. Solids in separate commands never meet.
+Shapes: box size [x,y,z] | sphere diameter | cylinder diameter, height | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height | hex_prism radius, height | strut from, to, radius
+y is up: the thickness of a plate is the y of its box, and a cylinder stands along y.
+Every shape has its middle at 0,0,0 until it takes translate [x,y,z] or rotate_deg [x,y,z]. A box 60 wide goes from x = -30 to x = 30, so a hole 12 from its edge is at x = 18 or -18.
+Operations, with children: union | subtract (the first minus the rest: make each hole longer than the piece, and for a hollow piece take a smaller one from inside it) | intersect | polar_array count, array_radius, axis | linear_array count, step [x,y,z] | mirror axis
+Materials: pla petg abs aluminum_6061 (aluminio) steel_304 (acero) titanium_ti64 (titanio) copper (cobre) brass (latón) carbon_fiber oak_wood (roble) glass (vidrio) water (agua) silicon"##;
 
-const USAGE: &str = r#"{"op":"solid","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","radius":5,"height":20}]}}"#;
+const PLATE: (&str, &str) = (
+    "A PLA plate measures 60 x 40 mm and is 8 mm thick. It has a hole of 10 mm, 12 mm from one of its short edges. What does it weigh?",
+    r#"{"op":"solid","title":"Plate","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","diameter":10,"height":20,"translate":[18,0,0]}]}}"#,
+);
+const PIN: (&str, &str) = (
+    "Does an aluminum pin of 8 mm and 30 mm long fit in a copper ring of 16 mm outside, 9 mm inside and 5 mm long?",
+    r#"{"op":"solid","title":"Pin in a ring","parts":[{"name":"ring","material":"copper","root":{"op":"subtract","children":[{"op":"cylinder","diameter":16,"height":5},{"op":"cylinder","diameter":9,"height":20}]}},{"name":"pin","material":"aluminum_6061","root":{"op":"cylinder","diameter":8,"height":30}}]}"#,
+);
+
+const USAGE: &str = r#"{"op":"solid","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","diameter":10,"height":20}]}}"#;
 
 /// An assembly on a finer grid takes longer than anyone waits.
 const FINEST_ASSEMBLY: u64 = 128;
@@ -56,21 +65,46 @@ impl Backpack for SolidPack {
         GUIDE.to_string()
     }
 
+    fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
+        const SEVERAL: &[&str] = &[
+            "assembl", "ensambl", "fit", "encaja", "cabe", "collid", "choca", "colision", "touch", "toca", "inside", "dentro", "part", "pieza", "both", "ambas",
+            "ambos", "two ", "dos ", "stack", "apila",
+        ];
+        let low = prompt.to_lowercase();
+        // One example too many, and a small model mixes the two forms.
+        if SEVERAL.iter().any(|w| low.contains(w)) { vec![PLATE, PIN] } else { vec![PLATE] }
+    }
+
     fn time_limit(&self) -> Duration {
         Duration::from_secs(30)
     }
 
+    fn doubt(&self, command: &Value, _: &Value, question: &str) -> Option<Doubt> {
+        doubt(command, question)
+    }
+
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
         let refuse = |error: String| Refusal { error, usage: Some(USAGE) };
-        let mut fields = command.as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
+        let mut whole = with_numbers(command, TEXTS);
+        long_form(&mut whole);
+        let mut fields = whole.as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
         fields.remove("op");
         let mut warnings = Vec::new();
         if fields.contains_key("parts") && fields.get("resolution").and_then(Value::as_u64).is_some_and(|r| r > FINEST_ASSEMBLY) {
             fields.insert("resolution".into(), json!(FINEST_ASSEMBLY));
             warnings.push(Warning { key: "solid_grid", text: format!("The grid was lowered to {FINEST_ASSEMBLY}, the finest for several parts.") });
         }
-        let spec: Scene3DSpec = serde_json::from_value(Value::Object(fields)).map_err(|e| refuse(e.to_string()))?;
-        let built = build_scene(&spec, true).map_err(refuse)?;
+        let mut spec: Scene3DSpec = serde_json::from_value(Value::Object(fields)).map_err(|e| refuse(e.to_string()))?;
+        // The engine says which grid a thin plate needs, and a model only gets lost with it.
+        let mut built = build_scene(&spec, true);
+        while let Some(resolution) = built.as_ref().err().and_then(|e| finer(e)).filter(|r| *r > spec.resolution) {
+            if !spec.parts.is_empty() && resolution as u64 > FINEST_ASSEMBLY {
+                break;
+            }
+            spec.resolution = resolution;
+            built = build_scene(&spec, true);
+        }
+        let built = built.map_err(refuse)?;
         let d = &built.mesh.diagnostics;
         for text in &d.warnings {
             if warnings.iter().all(|w| w.text != *text) {
@@ -125,6 +159,111 @@ impl Backpack for SolidPack {
             sha256: d.stl_sha256.clone(),
         };
         Ok(Answer { result, view })
+    }
+}
+
+/// The grid that the engine asks for: "... Use resolution 92."
+fn finer(error: &str) -> Option<usize> {
+    let (_, after) = error.split_once("Use resolution ")?;
+    after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+const TEXTS: &[&str] = &["op", "title", "name", "material", "axis", "color"];
+
+/// The engine measures any solid well, also one that isn't what the question describes.
+fn doubt(command: &Value, question: &str) -> Option<Doubt> {
+    const HOLLOW: &[&str] = &[
+        "hole", "inner", "hollow", "wall", "tube", "ring", "bushing", "agujero", "taladro", "interior", "hueco", "hueca", "pared", "paredes", "tubo", "anillo", "casquillo",
+    ];
+    let low = question.to_lowercase();
+    let word = |w: &str| low.split(|c: char| !c.is_alphanumeric()).any(|q| q.trim_end_matches('s') == w || q == w);
+    let mut command = command.clone();
+    long_form(&mut command);
+    let (mut materials, mut takes_out, mut through) = (Vec::new(), false, None);
+    look(&command, &mut materials, &mut takes_out, &mut through);
+
+    if let Some(hollow) = HOLLOW.iter().find(|w| word(w)).filter(|_| !takes_out) {
+        let text = format!("The question has something hollow (\"{hollow}\"), and no \"subtract\" takes anything out: take the hole or the inside out of its piece.");
+        return Some(Doubt { key: "doubt_hollow", text });
+    }
+    let named: Vec<&str> = NAMES.iter().filter(|(alias, _)| word(alias)).map(|(_, name)| *name).collect();
+    if let Some(wrong) = materials.iter().find(|m| !named.is_empty() && !named.contains(&m.as_str())) {
+        let text = format!("The material {wrong} is not in the question, which says {}.", named.join(", "));
+        return Some(Doubt { key: "doubt_material", text });
+    }
+    through.map(|text| Doubt { key: "doubt_halfway", text })
+}
+
+/// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.
+fn look(node: &Value, materials: &mut Vec<String>, takes_out: &mut bool, halfway: &mut Option<String>) {
+    match node {
+        Value::Array(items) => items.iter().for_each(|n| look(n, materials, takes_out, halfway)),
+        Value::Object(fields) => {
+            materials.extend(node["material"].as_str().map(str::to_string));
+            *takes_out |= matches!(node["op"].as_str(), Some("subtract" | "shell"));
+            if node["op"] == "subtract" && halfway.is_none() {
+                *halfway = stops_halfway(&node["children"]);
+            }
+            fields.values().for_each(|n| look(n, materials, takes_out, halfway));
+        }
+        _ => {}
+    }
+}
+
+/// Only for upright pieces and holes, which is how small models write them.
+fn stops_halfway(children: &Value) -> Option<String> {
+    let turned = |n: &Value| n["rotate_deg"].as_array().is_some_and(|r| r.iter().any(|v| v.as_f64() != Some(0.0)));
+    let ends = |n: &Value| {
+        let tall = n["height"].as_f64().or(n["size"][1].as_f64())?;
+        let middle = n["translate"][1].as_f64().unwrap_or(0.0);
+        (!turned(n)).then_some((middle - tall / 2.0, middle + tall / 2.0))
+    };
+    let (piece, holes) = children.as_array()?.split_first()?;
+    let (bottom, top) = ends(piece)?;
+    holes.iter().filter(|h| h["op"] == "cylinder" || h["op"] == "box").find_map(|h| {
+        let (from, to) = ends(h)?;
+        let inside = |y: f64| y > bottom + 1e-6 && y < top - 1e-6;
+        (inside(from) != inside(to)).then(|| {
+            format!("A hole goes from y = {from} to y = {to} and its piece from y = {bottom} to y = {top}, so it doesn't go through. For a through hole make it longer than the piece, with 0 in the y of its translate.")
+        })
+    })
+}
+
+/// The everyday names of the materials, in English and Spanish. The sheet shows the one that it became.
+const NAMES: &[(&str, &str)] = &[
+    ("steel", "steel_304"), ("stainless steel", "steel_304"), ("stainless_steel", "steel_304"), ("acero", "steel_304"), ("acero inoxidable", "steel_304"),
+    ("aluminum", "aluminum_6061"), ("aluminium", "aluminum_6061"), ("aluminio", "aluminum_6061"), ("titanium", "titanium_ti64"), ("titanio", "titanium_ti64"),
+    ("copper", "copper"), ("cobre", "copper"), ("brass", "brass"), ("latón", "brass"), ("laton", "brass"), ("wood", "oak_wood"), ("oak", "oak_wood"),
+    ("madera", "oak_wood"), ("roble", "oak_wood"), ("glass", "glass"), ("vidrio", "glass"), ("cristal", "glass"), ("agua", "water"), ("silicon", "silicon"),
+    ("silicio", "silicon"), ("pla", "pla"), ("petg", "petg"), ("abs", "abs"),
+];
+
+fn known_as(material: &str) -> Option<&'static str> {
+    let low = material.trim().to_lowercase();
+    NAMES.iter().find(|(alias, _)| *alias == low).map(|(_, name)| *name)
+}
+
+/// Turns what models write into the engine's own form: a diameter, one child, or a move as an operation.
+fn long_form(node: &mut Value) {
+    match node {
+        Value::Array(items) => items.iter_mut().for_each(long_form),
+        Value::Object(fields) => {
+            if let Some(d) = fields.get("diameter").and_then(Value::as_f64).filter(|_| !fields.contains_key("radius")) {
+                fields.remove("diameter");
+                fields.insert("radius".into(), json!(d / 2.0));
+            }
+            if let Some(name) = fields.get("material").and_then(Value::as_str).and_then(known_as) {
+                fields.insert("material".into(), json!(name));
+            }
+            if let Some(child) = fields.remove("child") {
+                fields.entry("children").or_insert(json!([child]));
+            }
+            if matches!(fields.get("op").and_then(Value::as_str), Some("translate" | "rotate")) && fields.contains_key("children") {
+                fields.insert("op".into(), json!("union"));
+            }
+            fields.values_mut().for_each(long_form);
+        }
+        _ => {}
     }
 }
 
@@ -200,7 +339,7 @@ fn fields_of(command: &Value) -> Vec<Field> {
 
 fn shape(node: &Value, path: String, part: &str, seen: &mut HashMap<String, usize>, out: &mut Vec<Field>) {
     const MEASURES: &[&str] = &[
-        "radius", "radius_bottom", "radius_top", "major_radius", "minor_radius", "height", "thickness", "count", "array_radius",
+        "diameter", "radius", "radius_bottom", "radius_top", "major_radius", "minor_radius", "height", "thickness", "count", "array_radius",
     ];
     let Some(op) = node["op"].as_str() else { return };
     let measures = || node.as_object().into_iter().flat_map(Map::keys).any(|k| k == "size" || MEASURES.contains(&k.as_str()));
@@ -259,8 +398,56 @@ mod tests {
     }
 
     #[test]
+    fn the_examples_answer_their_question() {
+        let built = |(_, command): (&str, &str)| SolidPack.run(&serde_json::from_str(command).unwrap()).unwrap_or_else(|r| panic!("{}", r.error));
+        let plate = built(PLATE);
+        let mass = (60.0 * 8.0 * 40.0 - std::f64::consts::PI * 25.0 * 8.0) / 1000.0 * 1.24;
+        let got = plate.result["mass"]["value"].as_f64().unwrap();
+        assert!((got / mass - 1.0).abs() < 0.03, "{got}, expected {mass}");
+        assert_eq!(plate.view.fields[3].path, "/root/children/1/diameter");
+        assert_eq!(built(PIN).view.verdict, "solid");
+    }
+
+    #[test]
+    fn a_thin_frame_gets_the_grid_that_it_needs() {
+        let frame = json!({"op": "solid", "material": "aluminio", "root": {"op": "subtract", "children": [
+            {"op": "box", "size": [100, 5, 80]}, {"op": "box", "size": [80, 5, 60]}]}});
+        let a = SolidPack.run(&frame).unwrap_or_else(|r| panic!("{}", r.error));
+        let got = a.result["volume"]["value"].as_f64().unwrap();
+        assert!((got / 16.0 - 1.0).abs() < 0.05, "{got}");
+    }
+
+    #[test]
+    fn what_small_models_write_is_understood() {
+        let odd = json!({"op": "solid", "material": "Latón", "root": {"op": "subtract", "children": [{"op": "box", "size": ["60", 8, 40]},
+            {"op": "translate", "translate": [18, 0, 0], "child": {"op": "cylinder", "diameter": "10", "height": 20}}]}});
+        let a = SolidPack.run(&odd).unwrap_or_else(|r| panic!("{}", r.error));
+        let x = a.result["center_of_mass_xyz"]["value"][0].as_f64().unwrap();
+        assert_eq!(a.result["material"], "brass");
+        assert!(x < -0.3, "the hole is on the right: {x}");
+    }
+
+    #[test]
+    fn a_solid_that_is_not_the_one_of_the_question_is_doubted() {
+        let of = |root: Value, material: &str, question: &str| doubt(&json!({"op": "solid", "material": material, "root": root}), question);
+        let tube = "A brass tube of 30 mm outside, 20 mm inside and 40 mm long. What does it weigh?";
+        let cylinder = |d: f64, h: f64, y: f64| json!({"op": "cylinder", "diameter": d, "height": h, "translate": [0, y, 0]});
+        let minus = |hole: Value| json!({"op": "subtract", "children": [cylinder(30.0, 40.0, 0.0), hole]});
+        assert!(of(cylinder(30.0, 40.0, 0.0), "brass", tube).unwrap().text.contains("hollow"));
+        assert!(of(minus(cylinder(20.0, 40.0, 0.0)), "aluminum_6061", tube).unwrap().text.contains("says brass"));
+        assert!(of(minus(cylinder(20.0, 40.0, 20.0)), "brass", tube).unwrap().text.contains("doesn't go through"));
+        assert_eq!(of(minus(cylinder(20.0, 40.0, 0.0)), "brass", tube), None);
+        assert_eq!(of(minus(cylinder(20.0, 50.0, 0.0)), "latón", tube), None);
+        assert_eq!(of(minus(cylinder(20.0, 30.0, 0.0)), "brass", tube), None, "an inside closed on both ends is hollow too");
+        assert_eq!(of(cylinder(20.0, 50.0, 0.0), "steel", "A steel cylinder of 20 mm and 50 mm. What is its mass?"), None);
+        for (question, command) in [PLATE, PIN] {
+            assert_eq!(doubt(&serde_json::from_str(command).unwrap(), question), None);
+        }
+    }
+
+    #[test]
     fn a_mistake_comes_back_with_the_right_form() {
-        for wrong in [json!({"op": "solid"}), json!({"op": "solid", "root": {"op": "sphere", "diameter": 10}}), json!({"op": "solid", "root": {"op": "box", "size": [60, 0.01, 40]}})] {
+        for wrong in [json!({"op": "solid"}), json!({"op": "solid", "root": {"op": "sphere", "width": 10}}), json!({"op": "solid", "root": {"op": "box", "size": [60, 0.01, 40]}})] {
             assert!(SolidPack.run(&wrong).unwrap_err().usage.is_some(), "{wrong}");
         }
     }

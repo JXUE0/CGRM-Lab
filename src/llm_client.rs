@@ -460,6 +460,11 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
     }
 
     let combined_for_est = format!("{full_reasoning}{full}");
+    if full.contains("</think>") {
+        let (visible, thought) = split_inline_think(&full);
+        full_reasoning.push_str(&thought);
+        full = visible;
+    }
     let final_usage = usage.unwrap_or_else(|| estimate_usage(messages, &combined_for_est));
     Ok(CompletionResult {
         content: full,
@@ -473,6 +478,11 @@ fn split_inline_think(raw: &str) -> (String, String) {
     let mut visible = String::new();
     let mut think = String::new();
     let mut rest = raw;
+    // Some servers put the opening tag in the prompt, so only the closing one arrives.
+    if let Some(end) = rest.find("</think>").filter(|end| rest.find("<think>").is_none_or(|start| start > *end)) {
+        think.push_str(&rest[..end]);
+        rest = &rest[end + 8..];
+    }
     while let Some(s) = rest.find("<think>") {
         visible.push_str(&rest[..s]);
         let after = &rest[s + 7..];
@@ -542,6 +552,14 @@ mod tests {
             }
         });
         format!("http://{addr}/v1")
+    }
+
+    #[test]
+    fn a_closing_tag_alone_ends_the_thinking() {
+        let split = |s| split_inline_think(s);
+        assert_eq!(split("so it is 4\n</think>\n\nFour."), ("Four.".into(), "so it is 4".into()));
+        assert_eq!(split("<think>a</think>b"), ("b".into(), "a".into()));
+        assert_eq!(split("plain"), ("plain".into(), String::new()));
     }
 
     #[test]

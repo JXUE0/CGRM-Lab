@@ -246,7 +246,8 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 toks.push(Tok::Op(c.to_string()));
                 i += 1;
             } else {
-                return Err(format!("Unexpected character '{c}' in canvas DSL."));
+                let words = if matches!(c, '"' | '\'') { " The code draws only shapes: put every text in the 'labels' field of the command." } else { "" };
+                return Err(format!("Unexpected character '{c}' in canvas DSL.{words}"));
             }
         }
         if toks.len() > MAX_TOKENS {
@@ -647,7 +648,16 @@ impl Parser {
             "tri" if args.len() == 8 => Ok(Expr::Tri(args)),
             "grid" if args.len() == 4 => Ok(Expr::Grid(args)),
             "axes" if args.len() == 3 => Ok(Expr::Axes(args)),
-            _ => Err(format!("Unsupported canvas function '{name}' with {} args.", args.len())),
+            _ => {
+                const FORMS: &[&str] = &[
+                    "circle(x,y,cx,cy,r)", "ring(x,y,cx,cy,r,w)", "rect(x,y,cx,cy,hw,hh)", "ellipse(x,y,cx,cy,rx,ry)", "line(x,y,x1,y1,x2,y2,w)",
+                    "arrow(x,y,x1,y1,x2,y2,w)", "tri(x,y,x1,y1,x2,y2,x3,y3)", "grid(x,y,step,w)", "axes(x,y,w)",
+                ];
+                Err(match FORMS.iter().find(|f| f.split('(').next() == Some(name)) {
+                    Some(form) => format!("'{name}' has {} values, and it takes {form}.", args.len()),
+                    None => format!("There is no canvas function '{name}' with {} values. The shapes are {}.", args.len(), FORMS.join(", ")),
+                })
+            }
         }
     }
 }

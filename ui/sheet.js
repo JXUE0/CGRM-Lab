@@ -425,7 +425,8 @@ export function turnView(turn, sheet, actions) {
   }
 
   function show(s) {
-    slots.headline.replaceChildren(headline(s) || "");
+    slots.headline.replaceChildren(headline(s) || "", s.doubts?.length
+      ? section(t("doubts"), null, h("ul.warnings", s.doubts.map((d) => h("li", t(d))))) : "");
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
       slots.text.replaceChildren(reply ? explanation(reply, s.check?.marks, before) : h("p.note", t("noExplanation")));
