@@ -1,0 +1,198 @@
+//! What a CGRM backpack is to Lab: a few operations that the model can ask for, a short guide, and an answer in a
+//! shape that the window shows without knowing which backpack it came from.
+
+use std::sync::{mpsc, Arc};
+use std::thread;
+use std::time::Duration;
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::coprocessor::{Coprocessor, TurnContext};
+
+/// A model writes the command, so it can be of any size and as nested as it likes.
+const MAX_COMMAND_BYTES: usize = 16 * 1024;
+const TIME_LIMIT: Duration = Duration::from_secs(8);
+/// The engines read formulas by recursion. With the limit above, this is enough for the deepest one.
+const STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// How an answer reads: yes, no, or not decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    Holds,
+    Fails,
+    Unknown,
+}
+
+/// A part of the command that the person can change in the sheet, to run it again without the model.
+#[derive(Debug, Clone, Serialize)]
+pub struct Field {
+    /// JSON pointer in the command.
+    pub path: String,
+    /// What it is, as a key that the window translates: `premise`, `conclusion`, `formula`...
+    pub label: &'static str,
+    pub value: String,
+    /// The answer for this part alone, when the engine gives one.
+    pub tone: Option<Tone>,
+}
+
+/// Named values, such as the ones of a counterexample.
+#[derive(Debug, Clone, Serialize)]
+pub struct Values {
+    pub label: &'static str,
+    pub items: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Table {
+    pub label: &'static str,
+    pub head: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    /// Rows of the whole table, which can be more than the ones here.
+    pub total: usize,
+}
+
+/// What the sheet shows for a command.
+#[derive(Debug, Clone, Serialize)]
+pub struct View {
+    pub pack: &'static str,
+    /// A key that the window translates. `says` is the same in English.
+    pub verdict: &'static str,
+    pub says: String,
+    pub tone: Tone,
+    pub fields: Vec<Field>,
+    pub values: Vec<Values>,
+    pub steps: Vec<String>,
+    pub table: Option<Table>,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Answer {
+    /// What the model gets: short, and without anything that only a person can see.
+    pub result: Value,
+    pub view: View,
+}
+
+#[derive(Debug, Clone)]
+pub struct Refusal {
+    pub error: String,
+    /// The right form of the operation. The model gets it only after a mistake, so it costs nothing before.
+    pub usage: Option<&'static str>,
+}
+
+pub trait Backpack: Send + Sync {
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
+    fn ops(&self) -> &'static [&'static str];
+    fn matches(&self, prompt: &str) -> bool;
+    /// Only the operations that this question may need.
+    fn guide(&self, prompt: &str) -> String;
+    fn run(&self, command: &Value) -> Result<Answer, Refusal>;
+}
+
+/// Runs a command away from the app, so that a fault or endless work in an engine doesn't close the window.
+fn run_apart(pack: &Arc<dyn Backpack>, command: &Value) -> Result<Answer, Refusal> {
+    let refuse = |error: String| Refusal { error, usage: None };
+    if command.to_string().len() > MAX_COMMAND_BYTES {
+        return Err(refuse(format!("The command is longer than {} KB.", MAX_COMMAND_BYTES / 1024)));
+    }
+    let (send, receive) = mpsc::channel();
+    let (pack, command) = (Arc::clone(pack), command.clone());
+    thread::Builder::new()
+        .stack_size(STACK_BYTES)
+        .spawn(move || {
+            let _ = send.send(pack.run(&command));
+        })
+        .map_err(|e| refuse(format!("The engine could not start: {e}")))?;
+    receive.recv_timeout(TIME_LIMIT).unwrap_or_else(|e| {
+        Err(refuse(match e {
+            mpsc::RecvTimeoutError::Timeout => format!("Not decided in {} seconds. Make it smaller.", TIME_LIMIT.as_secs()),
+            mpsc::RecvTimeoutError::Disconnected => "The engine failed on this command.".into(),
+        }))
+    })
+}
+
+/// A backpack among Lab's own modules.
+pub struct PackModule(pub Arc<dyn Backpack>);
+
+impl Coprocessor for PackModule {
+    fn id(&self) -> &'static str {
+        self.0.id()
+    }
+
+    fn display_name(&self) -> &'static str {
+        self.0.name()
+    }
+
+    fn ops(&self) -> &'static [&'static str] {
+        self.0.ops()
+    }
+
+    fn matches_prompt(&self, prompt: &str) -> bool {
+        self.0.matches(prompt)
+    }
+
+    fn system_spec(&self, prompt: &str) -> String {
+        self.0.guide(prompt)
+    }
+
+    fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
+        if !cmd["op"].as_str().is_some_and(|op| self.ops().contains(&op)) {
+            return None;
+        }
+        Some(match run_apart(&self.0, cmd) {
+            Ok(answer) => {
+                ctx.view = Some(answer.view);
+                answer.result
+            }
+            Err(refusal) => {
+                let mut out = json!({"ok": false, "code": "ERR_BACKPACK", "error": refusal.error});
+                if let Some(usage) = refusal.usage {
+                    out["usage"] = json!(usage);
+                }
+                out
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Broken;
+
+    impl Backpack for Broken {
+        fn id(&self) -> &'static str {
+            "broken"
+        }
+        fn name(&self) -> &'static str {
+            "Broken"
+        }
+        fn ops(&self) -> &'static [&'static str] {
+            &["break"]
+        }
+        fn matches(&self, _: &str) -> bool {
+            false
+        }
+        fn guide(&self, _: &str) -> String {
+            String::new()
+        }
+        fn run(&self, _: &Value) -> Result<Answer, Refusal> {
+            panic!("a fault in an engine")
+        }
+    }
+
+    #[test]
+    fn a_fault_in_an_engine_is_an_error_and_not_a_crash() {
+        let module = PackModule(Arc::new(Broken));
+        let mut ctx = TurnContext::new();
+        let r = module.execute_cmd(&mut ctx, &json!({"op": "break"})).unwrap();
+        assert_eq!((r["ok"].as_bool(), r["code"].as_str()), (Some(false), Some("ERR_BACKPACK")));
+        let long = module.execute_cmd(&mut ctx, &json!({"op": "break", "x": "a".repeat(MAX_COMMAND_BYTES)})).unwrap();
+        assert!(long["error"].as_str().unwrap().contains("16 KB"));
+        assert!(module.execute_cmd(&mut ctx, &json!({"op": "eval"})).is_none());
+    }
+}

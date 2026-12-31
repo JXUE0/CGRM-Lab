@@ -1,0 +1,214 @@
+//! A sheet: the question, what the engines gave, and what the person changed afterwards.
+//!
+//! Only commands are stored, never drawings or proofs. The engines always answer the same, so opening a sheet runs its
+//! commands again, and editing one runs them with the new values. Neither needs the model.
+
+use serde::Serialize;
+use serde_json::{json, Value};
+
+use crate::backpack::View;
+use crate::canvas_dsl::CanvasLabel;
+use crate::check::check_reply;
+use crate::coprocessor::{ModuleRegistry, TurnContext};
+use crate::llm_client::ChatMsg;
+use crate::numbers::NumberCheck;
+use crate::orchestrator::TraceStep;
+use crate::storage::{ChatSession, StoredTurn};
+
+#[derive(Debug, Serialize)]
+pub struct Drawing {
+    pub code: String,
+    pub labels: Vec<CanvasLabel>,
+    pub scalars: std::collections::HashMap<String, f64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Sheet {
+    pub commands: Vec<Value>,
+    /// One for each command.
+    pub results: Vec<Value>,
+    pub views: Vec<Option<View>>,
+    /// The payload that draws the plot.
+    pub figure: Option<Value>,
+    pub drawing: Option<Drawing>,
+    /// The numbers of the explanation against the results as they are now.
+    pub check: Option<NumberCheck>,
+    pub edited: bool,
+}
+
+/// Runs the commands in a new engine and compares `reply` with what comes out.
+pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question: &str) -> Sheet {
+    let ids = registry.ids();
+    let mut ctx = TurnContext::new();
+    let mut results = Vec::with_capacity(commands.len());
+    let mut views = Vec::with_capacity(commands.len());
+    for command in commands {
+        results.push(registry.dispatch_command(&mut ctx, &ids, command));
+        views.push(ctx.view.take());
+    }
+    let calculated = commands.iter().any(|c| c["op"].as_str().and_then(|op| registry.owner(op)).is_some_and(|id| id != "canvas"));
+    let step = TraceStep { round: 1, raw_block: String::new(), commands: commands.to_vec(), results, kernel_ms: 0.0 };
+    let steps = [step];
+    let check = calculated.then(|| check_reply(reply, &steps, question));
+    let [step] = steps;
+    Sheet {
+        commands: step.commands,
+        results: step.results,
+        views,
+        figure: ctx.latest_figure.map(|(payload, _)| payload),
+        drawing: ctx.latest_canvas.map(|(code, labels, _)| Drawing { code, labels, scalars: ctx.scalars }),
+        check,
+        edited: false,
+    }
+}
+
+/// The commands that the engines accepted, or the ones that the person left in their place.
+///
+/// A model that corrects itself repeats the commands that were right, so an exact repetition counts once.
+pub fn commands_of(turn: &StoredTurn) -> Vec<Value> {
+    if let Some(edited) = &turn.edited {
+        return edited.clone();
+    }
+    let mut out: Vec<Value> = Vec::new();
+    for step in &turn.trace {
+        for (command, result) in written(step).into_iter().zip(&step.results) {
+            if result["ok"] == true && !out.contains(&command) {
+                out.push(command);
+            }
+        }
+    }
+    out
+}
+
+/// Sessions saved before 0.3 have their commands only as text.
+fn written(step: &TraceStep) -> Vec<Value> {
+    if !step.commands.is_empty() {
+        return step.commands.clone();
+    }
+    let text = step.raw_block.trim();
+    let array = || text.get(text.find('[')?..=text.rfind(']')?);
+    serde_json::from_str(text).ok().or_else(|| serde_json::from_str(array()?).ok()).unwrap_or_default()
+}
+
+fn question_of(session: &ChatSession, turn: usize) -> String {
+    let before = session.turns[..turn].iter().flat_map(|t| [&t.user_prompt, &t.assistant_reply]);
+    before.chain([&session.turns[turn].user_prompt]).map(String::as_str).collect::<Vec<_>>().join("\n")
+}
+
+pub fn open(registry: &ModuleRegistry, session: &ChatSession, turn: usize) -> Result<Sheet, String> {
+    let t = session.turns.get(turn).ok_or("This question is no longer in the sheet.")?;
+    let mut sheet = run(registry, &commands_of(t), &t.assistant_reply, &question_of(session, turn));
+    sheet.edited = t.edited.is_some();
+    Ok(sheet)
+}
+
+/// What the model has to know of the sheet before the next question.
+pub fn history(registry: &ModuleRegistry, turns: &[StoredTurn]) -> Vec<ChatMsg> {
+    let mut out = Vec::new();
+    for t in turns {
+        out.push(ChatMsg { role: "user".into(), content: t.user_prompt.clone() });
+        let off = t.compare_off_reply.as_ref().filter(|_| t.compare_use_off_in_context);
+        let mut content = off.unwrap_or(&t.assistant_reply).clone();
+        if let Some(edited) = &t.edited {
+            let now = run(registry, edited, "", "");
+            let results: Vec<&Value> = now.results.iter().filter(|r| r["ok"] == true).collect();
+            content.push_str(&format!("\n\n[The user changed the data afterwards. The results are now: {}]", json!(results)));
+        }
+        out.push(ChatMsg { role: "assistant".into(), content });
+    }
+    out
+}
+
+/// A calculation typed by the person, with the names that the sheet and the earlier ones defined.
+pub fn calculate(registry: &ModuleRegistry, session: &ChatSession, code: &str) -> Value {
+    let ids = registry.ids();
+    let mut ctx = TurnContext::new();
+    let mine = session.calculations.iter().map(|c| json!({"op": "eval", "code": c["code"]}));
+    let is_input = |c: &Value| c["op"] == "assert" || c["op"] == "eval";
+    for command in session.turns.iter().flat_map(commands_of).filter(is_input).chain(mine) {
+        registry.dispatch_command(&mut ctx, &ids, &command);
+    }
+    registry.dispatch_command(&mut ctx, &ids, &json!({"op": "eval", "code": code}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::numbers::Source;
+    use crate::orchestrator::TurnOutcome;
+
+    fn turn(commands: Value, reply: &str) -> StoredTurn {
+        let registry = ModuleRegistry::default_scientific();
+        let commands = commands.as_array().unwrap().clone();
+        let results = run(&registry, &commands, "", "").results;
+        let mut out = TurnOutcome::empty();
+        out.reply = reply.into();
+        out.trace = vec![TraceStep { round: 1, raw_block: String::new(), commands, results, kernel_ms: 0.1 }];
+        StoredTurn::new("How far is 3 m/s for 12.5 s?".into(), out)
+    }
+
+    fn walk() -> StoredTurn {
+        let commands = json!([
+            {"op": "assert", "s": "v", "r": "v", "o": 3, "unit": "m/s"},
+            {"op": "assert", "s": "t", "r": "v", "o": 12.5, "unit": "s"},
+            {"op": "eval", "code": "v + t"},
+            {"op": "eval", "code": "d = v*t"},
+            {"op": "entails", "premises": ["a -> b", "a"], "conclusion": "b"}
+        ]);
+        turn(commands, "It is 37.5 m.")
+    }
+
+    fn session(turns: Vec<StoredTurn>) -> ChatSession {
+        ChatSession { id: "s1".into(), title: "Walk".into(), turns, calculations: Vec::new() }
+    }
+
+    #[test]
+    fn a_sheet_opens_with_what_the_engines_gave() {
+        let registry = ModuleRegistry::default_scientific();
+        let sheet = open(&registry, &session(vec![walk()]), 0).unwrap();
+        assert_eq!(sheet.commands.len(), 4, "the refused command is left out");
+        assert_eq!(sheet.views.iter().flatten().count(), 1);
+        assert_eq!(sheet.check.unwrap().marks, [("37.5".to_string(), Source::Engine)]);
+        assert!(!sheet.edited);
+    }
+
+    #[test]
+    fn an_edit_shows_that_the_text_is_out_of_date() {
+        let registry = ModuleRegistry::default_scientific();
+        let mut t = walk();
+        let mut commands = commands_of(&t);
+        commands[1]["o"] = json!(20);
+        t.edited = Some(commands);
+        let s = session(vec![t]);
+        let sheet = open(&registry, &s, 0).unwrap();
+        assert_eq!(sheet.results[2]["bound_vars"]["d"]["value"], 60.0);
+        assert_eq!(sheet.check.unwrap().marks[0].1, Source::Model);
+        let told = history(&registry, &s.turns);
+        assert!(told[1].content.contains("changed the data") && told[1].content.contains("60"));
+    }
+
+    #[test]
+    fn a_calculation_knows_the_names_of_the_sheet() {
+        let registry = ModuleRegistry::default_scientific();
+        let mut s = session(vec![walk()]);
+        assert_eq!(calculate(&registry, &s, "half = d/2")["bound_vars"]["half"]["value"], 18.75);
+        s.calculations.push(json!({"code": "half = d/2"}));
+        assert_eq!(calculate(&registry, &s, "half*2")["value"], 37.5);
+        assert_eq!(calculate(&registry, &session(vec![]), "6*7")["value"], 42.0);
+    }
+
+    #[test]
+    fn a_sheet_of_the_old_version_still_opens() {
+        let registry = ModuleRegistry::default_scientific();
+        let mut t = walk();
+        t.trace = vec![TraceStep {
+            round: 1,
+            raw_block: r#"<cgrm>[{"op":"eval","code":"6*7"}]</cgrm>"#.into(),
+            commands: vec![],
+            results: vec![json!({"ok": true, "value": 42})],
+            kernel_ms: 0.1,
+        }];
+        assert_eq!(open(&registry, &session(vec![t]), 0).unwrap().results[0]["value"], 42.0);
+        assert!(open(&registry, &session(vec![]), 0).is_err());
+    }
+}

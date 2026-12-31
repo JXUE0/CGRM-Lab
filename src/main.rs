@@ -1,18 +1,20 @@
-//! CGRM-Lab v0.2 — Tauri v2 + Pure-Rust Exact-Science Blackboard & Backpack Studio.
+//! CGRM-Lab: a desktop app to work on sheets where CGRM calculates and the model explains.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod board;
+mod backpack;
 mod canvas_dsl;
 mod check;
 mod coprocessor;
 mod figure;
 mod format;
 mod llm_client;
+mod logic_pack;
 mod numbers;
 mod orchestrator;
 mod proxy_bridge;
 mod sci_module;
+mod sheet;
 mod storage;
 
 use std::collections::HashMap;
@@ -26,58 +28,73 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use crate::board::{build_session_board, BoardGraph};
 use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
 use crate::coprocessor::ModuleRegistry;
-use crate::llm_client::{probe_endpoint, ChatMsg, EndpointConfig};
-use crate::orchestrator::{run_compare, run_turn, ProgressEvent};
+use crate::llm_client::{probe_endpoint, EndpointConfig};
+use crate::orchestrator::{explain_again, run_compare, run_turn, ProgressEvent};
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
+use crate::sheet::Sheet;
 use crate::storage::{
     delete_session, load_config, load_sessions, save_config, save_session, AppConfig, ChatSession,
     StoredTurn,
 };
 
-struct PresetDef {
-    label: &'static str,
-    subtitle: &'static str,
-    prompt: &'static str,
+/// A question of the start screen, in English and Spanish.
+#[derive(Serialize)]
+struct Example {
+    kind: &'static str,
+    title: [&'static str; 2],
+    prompt: [&'static str; 2],
 }
 
-const PRESETS: &[PresetDef] = &[
-    PresetDef {
-        label: "Gravity from a pendulum",
-        subtitle: "Lists of data, a fit and its plot",
-        prompt: "I timed one swing of a pendulum at seven lengths.\nL = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 m\nT = 1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, each ± 0.01 s\nFit a line to T**2 against L, find g with its uncertainty, and plot the data with the fit and its residuals.",
+const EXAMPLES: &[Example] = &[
+    Example {
+        kind: "answer",
+        title: ["Gravity from a pendulum", "La gravedad con un péndulo"],
+        prompt: [
+            "I timed one swing of a pendulum at seven lengths.\nL = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 m\nT = 1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, each ± 0.01 s\nFit a line to T**2 against L, find g with its uncertainty, and plot the data with the fit and its residuals.",
+            "Medí una oscilación de un péndulo con siete longitudes.\nL = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 m\nT = 1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, cada uno ± 0.01 s\nAjusta una recta a T**2 frente a L, calcula g con su incertidumbre y dibuja la gráfica con los datos, la recta y sus residuos.",
+        ],
     },
-    PresetDef {
-        label: "Pendulum ± Error (SI)",
-        subtitle: "SI units + Cl(0,0,1) RSS uncertainty",
-        prompt: "A simple pendulum has length L = 145 +/- 0.4 cm under standard gravity g_0. Compute its exact period T in SI seconds, RSS uncertainty, dominant error source, and briefly explain the small-angle approximation.",
+    Example {
+        kind: "answer",
+        title: ["Speed of the molecules of nitrogen", "Velocidad de las moléculas de nitrógeno"],
+        prompt: [
+            "What is the RMS speed of N2 gas at 25 degC? Use its molar mass, and explain the steps.",
+            "¿Cuál es la velocidad cuadrática media del gas N2 a 25 degC? Usa su masa molar y explica los pasos.",
+        ],
     },
-    PresetDef {
-        label: "N2 Gas RMS Speed (25 °C)",
-        subtitle: "CODATA 2022 + IUPAC molar_mass(N2)",
-        prompt: "Compute the exact RMS speed of N2 gas at T = 25 degC in SI m/s using CODATA constants and IUPAC molar_mass(N2), and list the kinetic theory steps.",
+    Example {
+        kind: "proof",
+        title: ["Did it rain?", "¿Llovió?"],
+        prompt: [
+            "If it rains, the street gets wet. The street is wet. Is it a valid argument to conclude that it rained?",
+            "Si llueve, la calle se moja. La calle está mojada. ¿Es un argumento válido concluir que llovió?",
+        ],
     },
-    PresetDef {
-        label: "Dipole + Field Plot + Theory",
-        subtitle: "Combined float64 math + CGRM-Canvas",
-        prompt: "Compute the electric dipole potential at (0.2, 0.3) from +1 at (-0.55, 0) and -1 at (+0.55, 0), explain equipotential contours briefly, and draw the dipole field on CGRM canvas.",
+    Example {
+        kind: "proof",
+        title: ["Five talks in five hours", "Cinco charlas en cinco horas"],
+        prompt: [
+            "Schedule five talks in hours 1 to 5, one in each hour. Math goes first. Physics is right before Audio. Rust is after Audio. Design is in hour 2. Is there only one order?",
+            "Haz el horario de cinco charlas en las horas 1 a 5, una en cada hora. Mates va primero. Física va justo antes de Audio. Rust va después de Audio. Diseño va en la hora 2. ¿Hay un solo orden?",
+        ],
     },
-    PresetDef {
-        label: "Solar System + Kepler Law",
-        subtitle: "Concentric orbits SDF + labeled diagram",
-        prompt: "Draw a clean solar system diagram with a central star, 3 concentric orbits and planets on CGRM canvas with labels, and explain Kepler's third law with a short structured summary.",
+    Example {
+        kind: "proof",
+        title: ["The sum of the odd numbers", "La suma de los impares"],
+        prompt: [
+            "Prove by induction that the sum of the first n odd numbers is n squared. Calculate the first case, and test the step n**2 + (2*n + 1) == (n + 1)**2 with n = 1, 2, 3, 4, 5, 6, 7, 8.",
+            "Demuestra por inducción que la suma de los n primeros impares es n al cuadrado. Calcula el primer caso y prueba el paso n**2 + (2*n + 1) == (n + 1)**2 con n = 1, 2, 3, 4, 5, 6, 7, 8.",
+        ],
     },
-    PresetDef {
-        label: "RC Circuit Schematic + τ",
-        subtitle: "Math + labeled Canvas diagram + lab guide",
-        prompt: "Given R = 4700 ohm and C = 0.0001 F, compute the RC time constant tau = R * C in seconds, draw a labeled RC low-pass circuit diagram on CGRM canvas using grid/rect/line/arrow primitives and canvas labels ('Vin', 'R=4.7kΩ', 'C=100µF', 'Vout'), and write step-by-step lab measurement instructions with an ASCII schematic.",
-    },
-    PresetDef {
-        label: "Kepler Root + Gaussian Integral",
-        subtitle: "Dual Newton-Raphson + Gauss-Legendre",
-        prompt: "Solve Kepler's equation x - 0.2*sin(x) - 1 = 0 near x0 = 1, and compute the exact Gaussian integral integrate(exp(-(x**2)), x, 0, 1).",
+    Example {
+        kind: "figure",
+        title: ["Charge of an RC filter", "Carga de un filtro RC"],
+        prompt: [
+            "A filter has R = 4.7 kohm and C = 100 uF. Calculate its time constant and plot the curve of its charge, 1 - exp(-t/tau), for five time constants.",
+            "Un filtro tiene R = 4.7 kohm y C = 100 uF. Calcula su constante de tiempo y dibuja la curva de su carga, 1 - exp(-t/tau), durante cinco constantes de tiempo.",
+        ],
     },
 ];
 
@@ -97,8 +114,9 @@ fn new_session() -> ChatSession {
         .unwrap_or(0);
     ChatSession {
         id: format!("s_{ts}"),
-        title: "New scientific board".into(),
+        title: String::new(),
         turns: Vec::new(),
+        calculations: Vec::new(),
     }
 }
 
@@ -112,31 +130,18 @@ fn svg_to_data_url(svg: &str) -> String {
     format!("data:image/svg+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(svg))
 }
 
-#[derive(Serialize)]
-struct PresetDto {
-    label: &'static str,
-    subtitle: &'static str,
-    prompt: &'static str,
-}
-
 #[tauri::command]
 fn get_bootstrap(state: State<'_, AppState>) -> Value {
     let cfg = state.config.lock().unwrap().clone();
     let sessions = state.sessions.lock().unwrap().clone();
     let proxy_running = state.proxy_handle.lock().unwrap().is_some();
-    let presets: Vec<PresetDto> = PRESETS
-        .iter()
-        .map(|p| PresetDto {
-            label: p.label,
-            subtitle: p.subtitle,
-            prompt: p.prompt,
-        })
-        .collect();
+    let backpacks: Vec<Value> = state.registry.list().into_iter().map(|(id, name)| json!({"id": id, "name": name})).collect();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
         "config": cfg,
         "sessions": sessions,
-        "presets": presets,
+        "examples": EXAMPLES,
+        "backpacks": backpacks,
         "proxy_running": proxy_running,
     })
 }
@@ -192,40 +197,30 @@ fn delete_session_cmd(state: State<'_, AppState>, id: String) -> Vec<ChatSession
     list.clone()
 }
 
-#[tauri::command]
-fn delete_turn_cmd(
-    state: State<'_, AppState>,
-    session_id: String,
-    turn_index: usize,
-) -> Result<Value, String> {
+fn with_session<T>(state: &AppState, id: &str, work: impl FnOnce(&mut ChatSession) -> Result<T, String>) -> Result<T, String> {
     let mut list = state.sessions.lock().unwrap();
-    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
-        if turn_index < sess.turns.len() {
-            sess.turns.remove(turn_index);
-            if sess.turns.is_empty() {
-                sess.title = "New scientific board".into();
-                delete_session(&sess.id);
-            } else {
-                save_session(sess)?;
-            }
-            let board = build_session_board(&sess.turns);
-            return Ok(json!({"session": sess.clone(), "board": board}));
-        }
-    }
-    Err("Turn not found.".into())
+    work(list.iter_mut().find(|s| s.id == id).ok_or("This sheet no longer exists.")?)
+}
+
+fn session_copy(state: &AppState, id: &str) -> Result<ChatSession, String> {
+    with_session(state, id, |s| Ok(s.clone()))
 }
 
 #[tauri::command]
-fn clear_session_cmd(state: State<'_, AppState>, session_id: String) -> Result<Value, String> {
-    let mut list = state.sessions.lock().unwrap();
-    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
-        sess.turns.clear();
-        sess.title = "New scientific board".into();
-        delete_session(&sess.id);
-        let board = build_session_board(&sess.turns);
-        return Ok(json!({"session": sess.clone(), "board": board}));
-    }
-    Err("Session not found.".into())
+fn delete_turn_cmd(state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<ChatSession, String> {
+    with_session(&state, &session_id, |sess| {
+        if turn_index >= sess.turns.len() {
+            return Err("This question is no longer in the sheet.".into());
+        }
+        sess.turns.remove(turn_index);
+        if sess.turns.is_empty() && sess.calculations.is_empty() {
+            sess.title.clear();
+            delete_session(&sess.id);
+        } else {
+            save_session(sess)?;
+        }
+        Ok(sess.clone())
+    })
 }
 
 #[tauri::command]
@@ -235,24 +230,66 @@ fn toggle_compare_context_cmd(
     turn_index: usize,
     use_off: bool,
 ) -> Result<(), String> {
-    let mut list = state.sessions.lock().unwrap();
-    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
+    with_session(&state, &session_id, |sess| {
         if let Some(t) = sess.turns.get_mut(turn_index) {
             t.compare_use_off_in_context = use_off;
             save_session(sess)?;
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
+/// Everything that the sheet shows for one question.
 #[tauri::command]
-fn get_session_board(state: State<'_, AppState>, session_id: String) -> BoardGraph {
-    let list = state.sessions.lock().unwrap();
-    if let Some(sess) = list.iter().find(|s| s.id == session_id) {
-        build_session_board(&sess.turns)
-    } else {
-        BoardGraph::default()
-    }
+async fn open_turn_cmd(state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<Sheet, String> {
+    let session = session_copy(&state, &session_id)?;
+    let registry = Arc::clone(&state.registry);
+    tauri::async_runtime::spawn_blocking(move || sheet::open(&registry, &session, turn_index))
+        .await
+        .map_err(|e| format!("The sheet could not be calculated: {e}"))?
+}
+
+/// Runs the question again with commands that the person changed. Without any, the original ones come back.
+#[tauri::command]
+async fn edit_turn_cmd(
+    state: State<'_, AppState>,
+    session_id: String,
+    turn_index: usize,
+    commands: Option<Vec<Value>>,
+) -> Result<Sheet, String> {
+    with_session(&state, &session_id, |sess| {
+        let turn = sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")?;
+        turn.edited = commands;
+        save_session(sess)
+    })?;
+    open_turn_cmd(state, session_id, turn_index).await
+}
+
+/// Calculates what the person typed after `=`, and keeps it in the sheet.
+#[tauri::command]
+async fn calculate_cmd(state: State<'_, AppState>, session_id: String, code: String) -> Result<ChatSession, String> {
+    let session = session_copy(&state, &session_id)?;
+    let registry = Arc::clone(&state.registry);
+    let (code, result) = tauri::async_runtime::spawn_blocking(move || {
+        let result = sheet::calculate(&registry, &session, &code);
+        (code, result)
+    })
+    .await
+    .map_err(|e| format!("The calculation stopped: {e}"))?;
+    with_session(&state, &session_id, |sess| {
+        if sess.title.is_empty() {
+            sess.title = short_title(&code);
+        }
+        sess.calculations.push(json!({"code": code, "result": result}));
+        save_session(sess)?;
+        Ok(sess.clone())
+    })
+}
+
+fn short_title(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let short: String = line.chars().take(60).collect();
+    if line.chars().count() > 60 { format!("{}…", short.trim_end()) } else { short }
 }
 
 #[tauri::command]
@@ -391,6 +428,41 @@ fn toggle_proxy_cmd(
     Ok(json!({"running": true, "port": bound}))
 }
 
+fn emit_progress(app: &AppHandle, event: ProgressEvent) {
+    let (name, payload) = match event {
+        ProgressEvent::Stage(key) => ("turn:stage", json!({"key": key})),
+        ProgressEvent::ProcessStep(s) => ("turn:step", json!({"text": s})),
+        ProgressEvent::ThinkingDelta(d) => ("turn:thinking", json!({"text": d})),
+        ProgressEvent::StreamDelta(d) => ("turn:delta", json!({"text": d})),
+        ProgressEvent::CompareDelta { is_on, text } => ("turn:compare_delta", json!({"is_on": is_on, "text": text})),
+        ProgressEvent::LiveMath(v) => ("turn:live_math", v),
+        ProgressEvent::LiveFigure(figure) => ("turn:live_picture", json!({"data_url": svg_to_data_url(&figure.svg)})),
+        ProgressEvent::LiveCanvas { render } => match png_to_data_url(render.width, render.height, &render.rgba) {
+            Ok(url) => ("turn:live_picture", json!({"data_url": url})),
+            Err(_) => return,
+        },
+        ProgressEvent::CompareDone(_) => return,
+    };
+    let _ = app.emit(name, payload);
+}
+
+fn emit_done(app: &AppHandle, session: Result<ChatSession, String>) {
+    let payload = match session {
+        Ok(session) => json!({"ok": true, "session": session}),
+        Err(error) => json!({"ok": false, "error": error}),
+    };
+    let _ = app.emit("turn:done", payload);
+}
+
+/// Stops what is running, and gives the flag that stops the next.
+fn next_cancel_flag(state: &AppState) -> Arc<AtomicBool> {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut current = state.cancel_flag.lock().unwrap();
+    current.store(true, Ordering::Relaxed);
+    *current = Arc::clone(&cancel);
+    cancel
+}
+
 #[tauri::command]
 fn send_turn_cmd(
     app: AppHandle,
@@ -399,207 +471,101 @@ fn send_turn_cmd(
     prompt: String,
     compare: bool,
 ) -> Result<(), String> {
-    let prompt_trimmed = prompt.trim().to_string();
-    if prompt_trimmed.is_empty() {
-        return Err("Prompt is empty.".into());
+    let prompt = prompt.trim().to_string();
+    if prompt.is_empty() {
+        return Err("The question is empty.".into());
     }
+    let session = session_copy(&state, &session_id)?;
     let cfg = state.config.lock().unwrap().clone();
-    let history: Vec<ChatMsg> = {
-        let list = state.sessions.lock().unwrap();
-        let mut msgs = Vec::new();
-        if let Some(sess) = list.iter().find(|s| s.id == session_id) {
-            for t in &sess.turns {
-                msgs.push(ChatMsg {
-                    role: "user".into(),
-                    content: t.user_prompt.clone(),
-                });
-                let reply = if t.compare_use_off_in_context {
-                    t.compare_off_reply
-                        .clone()
-                        .unwrap_or_else(|| t.assistant_reply.clone())
-                } else {
-                    t.assistant_reply.clone()
-                };
-                msgs.push(ChatMsg {
-                    role: "assistant".into(),
-                    content: reply,
-                });
-            }
-        }
-        msgs
-    };
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let mut cg = state.cancel_flag.lock().unwrap();
-        cg.store(true, Ordering::Relaxed);
-        *cg = Arc::clone(&cancel);
-    }
+    let cancel = next_cancel_flag(&state);
     let registry = Arc::clone(&state.registry);
-    let app_handle = app.clone();
 
     thread::spawn(move || {
-        if compare {
+        let history = sheet::history(&registry, &session.turns);
+        let turn = if compare {
             let (tx, rx) = mpsc::channel::<ProgressEvent>();
-            let app_fwd = app_handle.clone();
-            let sid_fwd = session_id.clone();
-            let prompt_fwd = prompt_trimmed.clone();
-            let fwd = thread::spawn(move || {
-                for ev in rx {
-                    match ev {
-                        ProgressEvent::CompareDelta { is_on, text } => {
-                            let _ = app_fwd.emit(
-                                "turn:compare_delta",
-                                json!({"is_on": is_on, "text": text}),
-                            );
-                        }
-                        ProgressEvent::CompareDone(res) => match res {
-                            Ok(cmp) => {
-                                let canvas_url = cmp.on.canvas_render.as_ref().and_then(|r| {
-                                    png_to_data_url(r.width, r.height, &r.rgba).ok()
-                                });
-                                let mut stored = StoredTurn::new(prompt_fwd.clone(), cmp.on);
-                                stored.compare_off_reply = Some(cmp.off.reply);
-                                stored.compare_off_usage = Some(cmp.off.usage);
-                                stored.compare_total_delta_pct = cmp.total_token_delta_pct;
-                                stored.compare_out_delta_pct = cmp.out_token_delta_pct;
-                                stored.compare_off_check = cmp.off_check;
-                                let (updated_session, board) =
-                                    persist_turn_to_state(&app_fwd, &sid_fwd, stored);
-                                let _ = app_fwd.emit(
-                                    "turn:done",
-                                    json!({
-                                        "ok": true,
-                                        "session": updated_session,
-                                        "board": board,
-                                        "latest_canvas_url": canvas_url,
-                                    }),
-                                );
-                            }
-                            Err(e) => {
-                                let _ = app_fwd.emit("turn:done", json!({"ok": false, "error": e}));
-                            }
-                        },
-                        _ => {}
+            let app_fwd = app.clone();
+            let forward = thread::spawn(move || {
+                let mut done = Err("The comparison stopped.".to_string());
+                for event in rx {
+                    match event {
+                        ProgressEvent::CompareDone(result) => done = result,
+                        event => emit_progress(&app_fwd, event),
                     }
                 }
+                done
             });
-            run_compare(
-                &cfg.endpoint,
-                &history,
-                &prompt_trimmed,
-                &cfg.toggles,
-                &registry,
-                &cancel,
-                tx,
-            );
-            let _ = fwd.join();
+            run_compare(&cfg.endpoint, &history, &prompt, &cfg.toggles, &registry, &cancel, tx);
+            forward.join().unwrap_or_else(|_| Err("The comparison stopped.".into())).map(|cmp| {
+                let mut turn = StoredTurn::new(prompt.clone(), cmp.on);
+                turn.compare_off_reply = Some(cmp.off.reply);
+                turn.compare_off_usage = Some(cmp.off.usage);
+                turn.compare_total_delta_pct = cmp.total_token_delta_pct;
+                turn.compare_out_delta_pct = cmp.out_token_delta_pct;
+                turn.compare_off_check = cmp.off_check;
+                turn
+            })
         } else {
-            let app_ev = app_handle.clone();
-            let res = run_turn(
-                &cfg.endpoint,
-                &history,
-                &prompt_trimmed,
-                &cfg.toggles,
-                &registry,
-                &cancel,
-                |ev| match ev {
-                    ProgressEvent::StatusText(s) => {
-                        let _ = app_ev.emit("turn:status", json!({"text": s}));
-                    }
-                    ProgressEvent::ProcessStep(s) => {
-                        let _ = app_ev.emit("turn:step", json!({"text": s}));
-                    }
-                    ProgressEvent::ThinkingDelta(d) => {
-                        let _ = app_ev.emit("turn:thinking", json!({"text": d}));
-                    }
-                    ProgressEvent::StreamDelta(d) => {
-                        let _ = app_ev.emit("turn:delta", json!({"text": d}));
-                    }
-                    ProgressEvent::LiveMath(v) => {
-                        let _ = app_ev.emit("turn:live_math", v);
-                    }
-                    ProgressEvent::LiveFigure(figure) => {
-                        let _ = app_ev.emit("turn:live_figure", json!({"data_url": svg_to_data_url(&figure.svg)}));
-                    }
-                    ProgressEvent::LiveCanvas { render } => {
-                        if let Ok(url) = png_to_data_url(render.width, render.height, &render.rgba) {
-                            let _ = app_ev.emit(
-                                "turn:live_canvas",
-                                json!({
-                                    "data_url": url,
-                                    "sha256": render.sha256,
-                                    "render_ms": render.render_ms,
-                                    "width": render.width,
-                                    "height": render.height,
-                                }),
-                            );
-                        }
-                    }
-                    _ => {}
-                },
-            );
-
-            match res {
-                Ok(out) => {
-                    let canvas_url = out
-                        .canvas_render
-                        .as_ref()
-                        .and_then(|r| png_to_data_url(r.width, r.height, &r.rgba).ok());
-                    let stored = StoredTurn::new(prompt_trimmed, out);
-                    let (updated_session, board) =
-                        persist_turn_to_state(&app_handle, &session_id, stored);
-                    let _ = app_handle.emit(
-                        "turn:done",
-                        json!({
-                            "ok": true,
-                            "session": updated_session,
-                            "board": board,
-                            "latest_canvas_url": canvas_url,
-                        }),
-                    );
+            run_turn(&cfg.endpoint, &history, &prompt, &cfg.toggles, &registry, &cancel, |ev| emit_progress(&app, ev))
+                .map(|out| StoredTurn::new(prompt.clone(), out))
+        };
+        let state = app.state::<AppState>();
+        let saved = turn.and_then(|turn| {
+            with_session(&state, &session_id, |sess| {
+                if sess.title.is_empty() {
+                    sess.title = short_title(&turn.user_prompt);
                 }
-                Err(e) => {
-                    let _ = app_handle.emit("turn:done", json!({"ok": false, "error": e}));
-                }
-            }
-        }
+                sess.turns.push(turn);
+                let _ = save_session(sess);
+                Ok(sess.clone())
+            })
+        });
+        emit_done(&app, saved);
     });
-
     Ok(())
 }
 
-fn persist_turn_to_state(
-    app: &AppHandle,
-    session_id: &str,
-    turn: StoredTurn,
-) -> (Option<ChatSession>, BoardGraph) {
-    let state = app.state::<AppState>();
-    let mut list = state.sessions.lock().unwrap();
-    if let Some(sess) = list.iter_mut().find(|s| s.id == session_id) {
-        if sess.turns.is_empty() {
-            let count = turn.user_prompt.chars().count();
-            let short: String = turn.user_prompt.chars().take(36).collect();
-            sess.title = if count > 36 {
-                format!("{short}...")
-            } else {
-                short
-            };
-        }
-        sess.turns.push(turn);
-        let _ = save_session(sess);
-        let board = build_session_board(&sess.turns);
-        return (Some(sess.clone()), board);
-    }
-    (None, BoardGraph::default())
+/// Asks the model to explain the results as they are now, after the person changed something.
+#[tauri::command]
+fn rewrite_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<(), String> {
+    let session = session_copy(&state, &session_id)?;
+    let cfg = state.config.lock().unwrap().clone();
+    let cancel = next_cancel_flag(&state);
+    let registry = Arc::clone(&state.registry);
+
+    thread::spawn(move || {
+        let rewritten = sheet::open(&registry, &session, turn_index).and_then(|now| {
+            let history = sheet::history(&registry, &session.turns[..turn_index]);
+            let prompt = &session.turns[turn_index].user_prompt;
+            explain_again(&cfg.endpoint, &history, prompt, &now.commands, &now.results, &cancel, |ev| emit_progress(&app, ev))
+        });
+        let state = app.state::<AppState>();
+        let saved = rewritten.and_then(|done| {
+            let mut session = session;
+            session.turns[turn_index].assistant_reply = done.content.clone();
+            let check = sheet::open(&registry, &session, turn_index)?.check;
+            with_session(&state, &session_id, |sess| {
+                let turn = sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")?;
+                turn.assistant_reply = done.content;
+                turn.number_check = check;
+                turn.usage.add(&done.usage);
+                turn.llm_ms += done.latency_ms;
+                turn.rounds += 1;
+                let _ = save_session(sess);
+                Ok(sess.clone())
+            })
+        });
+        emit_done(&app, saved);
+    });
+    Ok(())
 }
 
 fn main() {
     let config = load_config();
     let mut sessions = load_sessions();
-    if sessions.is_empty() || !sessions[0].turns.is_empty() {
-        sessions.insert(0, new_session());
-    }
+    // A new sheet to start from, without piling up empty ones.
+    sessions.retain(|s| !s.turns.is_empty() || !s.calculations.is_empty());
+    sessions.insert(0, new_session());
     let proxy_state = Arc::new(RwLock::new(SharedProxyState {
         endpoint: config.endpoint.clone(),
         toggles: config.toggles.clone(),
@@ -622,9 +588,11 @@ fn main() {
             create_session_cmd,
             delete_session_cmd,
             delete_turn_cmd,
-            clear_session_cmd,
             toggle_compare_context_cmd,
-            get_session_board,
+            open_turn_cmd,
+            edit_turn_cmd,
+            calculate_cmd,
+            rewrite_turn_cmd,
             render_canvas_preview,
             export_canvas_png_cmd,
             render_figure_cmd,

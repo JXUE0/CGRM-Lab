@@ -1,6 +1,7 @@
 //! Modular Coprocessor trait, TurnContext, CgrmCanvasModule, and Auto/Always/Off routing registry.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 
 use cgrm::engine::CgrmEngine;
 use cgrm::guide::{needs_data_tools, DATA_EXAMPLE, EXAMPLE};
@@ -8,8 +9,10 @@ use cgrm_figure::Figure;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::backpack::{PackModule, View};
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
+use crate::logic_pack::LogicPack;
 use crate::sci_module::{CgrmSciModule, WORKED};
 
 pub const PREVIEW_WIDTH: u32 = 480;
@@ -27,6 +30,9 @@ pub struct ModuleToggles {
     pub sci: bool,
     pub canvas: bool,
     pub mode: RoutingMode,
+    /// The other backpacks, by id. One that isn't here is on, as in the settings saved before it existed.
+    #[serde(default)]
+    pub packs: BTreeMap<String, bool>,
 }
 
 impl Default for ModuleToggles {
@@ -35,6 +41,7 @@ impl Default for ModuleToggles {
             sci: true,
             canvas: true,
             mode: RoutingMode::Auto,
+            packs: BTreeMap::new(),
         }
     }
 }
@@ -49,6 +56,8 @@ pub struct TurnContext {
     pub round_start: usize,
     /// A figure with the payload that draws it again.
     pub latest_figure: Option<(Value, Figure)>,
+    /// What the sheet shows for the last command of a backpack.
+    pub view: Option<View>,
 }
 
 impl TurnContext {
@@ -60,6 +69,7 @@ impl TurnContext {
             commands: Vec::new(),
             round_start: 0,
             latest_figure: None,
+            view: None,
         }
     }
 
@@ -71,6 +81,7 @@ impl TurnContext {
 pub trait Coprocessor: Send + Sync {
     fn id(&self) -> &'static str;
     fn display_name(&self) -> &'static str;
+    fn ops(&self) -> &'static [&'static str];
     fn matches_prompt(&self, prompt: &str) -> bool;
     fn system_spec(&self, prompt: &str) -> String;
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
@@ -92,7 +103,11 @@ impl Coprocessor for CgrmCanvasModule {
     }
 
     fn display_name(&self) -> &'static str {
-        "CGRM-Canvas (f64 Shader)"
+        "CGRM-Canvas"
+    }
+
+    fn ops(&self) -> &'static [&'static str] {
+        &["canvas", "figure"]
     }
 
     fn matches_prompt(&self, prompt: &str) -> bool {
@@ -188,7 +203,7 @@ pub struct ModuleRegistry {
 impl ModuleRegistry {
     pub fn default_scientific() -> Self {
         Self {
-            modules: vec![Box::new(CgrmSciModule), Box::new(CgrmCanvasModule)],
+            modules: vec![Box::new(CgrmSciModule), Box::new(CgrmCanvasModule), Box::new(PackModule(Arc::new(LogicPack)))],
         }
     }
 
@@ -196,8 +211,22 @@ impl ModuleRegistry {
         match id {
             "sci" => toggles.sci,
             "canvas" => toggles.canvas,
-            _ => true,
+            _ => toggles.packs.get(id).copied().unwrap_or(true),
         }
+    }
+
+    /// Id and name of each module, in order.
+    pub fn list(&self) -> Vec<(&'static str, &'static str)> {
+        self.modules.iter().map(|m| (m.id(), m.display_name())).collect()
+    }
+
+    pub fn ids(&self) -> Vec<&'static str> {
+        self.modules.iter().map(|m| m.id()).collect()
+    }
+
+    /// The module that an operation belongs to.
+    pub fn owner(&self, op: &str) -> Option<&'static str> {
+        self.modules.iter().find(|m| m.ops().contains(&op)).map(|m| m.id())
     }
 
     pub fn active_ids_for_prompt(&self, prompt: &str, toggles: &ModuleToggles) -> Vec<&'static str> {
@@ -239,17 +268,22 @@ impl ModuleRegistry {
                 "Example (canvas): <cgrm>[{\"op\":\"canvas\",\"code\":\"rad=hypot(x,y); sun=circle(x,y,0,0,0.16); o1=ring(x,y,0,0,0.38,0.008); p1=circle(x,y,0.38,0,0.05); r=clamp(sun+0.25*o1+0.9*p1,0,1); g=clamp(0.78*sun+0.35*o1+0.55*p1,0,1); b=clamp(0.18*sun+0.6*o1+0.95*p1,0,1)\",\"labels\":[{\"text\":\"Sun\",\"x\":0,\"y\":-0.25,\"color\":\"#FDE047\",\"scale\":1.0}]}]</cgrm>".to_string(),
             );
         }
+        let canvas_rules = if active_ids.contains(&"canvas") {
+            "- NEVER substitute ASCII art for CGRM-Canvas. 'labels' is a separate top-level JSON field on the canvas command object, NEVER inside the 'code' string.\n"
+        } else {
+            ""
+        };
         format!(
             "You have deterministic CGRM scientific coprocessors attached.\n\
              STRICT TURN-1 PROTOCOL:\n\
-             - NEVER do mental arithmetic, NEVER output <res> or </res> tags (the runtime injects <res> automatically), and NEVER substitute ASCII art for CGRM-Canvas.\n\
+             - NEVER do mental arithmetic, and NEVER output <res> or </res> tags (the runtime injects <res> automatically).\n\
              - Start your Turn-1 visible output IMMEDIATELY with <cgrm>[ and end with ]</cgrm>. No prose or markdown fences before/after.\n\
-             - For CGRM-Canvas, 'labels' is a separate top-level JSON field on the canvas command object, NEVER inside the 'code' string.\n\
+             {canvas_rules}\
              - Keep any internal thinking brief so you emit <cgrm>[...]</cgrm> quickly.\n\
              Available commands:\n{}\n{}\n\
              After the runtime replies with <res>...</res>, write your clear, well-structured scientific answer \
              in the SAME language as the user's prompt (e.g., Spanish if asked in Spanish, English if asked in English) \
-             using ONLY the numbers of the results, with their units. Say what \"notes\" says the result assumes.",
+             using ONLY the numbers and verdicts of the results, with their units. Say what \"notes\" says the result assumes.",
             specs.join("\n"),
             examples.join("\n")
         )
@@ -266,6 +300,7 @@ impl ModuleRegistry {
             let txt = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
             return json!({"ok": true, "kind": "explain", "text": txt});
         }
+        ctx.view = None;
         for m in &self.modules {
             if !enabled_ids.contains(&m.id()) {
                 continue;
@@ -298,6 +333,24 @@ mod tests {
         assert!(both.contains(&"sci") && both.contains(&"canvas"));
         assert_eq!(reg.active_ids_for_prompt("Dibuja la curva de la exponencial", &toggles), vec!["sci", "canvas"]);
         assert_eq!(reg.active_ids_for_prompt("1.2 1.4 1.3 1.5 how scattered are they?", &toggles), vec!["sci"]);
+    }
+
+    #[test]
+    fn a_backpack_can_be_switched_off() {
+        let reg = ModuleRegistry::default_scientific();
+        let prompt = "Is this argument valid? If it rains the street is wet. The street is wet. So it rained.";
+        // Settings saved before the backpack existed.
+        let mut toggles: ModuleToggles = serde_json::from_value(json!({"sci": true, "canvas": true, "mode": "Auto"})).unwrap();
+        assert_eq!(reg.active_ids_for_prompt(prompt, &toggles), vec!["logic"]);
+        toggles.packs.insert("logic".into(), false);
+        assert!(reg.active_ids_for_prompt(prompt, &toggles).is_empty());
+
+        let command = json!({"op": "sat", "formula": "a"});
+        let mut ctx = TurnContext::new();
+        assert_eq!(reg.dispatch_command(&mut ctx, &["sci"], &command)["code"], "ERR_UNSUPPORTED_OP");
+        assert_eq!(reg.dispatch_command(&mut ctx, &["logic"], &command)["verdict"], "possible");
+        assert_eq!(ctx.view.unwrap().pack, "logic");
+        assert_eq!(reg.owner("sat"), Some("logic"));
     }
 
     #[test]
@@ -355,12 +408,12 @@ mod tests {
     #[test]
     fn test_mode_off_and_always() {
         let reg = ModuleRegistry::default_scientific();
-        let off = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Off };
+        let off = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Off, ..Default::default() };
         assert!(reg.active_ids_for_prompt("Calculate 2 + 2 and draw a circle", &off).is_empty());
 
-        let always = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Always };
+        let always = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Always, ..Default::default() };
         let ids = reg.active_ids_for_prompt("hello", &always);
-        assert_eq!(ids, vec!["sci", "canvas"]);
+        assert_eq!(ids, vec!["sci", "canvas", "logic"]);
     }
 
     #[test]

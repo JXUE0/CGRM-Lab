@@ -524,6 +524,7 @@ dependencies = [
  "base64 0.22.1",
  "cgrm",
  "cgrm-figure",
+ "cgrm-logic",
  "png 0.17.16",
  "rayon",
  "rfd",
@@ -533,6 +534,17 @@ dependencies = [
  "tauri",
  "tauri-build",
  "ureq",
+]
+
+[[package]]
+name = "cgrm-logic"
+version = "0.2.0"
+source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=dbe1b0e77bc5d36004ac6a25501ee71b7c52e129#dbe1b0e77bc5d36004ac6a25501ee71b7c52e129"
+dependencies = [
+ "png 0.17.16",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

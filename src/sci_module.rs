@@ -35,7 +35,11 @@ impl Coprocessor for CgrmSciModule {
     }
 
     fn display_name(&self) -> &'static str {
-        "CGRM-Sci (SI + Cl(0,0,1))"
+        "CGRM-Sci"
+    }
+
+    fn ops(&self) -> &'static [&'static str] {
+        &["assert", "eval", "query", "state"]
     }
 
     fn matches_prompt(&self, prompt: &str) -> bool {
@@ -53,7 +57,7 @@ impl Coprocessor for CgrmSciModule {
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         let op = cmd.get("op").and_then(|v| v.as_str())?;
-        if !matches!(op, "assert" | "eval" | "query" | "state") {
+        if !self.ops().contains(&op) {
             return None;
         }
         let res = ctx.engine.execute_json(&cmd.to_string());

@@ -67,6 +67,9 @@ pub struct StoredTurn {
     pub compare_use_off_in_context: bool,
     #[serde(default)]
     pub compare_off_check: Option<NumberCheck>,
+    /// The commands as the person left them, when they changed any.
+    #[serde(default)]
+    pub edited: Option<Vec<Value>>,
 }
 
 impl StoredTurn {
@@ -96,6 +99,7 @@ impl StoredTurn {
             compare_out_delta_pct: None,
             compare_use_off_in_context: false,
             compare_off_check: None,
+            edited: None,
         }
     }
 }
@@ -105,6 +109,9 @@ pub struct ChatSession {
     pub id: String,
     pub title: String,
     pub turns: Vec<StoredTurn>,
+    /// Calculations typed by the person: `{code, result}`.
+    #[serde(default)]
+    pub calculations: Vec<Value>,
 }
 
 pub fn app_data_dir() -> PathBuf {
@@ -315,7 +322,9 @@ mod tests {
                 compare_out_delta_pct: None,
                 compare_use_off_in_context: false,
                 compare_off_check: None,
+                edited: None,
             }],
+            calculations: Vec::new(),
         };
         save_session_to(&dir, &s).expect("save session");
         let list = load_sessions_from(&dir);
@@ -326,9 +335,11 @@ mod tests {
         let path = dir.join("sessions").join("s1.json");
         let mut old: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let turn = old["turns"][0].as_object_mut().unwrap();
-        for key in ["figure", "number_check", "compare_off_check"] {
+        for key in ["figure", "number_check", "compare_off_check", "edited"] {
             assert!(turn.remove(key).is_some());
         }
+        old.as_object_mut().unwrap().remove("calculations");
+        let turn = old["turns"][0].as_object_mut().unwrap();
         turn["trace"] = serde_json::json!([{"round": 1, "raw_block": "[]", "results": [], "kernel_ms": 0.1}]);
         fs::write(&path, old.to_string()).unwrap();
         assert_eq!(load_sessions_from(&dir).len(), 1);

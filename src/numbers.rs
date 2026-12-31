@@ -24,6 +24,18 @@ impl Known {
     }
 }
 
+/// Where one number comes from. The window paints it with this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Engine,
+    Question,
+    /// Neither the engine nor the conversation has it.
+    Model,
+    /// Too small to tell, such as the 2 of a square.
+    Skipped,
+}
+
 /// Where the numbers of an answer come from.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NumberCheck {
@@ -36,6 +48,9 @@ pub struct NumberCheck {
     /// Numbers that the model gave to the engine and that are not in the conversation.
     #[serde(default)]
     pub assumed: Vec<String>,
+    /// Every number of the text in order, with its digits as they are written.
+    #[serde(default)]
+    pub marks: Vec<(String, Source)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -49,6 +64,8 @@ struct Unit {
 #[derive(Debug, Clone)]
 pub struct Written {
     pub text: String,
+    /// The digits alone, without sign, exponent or unit.
+    digits: String,
     readings: Vec<(f64, f64)>,
     /// The values between the commas, in case they are a list.
     parts: Vec<f64>,
@@ -126,19 +143,28 @@ pub fn compare(text: &str, results: &[Known], question: &[Written]) -> NumberChe
         .map(|c| Known { value: c.value, dims: Some(c.dims) })
         .collect();
     let mut check = NumberCheck::default();
-    for number in scan(text).iter().filter(|n| n.is_worth_comparing()) {
-        let copied = question.iter().flat_map(Written::si).any(|(value, dims)| match dims {
-            Some(_) => number.matches(&Known { value, dims }),
-            // Without a unit there is nothing to convert.
-            None => number.shows(value),
-        });
-        if copied {
+    for number in &scan(text) {
+        let copied = || {
+            question.iter().flat_map(Written::si).any(|(value, dims)| match dims {
+                Some(_) => number.matches(&Known { value, dims }),
+                None => number.shows(value),
+            })
+        };
+        let source = if !number.is_worth_comparing() {
+            Source::Skipped
+        } else if copied() {
             check.from_question += 1;
+            Source::Question
         } else if results.iter().chain(&constants).any(|k| number.matches(k)) {
             check.from_engine += 1;
-        } else if !check.unmatched.contains(&number.text) {
-            check.unmatched.push(number.text.clone());
-        }
+            Source::Engine
+        } else {
+            if !check.unmatched.contains(&number.text) {
+                check.unmatched.push(number.text.clone());
+            }
+            Source::Model
+        };
+        check.marks.push((number.digits.clone(), source));
     }
     check
 }
@@ -415,6 +441,7 @@ pub fn scan(text: &str) -> Vec<Written> {
             || (before == '*' && two_before == '*')
             || (before == '-' && two_before == '{' && start > 2 && c[start - 3] == '^');
         let digits = s.digits();
+        let written: String = c[start..s.i].iter().collect();
         if in_name || raised {
             while s.at(s.i).is_ascii_alphanumeric() || s.at(s.i) == '_' {
                 s.i += 1;
@@ -463,6 +490,7 @@ pub fn scan(text: &str) -> Vec<Written> {
         waits_for_unit = s.at(ahead) == '±' || (s.at(ahead) == '+' && s.at(ahead + 1) == '/');
         out.push(Written {
             text: shown,
+            digits: written,
             negative,
             unit: unit.map(|u| u.1),
             precise: exponent.is_some() || digits.contains(['.', ',']),
@@ -597,5 +625,12 @@ mod tests {
         let names = |code| literals(code).into_iter().map(|l| l.0).collect::<Vec<_>>();
         assert_eq!(names("2*pi*sqrt(L/9.81)"), ["9.81"]);
         assert!(names("t2 = L*1e-3 + T**2/2 + molar_mass(N2)*1000").is_empty());
+    }
+
+    #[test]
+    fn every_number_of_the_text_has_its_source() {
+        let check = compare("T² = 4π²/g·L gives **2.416 s** for 145 cm, 3.1 % more.", &pendulum(), &scan("L = 145 cm"));
+        let marks: Vec<(&str, Source)> = check.marks.iter().map(|(t, s)| (t.as_str(), *s)).collect();
+        assert_eq!(marks, [("4", Source::Skipped), ("2.416", Source::Engine), ("145", Source::Question), ("3.1", Source::Model)]);
     }
 }
