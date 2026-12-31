@@ -1,4 +1,4 @@
-# Temporary, fourth try, only what the last engine can change: asks real small models the questions of tests/live.json, on GitHub's own machines.
+# Temporary, fifth try, only drawings: asks real small models the questions of tests/live.json, on GitHub's own machines.
 name: Real models
 
 on:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-fits
+  group: live-drawings-2
   cancel-in-progress: true
 
 jobs:
@@ -49,5 +49,5 @@ jobs:
           CGRM_LIVE_MODEL: ${{ matrix.model.name }}
           CGRM_LIVE_PART: ${{ matrix.part }}
           CGRM_LIVE_PARTS: 1
-          CGRM_LIVE_ONLY: "figure,mean,n-err-es"
+          CGRM_LIVE_ONLY: "canvas"
         run: cargo test --release --locked -- --ignored --nocapture real_model

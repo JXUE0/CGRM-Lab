@@ -315,6 +315,8 @@ struct Parser {
     /// Names given a value in two spellings, such as a circle `B` and the blue `b`. Each one is its own name.
     twice: HashSet<String>,
     used: HashSet<usize>,
+    /// Shapes with too few or too many values, told all at once: a model has only a few rounds to correct itself.
+    miscounted: Vec<String>,
 }
 
 impl Parser {
@@ -350,6 +352,7 @@ impl Parser {
             assigned: HashMap::new(),
             twice,
             used: HashSet::new(),
+            miscounted: Vec::new(),
             toks,
         }
     }
@@ -692,7 +695,7 @@ impl Parser {
         res
     }
 
-    fn build_call(&self, name: &str, mut args: Vec<Expr>) -> Result<Expr, String> {
+    fn build_call(&mut self, name: &str, mut args: Vec<Expr>) -> Result<Expr, String> {
         if args.len() == 1 {
             let un = match name {
                 "sqrt" => Some(UnOp::Sqrt),
@@ -769,10 +772,14 @@ impl Parser {
                     "circle(x,y,cx,cy,r)", "ring(x,y,cx,cy,r,w)", "rect(x,y,cx,cy,hw,hh)", "ellipse(x,y,cx,cy,rx,ry)", "line(x,y,x1,y1,x2,y2,w)",
                     "arrow(x,y,x1,y1,x2,y2,w)", "tri(x,y,x1,y1,x2,y2,x3,y3)", "grid(x,y,step,w)", "axes(x,y,w)",
                 ];
-                Err(match FORMS.iter().find(|f| f.split('(').next() == Some(name)) {
-                    Some(form) => format!("'{name}' has {} values, and it takes {form}.", args.len()),
-                    None => format!("There is no canvas function '{name}' with {} values. The shapes are {}.", args.len(), FORMS.join(", ")),
-                })
+                let Some(form) = FORMS.iter().find(|f| f.split('(').next() == Some(name)) else {
+                    return Err(format!("There is no canvas function '{name}' with {} values. The shapes are {}.", args.len(), FORMS.join(", ")));
+                };
+                let wrong = format!("'{name}' has {} values, and it takes {form}.", args.len());
+                if !self.miscounted.contains(&wrong) {
+                    self.miscounted.push(wrong);
+                }
+                Ok(Expr::Num(0.0))
             }
         }
     }
@@ -1101,7 +1108,11 @@ fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanva
     let toks = tokenize(trimmed, &known)?;
     let uses_equal = toks.iter().any(|t| matches!(t, Tok::Op(op) if op == "=="));
     let mut parser = Parser::new(toks, known);
-    let stmts = parser.parse_all()?;
+    let parsed = parser.parse_all();
+    if !parser.miscounted.is_empty() {
+        return Err(parser.miscounted.join(" "));
+    }
+    let stmts = parsed?;
     let uses_alpha = stmts.iter().any(|s| s.target == Some(SLOT_A));
     let uses_color = parser.check_colors()?;
     let is_shape = |e: &Expr| {
@@ -1899,6 +1910,12 @@ mod tests {
         ] {
             assert_eq!(drawn(&format!("{rad}{code}\n{grey}")).rgb, drawn(&format!("{rad}{same}{grey}")).rgb, "{code}");
         }
+    }
+
+    #[test]
+    fn every_shape_with_a_wrong_count_is_told_at_once() {
+        let all = refused("a = line(x,y,0,0,1,0); b1 = circle(x,y,0,0,0,0.1); c = ring(x,y,0,0,0.2,0.01); r = a; g = b1; b = c");
+        assert!(all.contains("'line' has 6 values") && all.contains("'circle' has 6 values") && !all.contains("'ring'"), "{all}");
     }
 
     #[test]
