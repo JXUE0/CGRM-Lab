@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use cgrm_logic::{solve_logic, LogicOutcome, LogicReport, LogicSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{Answer, Backpack, Field, Refusal, Table, Tone, Values, View};
+use crate::backpack::{Answer, Backpack, Field, Refusal, Step, Table, Tone, Values, View};
 
 struct Form {
     op: &'static str,
@@ -315,9 +315,9 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
     use Tone::{Fails, Holds, Unknown};
     let mut fields = fields_of(op, command);
     let mut values: Vec<Values> = Vec::new();
-    let mut steps: Vec<String> = Vec::new();
+    let mut steps: Vec<Step> = Vec::new();
     let mut table = None;
-    let mut detail = String::new();
+    let mut detail: Option<(&'static str, String)> = None;
     let raw = report.verdict.as_str();
 
     let (verdict, tone, says) = match &report.outcome {
@@ -362,13 +362,7 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
             }
         }
         LogicOutcome::Datalog(r) => {
-            for step in r.proof_trace.iter().take(40) {
-                steps.push(if step.from_facts.is_empty() {
-                    step.fact.clone()
-                } else {
-                    format!("{}, from {}", step.fact, step.from_facts.join(" and "))
-                });
-            }
+            steps.extend(r.proof_trace.iter().take(40).map(|s| Step { text: s.fact.clone(), from: s.from_facts.clone() }));
             if r.is_proved {
                 values.push(in_order("found", &r.matches));
                 ("derived", Holds, "The facts and rules give it.")
@@ -405,14 +399,14 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
             }
             if let Some(failed) = r.steps.iter().find(|s| s.counterexample.is_some()) {
                 values.extend(failed.counterexample.as_ref().map(|m| named("counterexample", m)));
-                detail = format!("Fails first at {}: {}.", failed.id, failed.statement);
+                detail = Some(("fails_first", format!("{}: {}", failed.id, failed.statement)));
             }
             match raw {
                 "THEORY_VERIFIED" if r.total_goals == 0 => ("axioms_agree", Holds, "The axioms don't contradict each other."),
                 "THEORY_VERIFIED" => ("all_follow", Holds, "Every lemma and theorem follows from the axioms."),
                 "THEOREM_REFUTED" => ("some_fail", Fails, "At least one doesn't follow from the axioms."),
                 "INCONSISTENT_AXIOMS" => {
-                    detail = format!("The ones that clash: {}.", r.minimal_unsat_core.join(", "));
+                    detail = Some(("clash", r.minimal_unsat_core.join(", ")));
                     ("axioms_contradict", Fails, "The axioms contradict each other.")
                 }
                 _ => UNDECIDED,
@@ -424,10 +418,10 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
                 if let Some(v) = case.return_value {
                     values.push(Values { label: "returns", items: vec![("result".into(), v.to_string())] });
                 }
-                steps.extend(case.trace.iter().take(40).cloned());
-                detail = format!("Broken: {}", case.violated_contract);
+                steps.extend(case.trace.iter().take(40).map(|s| Step { text: s.clone(), from: Vec::new() }));
+                detail = Some(("broken", case.violated_contract.clone()));
             } else {
-                detail = format!("Inputs tried: {} of {}.", r.states_checked, r.total_domain_size);
+                detail = Some(("tried", format!("{} / {}", r.states_checked, r.total_domain_size)));
             }
             match raw {
                 "VERIFIED" => ("holds_in_range", Holds, "It holds for every input in the range."),
@@ -440,8 +434,8 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
     };
 
     let mut result = json!({"ok": true, "kind": "logic", "verdict": verdict, "means": says, "notes": [NOTE]});
-    if !detail.is_empty() {
-        result["detail"] = json!(detail);
+    if let Some((key, text)) = &detail {
+        result[*key] = json!(text);
     }
     for v in &values {
         result[v.label] = match v.label {
@@ -451,10 +445,10 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
         };
     }
     if !steps.is_empty() {
-        result["steps"] = json!(&steps[..steps.len().min(12)]);
+        let line = |s: &Step| if s.from.is_empty() { s.text.clone() } else { format!("{}, from {}", s.text, s.from.join(" and ")) };
+        result["steps"] = steps.iter().take(12).map(line).collect();
     }
-    let says = if detail.is_empty() { says.to_string() } else { format!("{says} {detail}") };
-    let view = View { pack: "logic", verdict, says, tone, fields, values, steps, table, sha256: report.proof_sha256 };
+    let view = View { pack: "logic", verdict, says, detail, tone, fields, values, steps, table, sha256: report.proof_sha256 };
     Ok(Answer { result, view })
 }
 

@@ -1,0 +1,419 @@
+// One question of a sheet: what CGRM gave, what the model wrote and the values that the person can change.
+// The text of a model never goes into innerHTML: only createElement and textContent, and KaTeX without trust.
+
+import { known, t } from "./i18n.js";
+import { blocks, inline, markNumbers, numberText, readNumber, resultLines, unitText } from "./text.js";
+
+/** h("p.check", {title}, "text", node) */
+export function h(tag, ...rest) {
+  const [name, ...classes] = tag.split(".");
+  const el = document.createElement(name);
+  if (classes.length) el.className = classes.join(" ");
+  for (const item of rest.flat()) {
+    if (item === null || item === undefined || item === false) continue;
+    if (typeof item === "object" && !(item instanceof Node)) {
+      for (const [k, v] of Object.entries(item)) {
+        if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+        else if (k in el && k !== "list") el[k] = v;
+        else if (v !== false) el.setAttribute(k, v);
+      }
+    } else {
+      el.append(item);
+    }
+  }
+  return el;
+}
+
+function formula(tex, display) {
+  const el = h(display ? "div.formula" : "span");
+  try {
+    window.katex.render(tex, el, { displayMode: display, throwOnError: false, trust: false });
+  } catch {
+    el.textContent = tex;
+  }
+  return el;
+}
+
+function rich(text) {
+  return inline(text).map((part) => {
+    if (part.bold) return h("strong", rich(part.bold.map(mark).join("")));
+    if (part.code) return h("code", part.code);
+    if (part.math) return formula(part.math, false);
+    if (part.number) return h(`span.n-${part.source}`, { title: t(`source_${part.source}`) }, part.number);
+    return part.text;
+  });
+}
+
+// Back to text with its marks, for the inside of a bold.
+const mark = (p) =>
+  p.number ? String.fromCharCode(0xe000 + ["engine", "question", "model", "stale"].indexOf(p.source)) + p.number + "\ue00f"
+  : p.code ? `\`${p.code}\`` : p.math ? `\\(${p.math}\\)` : p.text ?? "";
+
+function copyButton(text) {
+  return h("button.link", { type: "button", onclick: async (e) => {
+    const button = e.currentTarget;
+    await navigator.clipboard.writeText(text);
+    button.textContent = t("copied");
+  } }, t("copy"));
+}
+
+export function explanation(reply, marks, before) {
+  const root = h("div.text");
+  for (const b of blocks(markNumbers(reply, marks || [], before || []))) {
+    if (b.p) root.append(h("p", rich(b.p)));
+    else if (b.h) root.append(h("h3", b.h));
+    else if (b.math) root.append(formula(b.math, true));
+    else if (b.ul) root.append(h("ul", b.ul.map((i) => h("li", rich(i)))));
+    else if (b.ol) root.append(h("ol", { start: b.start }, b.ol.map((i) => h("li", rich(i)))));
+    else if (b.table) {
+      root.append(h("div.scroll", h("table",
+        h("thead", h("tr", b.table.head.map((c) => h("th", rich(c))))),
+        h("tbody", b.table.rows.map((r) => h("tr", r.map((c) => h("td", rich(c)))))))));
+    } else if (b.code !== undefined) root.append(h("div.code", copyButton(b.code), h("pre", b.code)));
+  }
+  return root;
+}
+
+/** Which numbers of the text are of the engine. It says nothing of the reasoning. */
+export function numberCheck(check, before, onRewrite) {
+  if (!check) return h("p.check", { hidden: true });
+  const good = check.from_engine + check.from_question;
+  const total = good + check.unmatched.length;
+  const stale = (check.marks || []).some(([, s], i) => s === "model" && before?.[i]?.[1] === "engine");
+  const el = h("div.check");
+  if (stale) {
+    el.append(h("p", h("b", t("checkStale")), " ", t("checkStaleWhy")));
+    if (onRewrite) el.append(h("button.link", { type: "button", onclick: onRewrite }, t("rewrite")));
+    return el;
+  }
+  if (!total) el.append(h("p", t("checkNone"), " ", t("checkReasoning")));
+  else if (check.unmatched.length) {
+    el.append(h("p", h("b", t("checkSome", good, total)), " ", t("checkOwn", check.unmatched.join(", ")), " ", t("checkReasoning")));
+  } else el.append(h("p", h("b", total === 1 ? t("checkOne") : t("checkAll", total)), " ", t("checkReasoning")));
+  if (check.assumed?.length) el.append(h("p", t("checkAssumed", check.assumed.join("; "))));
+  return el;
+}
+
+const isList = (c) => c.op === "assert" && Array.isArray(c.o);
+const isScalar = (c) => c.op === "assert" && typeof c.o === "number";
+const reason = (r) => String(r.error || "").replace(/^ERR_\w+: /, "").split(" | HINT")[0];
+
+function lineText({ name, text, count, unit }) {
+  const value = count ? t("valuesCount", count) : text === "true" || text === "false" ? t(text) : text;
+  return `${name ? `${name} = ` : ""}${value}${unit ? ` ${unit}` : ""}`;
+}
+
+function resultBlock(tone, title, note, small) {
+  return h(`div.result.${tone}`, h("strong", title, small ? h("small", ` ${small}`) : null), note ? h("span", note) : null);
+}
+
+/** The answer in one block: the last calculation, or the verdict of a backpack. */
+function headline(sheet) {
+  let at = -1;
+  sheet.commands.forEach((c, i) => {
+    if ((c.op === "eval" && sheet.results[i].ok) || sheet.views[i]) at = i;
+  });
+  const failed = sheet.commands.findIndex((c, i) => sheet.results[i].ok === false && c.op !== "figure" && c.op !== "canvas");
+  if (failed >= 0 && sheet.edited) return resultBlock("fails.words", reason(sheet.results[failed]));
+  if (at < 0) return null;
+  const view = sheet.views[at];
+  if (view) {
+    const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
+    const why = known(`w_${view.verdict}`) ? t(`w_${view.verdict}`) : "";
+    const detail = view.detail ? t(`d_${view.detail[0]}`, view.detail[1]) : "";
+    return resultBlock(`${view.tone}.words`, title, [why, detail].filter(Boolean).join(" "));
+  }
+  const result = sheet.results[at];
+  const values = result.kind === "list" && Array.isArray(result.value) ? result.value : null;
+  if (values?.length && values.every((v) => typeof v === "boolean")) {
+    const bad = values.filter((v) => !v).length;
+    return bad
+      ? resultBlock("fails.words", t("someFalse", bad, values.length))
+      : resultBlock("holds.words", t("allTrue", values.length), t("triedNotProved"));
+  }
+  const line = resultLines(result).at(-1);
+  if (line.text === "true" || line.text === "false") return resultBlock(line.text === "true" ? "holds.words" : "fails.words", t(line.text), t("calculated"));
+  if (line.count || line.text.length > 24) return null;
+  return resultBlock("holds", line.text, line.name ? t("calculatedBy", line.name) : t("calculated"), line.unit);
+}
+
+const section = (title, button, ...rest) => h("section", h("h2", title, button), rest);
+
+/**
+ * Draws one question. `actions`: edit(commands|null) -> sheet, rewrite(), remove(), askAgain(), saveFigure(payload),
+ * saveDrawing(drawing, width), figure(payload, width) -> {data_url, description}, picture(drawing) -> {data_url}, useOff(bool).
+ */
+export function turnView(turn, sheet, actions) {
+  const before = turn.number_check?.marks;
+  let commands = structuredClone(sheet.commands);
+  const slots = {};
+  const slot = (name) => (slots[name] = h("div.slot"));
+  const outputs = []; // functions that show a new sheet in the parts that hold inputs
+  const compared = turn.compare_off_reply !== null && turn.compare_off_reply !== undefined;
+  const packs = sheet.commands.map((_, i) => i).filter((i) => sheet.views[i]);
+
+  let timer;
+  let latest = 0;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      const turnOf = ++latest;
+      const next = await actions.edit(commands);
+      if (turnOf === latest) show(next);
+    }, 250);
+  };
+
+  const left = h("div.col", slot("headline"));
+  const right = h("div.col", slot("figure"), slot("drawing"));
+  if (packs.length) left.append(logicFields());
+  if (!compared) left.append(slot("text"), slot("check"));
+  const calculations = commands.map((c, i) => i).filter((i) => commands[i].op === "eval");
+  if (calculations.length) left.append(calculationList());
+  if (packs.length) right.append(slot("logic"));
+  if (commands.some(isList)) right.append(dataTable());
+  if (commands.some(isScalar)) right.append(scalarTable());
+
+  const plain = !commands.length;
+  const original = h("button.link", { type: "button", hidden: !sheet.edited, onclick: () => actions.reset() }, t("original"));
+  const body = h(plain ? "div.sheet.plain" : "div.sheet",
+    h("header", h("h1", { className: turn.user_prompt.length > 140 ? "long" : "" }, turn.user_prompt),
+      h("div.tools",
+        original,
+        h("button.link", { type: "button", onclick: () => actions.askAgain() }, t("askAgain")),
+        h("button.link", { type: "button", onclick: () => actions.remove() }, t("removeQuestion")))),
+    left, plain ? null : right,
+    compared ? comparison() : null,
+    howMade());
+
+  function logicFields() {
+    const box = section(t("logicTitle"), null);
+    for (const i of packs) {
+      for (const f of sheet.views[i].fields) {
+        const label = t(`l_${f.label}`);
+        const input = h(f.value.length > 70 || f.label === "program" ? "textarea" : "input", {
+          value: f.value, spellcheck: false, autocomplete: "off", "aria-label": label,
+          oninput: () => {
+            const keys = f.path.split("/").slice(1);
+            let at = commands[i];
+            for (const k of keys.slice(0, -1)) at = at[k];
+            at[keys.at(-1)] = input.value;
+            changed();
+          },
+        });
+        const chip = h("span.state");
+        box.append(h("label.step", h("span.what", label), input, chip));
+        outputs.push((s) => {
+          const tone = s.views[i]?.fields.find((x) => x.path === f.path)?.tone;
+          chip.className = `state ${tone || ""}`;
+          chip.textContent = tone ? t(`tone_${tone}`) : "";
+          chip.hidden = !tone;
+        });
+      }
+    }
+    box.append(h("p.note", t("logicNote")));
+    return box;
+  }
+
+  function logicResult(s) {
+    return packs.map((i) => s.views[i]).filter(Boolean).flatMap((v) => [
+      ...v.values.filter((g) => g.items.length).map((g) => section(t(`l_${g.label}`), null,
+        ["path", "order", "cycle", "found"].includes(g.label)
+          ? h("p.chain", g.items.map(([, x], k) => [k && g.label !== "found" ? h("span.arrow", " → ") : k ? ", " : "", x]).flat())
+          : h("table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", k) : null, h("td", x === "true" || x === "false" ? t(x) : x))))))),
+      v.steps.length ? section(t("l_steps"), null, h("ol.steps", v.steps.map((x) => h("li", x.text, x.from.length ? h("small", t("stepFrom", x.from.join(", "))) : null)))) : null,
+      v.table?.rows.length ? caseTable(v.table) : null,
+    ]).filter(Boolean);
+  }
+
+  function caseTable(table) {
+    const word = (x) => (["premises", "conclusion", "first", "second", "formula"].includes(x) ? t(`l_${x}`) : x);
+    const n = table.head.length;
+    // The rows that decide: premises hold and the conclusion doesn't, or both sides differ.
+    const breaks = (r) => (table.head.includes("premises") ? r[n - 2] === "true" && r[n - 1] === "false" : table.head[n - 1] === "second" && r[n - 2] !== r[n - 1]);
+    return section(t(`l_${table.label}`), null, h("div.scroll", h("table.cases",
+      h("thead", h("tr", table.head.map((c) => h("th", word(c))))),
+      h("tbody", table.rows.map((r) => h(breaks(r) ? "tr.breaks" : "tr", r.map((c) => h(`td${c === "false" ? ".no" : ""}`, c === "true" || c === "false" ? t(c) : c))))))));
+  }
+
+  function calculationList() {
+    const box = section(t("calculations"), null);
+    for (const i of calculations) {
+      const input = h("input", { value: commands[i].code, spellcheck: false, autocomplete: "off", "aria-label": t("calculations"),
+        oninput: () => ((commands[i].code = input.value), changed()) });
+      const out = h("div.lines");
+      box.append(h("div.calc", input, out));
+      outputs.push((s) => {
+        const r = s.results[i];
+        const lines = r.ok ? resultLines(r) : [];
+        // A fit has a dozen numbers: the ones that the person named come last and matter most.
+        out.replaceChildren(...(r.ok ? lines.map((l) => h("div", lineText(l))) : [h("div.no", reason(r))]),
+          ...(r.notes || []).map((n) => h("div.note", n)));
+      });
+    }
+    return box;
+  }
+
+  function cell(value, label, set) {
+    const input = h("input", { value: value ?? "", inputMode: "decimal", autocomplete: "off", "aria-label": label,
+      oninput: () => {
+        const v = readNumber(input.value);
+        input.setAttribute("aria-invalid", Number.isNaN(v));
+        if (!Number.isNaN(v)) {
+          set(v);
+          changed();
+        }
+      } });
+    return input;
+  }
+
+  function dataTable() {
+    const box = h("section");
+    const draw = () => {
+      const lists = commands.filter(isList);
+      const long = Math.max(...lists.map((c) => c.o.length));
+      const title = (c) => (c.unit ? t("inName", c.s, unitText(c.unit)) : c.s) + (c.err ? ` ± ${Array.isArray(c.err) ? "…" : numberText(c.err)}` : "");
+      const rows = Array.from({ length: long }, (_, r) => h("tr",
+        lists.map((c, k) => {
+          const input = cell(c.o[r], t("rowLabel", c.s, r + 1), (v) => (c.o[r] = v));
+          input.addEventListener("paste", (e) => paste(e, lists, r, k));
+          return h("td", input);
+        }),
+        h("td.tool", h("button", { type: "button", "aria-label": t("removeRow", r + 1), title: t("removeRow", r + 1),
+          onclick: () => {
+            lists.forEach((c) => {
+              c.o.splice(r, 1);
+              if (Array.isArray(c.err)) c.err.splice(r, 1);
+            });
+            draw();
+            changed();
+          } }, "×"))));
+      box.replaceChildren(h("h2", t("data")),
+        h("div.scroll", h("table.data", h("thead", h("tr", lists.map((c) => h("th", title(c))), h("th"))), h("tbody", rows))),
+        h("button.link", { type: "button", onclick: () => {
+          lists.forEach((c) => {
+            c.o.push(c.o.at(-1) ?? 0);
+            if (Array.isArray(c.err)) c.err.push(c.err.at(-1) ?? 0);
+          });
+          draw();
+          changed();
+          box.querySelector("tbody tr:last-child input").select();
+        } }, t("addRow")),
+        h("p.note", t("editHint")));
+    };
+    const paste = (e, lists, r, k) => {
+      const text = e.clipboardData.getData("text").trim();
+      if (!/[\t\n]/.test(text)) return;
+      e.preventDefault();
+      text.split(/\r?\n/).forEach((line, dr) => line.split(/\t|;|\s+/).forEach((x, dk) => {
+        const v = readNumber(x);
+        if (lists[k + dk] && !Number.isNaN(v)) lists[k + dk].o[r + dr] = v;
+      }));
+      draw();
+      changed();
+    };
+    draw();
+    return box;
+  }
+
+  function scalarTable() {
+    const drawn = commands.some((c) => c.op === "figure" || c.op === "canvas");
+    const rows = commands.filter(isScalar).map((c) => {
+      const top = Math.abs(c.o) * 2 || 1;
+      const value = cell(c.o, c.s, (v) => ((c.o = v), slider && (slider.value = v)));
+      const slider = drawn && h("input", { type: "range", min: c.o < 0 ? -top : 0, max: top, step: top / 200, value: c.o, "aria-label": c.s,
+        oninput: () => {
+          c.o = Number(Number(slider.value).toPrecision(3));
+          value.value = c.o;
+          changed();
+        } });
+      const err = cell(c.err, `${c.s} ±`, (v) => (c.err = v));
+      const unit = h("input", { value: c.unit || "", spellcheck: false, autocomplete: "off", "aria-label": `${c.s}, ${t("unit")}`,
+        oninput: () => {
+          if (unit.value.trim()) c.unit = unit.value.trim();
+          else delete c.unit;
+          changed();
+        } });
+      return [h("tr", h("th", c.s), h("td", value), h("td", err), h("td", unit)), slider ? h("tr.slide", h("th"), h("td", { colSpan: 3 }, slider)) : null];
+    });
+    return section(t("values"), null, h("div.scroll", h("table.data.scalars",
+      h("thead", h("tr", h("th"), h("th", t("value")), h("th", t("uncertainty")), h("th", t("unit")))), h("tbody", rows.flat()))));
+  }
+
+  function comparison() {
+    const side = (title, reply, check, usage, off) => h("div",
+      h("h2", title, h("span.count", t("tokens", usage?.total_tokens ?? "?"))),
+      explanation(reply, check?.marks), numberCheck(check),
+      turn.compare_use_off_in_context === off
+        ? h("p.note", t("usedForNext"))
+        : h("button.link", { type: "button", onclick: () => actions.useOff(off) }, t("useForNext")));
+    return h("div.pair", side(t("withoutCgrm"), turn.compare_off_reply, turn.compare_off_check, turn.compare_off_usage, true),
+      side(t("withCgrm"), turn.assistant_reply, turn.number_check, turn.usage, false));
+  }
+
+  function howMade() {
+    const s = turn.status;
+    const status = s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? "status_none" : s?.CompilerTruncated ? "status_cut" : null;
+    const usage = turn.usage;
+    return h("div.wide", status ? h("p.note", t(status)) : null, h("details", h("summary", t("howMade")),
+      h("p.note", t("usage", usage.prompt_tokens, usage.completion_tokens, (turn.llm_ms / 1000).toFixed(1))),
+      h("ul.log", (turn.process_log || []).map((l) => h("li", l))),
+      turn.trace?.length ? h("details", h("summary", t("commands")), turn.trace.map((step) =>
+        h("pre", (step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block)))) : null,
+      turn.thinking?.trim() ? h("details", h("summary", t("thinking")), h("pre", turn.thinking)) : null));
+  }
+
+  async function figure(payload) {
+    if (!payload) return slots.figure.replaceChildren();
+    const img = slots.figure.querySelector("img") || h("img");
+    const width = Math.round(slots.figure.clientWidth || 460);
+    try {
+      const drawn = await actions.figure(payload, Math.min(900, Math.max(320, width)));
+      img.src = drawn.data_url;
+      img.alt = drawn.description;
+      if (!img.isConnected) {
+        const save = h("button.link", { type: "button", onclick: () => actions.saveFigure(slots.figure.payload) }, t("saveSvg"));
+        slots.figure.replaceChildren(section(t("plot"), save, h("div.picture", img)));
+      }
+      slots.figure.payload = payload;
+    } catch (e) {
+      slots.figure.replaceChildren(section(t("plot"), null, h("p.no", String(e))));
+    }
+  }
+
+  async function drawing(d) {
+    if (!d) return slots.drawing.replaceChildren();
+    const picture = await actions.picture(d).catch((e) => ({ error: String(e) }));
+    if (picture.error) return slots.drawing.replaceChildren(section(t("drawing"), null, h("p.no", picture.error)));
+    const save = h("span", h("button.link", { type: "button", onclick: () => actions.saveDrawing(d, 1920) }, t("savePng")), " ",
+      h("button.link", { type: "button", onclick: () => actions.saveDrawing(d, 3840) }, t("savePng4k")));
+    slots.drawing.replaceChildren(section(t("drawing"), save, h("div.picture", h("img", { src: picture.data_url, alt: turn.user_prompt }))));
+  }
+
+  function show(s) {
+    slots.headline.replaceChildren(headline(s) || "");
+    if (!compared) {
+      const reply = turn.assistant_reply?.trim();
+      slots.text.replaceChildren(reply ? explanation(reply, s.check?.marks, before) : h("p.note", t("noExplanation")));
+      slots.check.replaceChildren(numberCheck(s.check, before, () => actions.rewrite()));
+    }
+    if (packs.length) slots.logic.replaceChildren(...logicResult(s));
+    outputs.forEach((f) => f(s));
+    original.hidden = !s.edited;
+    Promise.all([figure(s.figure), drawing(s.drawing)]).then(() => {
+      const empty = !right.querySelector("section");
+      right.hidden = empty;
+      body.classList.toggle("plain", empty);
+    });
+  }
+
+  requestAnimationFrame(() => show(sheet));
+  return body;
+}
+
+/** The calculations that the person typed. */
+export function ownCalculations(list) {
+  if (!list.length) return null;
+  return h("div.sheet.plain", h("div.col", section(t("yourCalculations"), null, h("div.own", list.map(({ code, result }) => h("div.calc", h("div.typed", code),
+    h("div.lines", result.ok ? resultLines(result).map((l) => h("div", lineText(l))) : h("div.no", reason(result)))))))));
+}
+

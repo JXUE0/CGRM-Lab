@@ -53,17 +53,26 @@ pub struct Table {
     pub total: usize,
 }
 
+/// One step of a derivation or of a run, and the earlier ones that it comes from.
+#[derive(Debug, Clone, Serialize)]
+pub struct Step {
+    pub text: String,
+    pub from: Vec<String>,
+}
+
 /// What the sheet shows for a command.
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
     pub pack: &'static str,
-    /// A key that the window translates. `says` is the same in English.
+    /// A key that the window translates. `says` is the same in English, for one that it doesn't know.
     pub verdict: &'static str,
-    pub says: String,
+    pub says: &'static str,
+    /// Another key, and what it holds: `broken`, `clash`...
+    pub detail: Option<(&'static str, String)>,
     pub tone: Tone,
     pub fields: Vec<Field>,
     pub values: Vec<Values>,
-    pub steps: Vec<String>,
+    pub steps: Vec<Step>,
     pub table: Option<Table>,
     pub sha256: String,
 }

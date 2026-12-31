@@ -575,7 +575,8 @@ mod tests {
     #[test]
     fn structure_is_not_a_number_to_compare() {
         let c = check("1. H2O and T_1, x^2, 10^{-3}, 2π, CODATA 2022, v0.\n2. Measure 3 times.\n```\n4.56 V\n```\n### 2.1 Data");
-        assert_eq!(c, NumberCheck::default());
+        assert_eq!((c.from_engine, c.from_question, c.unmatched.len()), (0, 0, 0), "{c:?}");
+        assert!(c.marks.iter().all(|(_, source)| *source == Source::Skipped), "{c:?}");
     }
 
     #[test]
