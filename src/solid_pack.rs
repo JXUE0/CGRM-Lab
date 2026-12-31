@@ -157,7 +157,7 @@ const TEXTS: &[&str] = &["op", "title", "name", "material", "axis", "color"];
 /// The engine measures any solid well, also one that isn't what the question describes.
 fn doubt(command: &Value, question: &str) -> Option<String> {
     const HOLLOW: &[&str] = &[
-        "hole", "inner", "hollow", "wall", "tube", "ring", "bushing", "agujero", "taladro", "interior", "hueco", "hueca", "pared", "tubo", "anillo", "casquillo",
+        "hole", "inner", "hollow", "wall", "tube", "ring", "bushing", "agujero", "taladro", "interior", "hueco", "hueca", "pared", "paredes", "tubo", "anillo", "casquillo",
     ];
     let low = question.to_lowercase();
     let word = |w: &str| low.split(|c: char| !c.is_alphanumeric()).any(|q| q.trim_end_matches('s') == w || q == w);
