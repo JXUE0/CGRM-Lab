@@ -121,6 +121,10 @@ function headline(sheet) {
     const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
     const why = known(`w_${view.verdict}`) ? t(`w_${view.verdict}`) : "";
     const detail = view.detail ? t(`d_${view.detail[0]}`, view.detail[1]) : "";
+    if (view.main && view.tone === "holds") {
+      const [label, value, unit] = view.main;
+      return resultBlock("holds", value, `${t(`m_${label}`)}. ${why}`, unit);
+    }
     return resultBlock(`${view.tone}.words`, title, [why, detail].filter(Boolean).join(" "));
   }
   const result = sheet.results[at];

@@ -98,12 +98,13 @@ impl Backpack for PicturePack {
             says,
             detail: None,
             tone: if clear { Tone::Holds } else { Tone::Unknown },
+            main: None,
             fields: Vec::new(),
             values: vec![Values {
                 label: "measured",
                 items: vec![
                     ("size_px".into(), format!("{w} × {h} px")),
-                    ("colors".into(), report.palette.iter().map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
+                    ("colors".into(), report.palette.iter().filter(|(_, share)| *share >= 1.0).map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
                 ],
             }],
             steps: Vec::new(),

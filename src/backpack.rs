@@ -83,6 +83,8 @@ pub struct View {
     /// Another key, and what it holds: `broken`, `clash`...
     pub detail: Option<(&'static str, String)>,
     pub tone: Tone,
+    /// The number that the person will look for first: what it is, its value and its unit.
+    pub main: Option<(&'static str, String, &'static str)>,
     pub fields: Vec<Field>,
     pub values: Vec<Values>,
     pub steps: Vec<Step>,
@@ -118,6 +120,16 @@ pub trait Backpack: Send + Sync {
     fn time_limit(&self) -> Duration {
         TIME_LIMIT
     }
+}
+
+/// Four significant figures: more would promise what a mesh or a spectrum can't measure.
+pub fn four(value: f64) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return 0.0;
+    }
+    let shown: f64 = format!("{value:.3e}").parse().unwrap_or(value);
+    // A place next to zero is zero, and never -0.
+    if shown.abs() < 1e-9 { 0.0 } else { shown }
 }
 
 /// An error for the model. An engine can repeat a long command in it.
@@ -198,6 +210,12 @@ impl Coprocessor for PackModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_measure_keeps_four_figures() {
+        assert_eq!([48.90346, 1234567.0, -0.0, 0.77951].map(four), [48.9, 1235000.0, 0.0, 0.7795]);
+        assert_eq!(four(-0.0).to_string(), "0");
+    }
 
     struct Broken;
 

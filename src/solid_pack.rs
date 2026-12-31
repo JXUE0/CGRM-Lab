@@ -6,7 +6,7 @@ use std::time::Duration;
 use cgrm_3d::{build_scene, GeometryDiagnostics, Scene3DSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
+use crate::backpack::{four, Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -106,6 +106,7 @@ impl Backpack for SolidPack {
                 (_, true) => Tone::Holds,
                 _ => Tone::Unknown,
             },
+            main: Some(("mass", four(d.estimated_mass_g).to_string(), "g")),
             fields: fields_of(command),
             values: vec![measured(d)],
             steps: Vec::new(),
@@ -127,16 +128,21 @@ impl Backpack for SolidPack {
     }
 }
 
+/// In kg m², a small piece has a tiny inertia, which is not zero.
+fn inertia(value: f64) -> f64 {
+    four(value * 1e9) / 1e9
+}
+
 fn result_of(d: &GeometryDiagnostics) -> Value {
     let mut out = json!({
         "ok": true,
         "kind": "solid",
-        "volume": {"value": d.volume_cm3, "unit": "cm^3"},
-        "mass": {"value": d.estimated_mass_g, "unit": "g"},
-        "surface": {"value": d.surface_area_mm2, "unit": "mm^2"},
-        "size_xyz": {"value": d.dimensions_mm, "unit": "mm"},
-        "center_of_mass_xyz": {"value": d.center_of_mass_mm, "unit": "mm"},
-        "inertia_xyz": {"value": d.inertia_diagonal_kg_m2, "unit": "kg*m^2"},
+        "volume": {"value": four(d.volume_cm3), "unit": "cm^3"},
+        "mass": {"value": four(d.estimated_mass_g), "unit": "g"},
+        "surface": {"value": four(d.surface_area_mm2), "unit": "mm^2"},
+        "size_xyz": {"value": d.dimensions_mm.map(four), "unit": "mm"},
+        "center_of_mass_xyz": {"value": d.center_of_mass_mm.map(four), "unit": "mm"},
+        "inertia_xyz": {"value": d.inertia_diagonal_kg_m2.map(inertia), "unit": "kg*m^2"},
         "density_g_cm3": d.density_g_cm3,
         "closed": d.watertight,
         "pieces": d.connected_components,
@@ -149,7 +155,7 @@ fn result_of(d: &GeometryDiagnostics) -> Value {
             out["parts"] = a
                 .parts
                 .iter()
-                .map(|p| json!({"name": p.name, "material": p.material.name, "mass": {"value": p.mass_g, "unit": "g"}, "volume": {"value": p.volume_cm3, "unit": "cm^3"}}))
+                .map(|p| json!({"name": p.name, "material": p.material.name, "mass": {"value": four(p.mass_g), "unit": "g"}, "volume": {"value": four(p.volume_cm3), "unit": "cm^3"}}))
                 .collect();
             // Every pair of a large assembly would fill the memory of the model: the ones that matter are close.
             let near = a.interactions.iter().filter(|p| p.status != "CLEARANCE" || a.interactions.len() <= 6);
@@ -163,10 +169,10 @@ fn result_of(d: &GeometryDiagnostics) -> Value {
 }
 
 fn measured(d: &GeometryDiagnostics) -> Values {
-    let three = |v: [f64; 3], by: &str| v.map(|x| x.to_string()).join(by);
+    let three = |v: [f64; 3], by: &str| v.map(|x| four(x).to_string()).join(by);
     let mut items = vec![
-        ("mass".to_string(), format!("{} g", d.estimated_mass_g)),
-        ("volume".into(), format!("{} cm³", d.volume_cm3)),
+        ("mass".to_string(), format!("{} g", four(d.estimated_mass_g))),
+        ("volume".into(), format!("{} cm³", four(d.volume_cm3))),
         ("size_xyz".into(), format!("{} mm", three(d.dimensions_mm, " × "))),
         ("center_of_mass".into(), format!("({}) mm", three(d.center_of_mass_mm, ", "))),
     ];

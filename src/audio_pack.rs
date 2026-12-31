@@ -3,7 +3,7 @@
 use cgrm_audio::{render_audio, render_audio_viz_png, AudioSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
+use crate::backpack::{four, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -104,6 +104,7 @@ impl Backpack for AudioPack {
             says,
             detail: None,
             tone: if warnings.is_empty() { Tone::Holds } else { Tone::Unknown },
+            main: (d.dominant_freq_hz > 1.0).then(|| ("strongest_frequency", four(d.dominant_freq_hz).to_string(), "Hz")),
             fields: fields_of(command),
             values: vec![Values { label: "measured", items }],
             steps: Vec::new(),

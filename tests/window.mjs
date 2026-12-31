@@ -290,7 +290,7 @@ try {
   await answered("the sound");
   await until("the player", "document.querySelector('audio')?.duration > 3.9 && document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(text, /The sound is ready/);
+  assert.match(text, /Strongest frequency\. CGRM made it/);
   assert.match(text, /44[04][\d.]* Hz/);
   await look("10-sound");
   await type(".step input[inputmode=decimal]", "2");
@@ -303,7 +303,7 @@ try {
   await answered("the piece");
   await until("the views", "document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(text, /The piece is ready/);
+  assert.match(text, /Mass\. Measured on its mesh/);
   const grams = async () => Number((await sheet()).match(/Mass\s+([\d.]+) g/)[1]);
   const heavy = await grams();
   const expected = (60 * 40 - Math.PI * (25 + 4 * 4)) * 8 * 2.7e-3;
