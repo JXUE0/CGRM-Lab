@@ -1,4 +1,4 @@
-# Temporary: tries Lab with a real Ollama, from no model to answers, on GitHub's own machines.
+# Temporary, second try: tries Lab with a real Ollama, from no model to answers, on GitHub's own machines.
 name: Real Ollama
 
 on:
