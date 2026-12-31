@@ -95,14 +95,15 @@ impl Backpack for SolidPack {
             warnings.push(Warning { key: "solid_grid", text: format!("The grid was lowered to {FINEST_ASSEMBLY}, the finest for several parts.") });
         }
         let mut spec: Scene3DSpec = serde_json::from_value(Value::Object(fields)).map_err(|e| refuse(e.to_string()))?;
-        let built = build_scene(&spec, true).or_else(|error| match finer(&error).filter(|r| *r > spec.resolution) {
-            // The engine knows the grid that a thin plate needs, and a model only gets lost with it.
-            Some(resolution) if spec.parts.is_empty() || resolution as u64 <= FINEST_ASSEMBLY => {
-                spec.resolution = resolution;
-                build_scene(&spec, true)
+        // The engine says which grid a thin plate needs, and a model only gets lost with it.
+        let mut built = build_scene(&spec, true);
+        while let Some(resolution) = built.as_ref().err().and_then(|e| finer(e)).filter(|r| *r > spec.resolution) {
+            if !spec.parts.is_empty() && resolution as u64 > FINEST_ASSEMBLY {
+                break;
             }
-            _ => Err(error),
-        });
+            spec.resolution = resolution;
+            built = build_scene(&spec, true);
+        }
         let built = built.map_err(refuse)?;
         let d = &built.mesh.diagnostics;
         for text in &d.warnings {
