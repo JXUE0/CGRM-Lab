@@ -199,7 +199,7 @@ try {
   await until("the plot", "document.querySelector('.picture img')?.naturalWidth > 0");
   let text = await sheet();
   assert.match(text, /9\.7\d ± 0\.14\s*m\/s²/, "the engine's result");
-  assert.match(text, /3 of 4 numbers come from CGRM/, "the check of the text");
+  assert.match(text, /3 of 4 numbers match CGRM/, "the check of the text");
   assert.match(text, /on its own: 1\.0 %/);
   assert.equal(await evaluate("document.querySelectorAll('.data tbody tr').length"), 7, "the data of the question");
   assert.ok(await evaluate("!!document.querySelector('.formula .katex')"), "the formula");

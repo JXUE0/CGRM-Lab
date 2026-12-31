@@ -69,9 +69,9 @@ const WORDS = {
   copied: ["Copied", "Copiado"],
   rowLabel: ["{0}, row {1}", "{0}, fila {1}"],
 
-  checkAll: ["All {0} numbers come from CGRM or from your question.", "Los {0} números vienen de CGRM o de tu pregunta."],
-  checkOne: ["Its only number comes from CGRM or from your question.", "Su único número viene de CGRM o de tu pregunta."],
-  checkSome: ["{0} of {1} numbers come from CGRM or from your question.", "{0} de {1} números vienen de CGRM o de tu pregunta."],
+  checkAll: ["All {0} numbers match CGRM or your question.", "Los {0} números coinciden con CGRM o con tu pregunta."],
+  checkOne: ["Its only number matches CGRM or your question.", "Su único número coincide con CGRM o con tu pregunta."],
+  checkSome: ["{0} of {1} numbers match CGRM or your question.", "{0} de {1} números coinciden con CGRM o con tu pregunta."],
   checkOwn: ["The model wrote these on its own: {0}.", "Estos los puso el modelo por su cuenta: {0}."],
   checkStale: ["The explanation is out of date.", "La explicación ya no corresponde."],
   checkStaleWhy: ["You changed the sheet after it was written.", "Cambiaste la hoja después de que se escribiera."],
