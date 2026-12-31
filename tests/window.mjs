@@ -276,6 +276,21 @@ try {
   await until("the window in Spanish", "document.querySelector('.check')?.innerText.includes('El razonamiento es del modelo')");
   await look("9-spanish");
 
+  // What the engines answered, as text in the log, to draw the same sheets in a page for whoever can't open the app.
+  const record = await evaluate(`(async () => {
+    const { invoke } = window.__TAURI__.core;
+    const { version, sessions, examples, backpacks } = await invoke("get_bootstrap");
+    const sheets = {}, figures = [];
+    for (const s of sessions) {
+      sheets[s.id] = await Promise.all(s.turns.map((_, turnIndex) => invoke("open_turn_cmd", { sessionId: s.id, turnIndex })));
+      for (const { figure } of sheets[s.id].filter((x) => x.figure)) {
+        for (const width of [340, 460, 560]) figures.push({ width, ...(await invoke("render_figure_cmd", { payload: figure, width })) });
+      }
+    }
+    return JSON.stringify({ version, sessions, examples, backpacks, sheets, figures });
+  })()`);
+  for (let i = 0; i < record.length; i += 4000) console.log(`RECORD ${record.slice(i, i + 4000)}`);
+
   assert.ok(requests.every((messages) => messages.every((m) => !m.content.includes("<svg"))), "the model doesn't get the drawing");
   assert.deepEqual(problems, []);
   assert.deepEqual(broken, [], "something looks broken");
