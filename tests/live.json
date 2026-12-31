@@ -42,5 +42,19 @@
   {"id": "n-gauss-es", "question": "Dibuja la curva de y = exp(-x**2/2) entre -4 y 4.", "op": "figure", "where": "/ok", "is": true},
   {"id": "n-cool-en", "question": "Plot this data and its best straight line. Time (s): 0, 10, 20, 30. Temperature (K): 350, 341, 333, 324.", "op": "figure", "where": "/ok", "is": true},
   {"id": "n-circuit-en", "question": "Draw a schematic of two circles joined by a line, labeled A and B.", "op": "canvas", "where": "/ok", "is": true},
-  {"id": "n-chat-es", "question": "¿Qué me recomiendas leer si me gustó Rayuela?", "op": "none"}
+  {"id": "n-chat-es", "question": "¿Qué me recomiendas leer si me gustó Rayuela?", "op": "none"},
+  {"id": "z-keys-es", "question": "Si la llave está en el cajón, la puerta está abierta. La puerta está abierta. ¿Se sigue que la llave está en el cajón?", "op": "entails", "where": "/verdict", "is": "does_not_follow"},
+  {"id": "z-boxes-en", "question": "Puzzle: put the red, blue and green boxes in places 1 to 3 of a shelf, one in each place. Red is not in place 1, and green comes right after red. Where is each one?", "op": "csp", "where": "/verdict", "is": "one_solution"},
+  {"id": "z-access-es", "question": "El rol admin incluye al rol editor, y el rol editor incluye al rol lector. ¿Tiene un admin los permisos de lector?", "op": "deduce", "where": "/verdict", "is": "derived"},
+  {"id": "z-code-en", "question": "Is it true for every whole n from 0 to 30 that this code returns an even number? return n * 2;", "op": "hoare", "where": "/verdict", "is": "holds_in_range"},
+  {"id": "z-bell-es", "question": "Haz sonar una campana con la nota Sol4 durante 3 segundos.", "op": "audio", "where": "/ok", "is": true, "writes": ["G4", "Sol4", "sol4", "392"]},
+  {"id": "z-octave-en", "question": "Make a sound with 220 Hz in the left ear and 440 Hz in the right ear for 2 seconds.", "op": "audio", "where": "/duration/value", "near": 2, "within": 0.02},
+  {"id": "z-coin-es", "question": "Modela en 3D una moneda de plata... mejor de cobre, de 25 mm de diámetro y 2 mm de grosor. ¿Qué masa tiene?", "op": "solid", "where": "/mass/value", "near": 8.797, "within": 0.03},
+  {"id": "z-washer-en", "question": "3D print a PETG washer with an outer diameter of 24 mm, a hole of 8 mm and a thickness of 3 mm. How many grams is it?", "op": "solid", "where": "/mass/value", "near": 1.532, "within": 0.03},
+  {"id": "z-frame-es", "question": "Haz en 3D un marco de aluminio de 100 x 80 mm y 5 mm de grosor, con un hueco rectangular de 80 x 60 mm en el centro que lo atraviesa. ¿Qué volumen tiene en cm3?", "op": "solid", "where": "/volume/value", "near": 16.0, "within": 0.02},
+  {"id": "z-heat-en", "question": "How much energy does it take to heat 1.5 kg of water from 20 degC to 100 degC? Its specific heat is 4186 J/(kg K).", "op": "eval", "where": "/value", "near": 502320, "within": 0.002},
+  {"id": "z-wave-es", "question": "¿Qué longitud de onda tiene una señal de 2.4 GHz?", "op": "eval", "where": "/value", "near": 0.124914, "within": 0.001},
+  {"id": "z-density-en", "question": "A ring weighs 7.72 g and takes up 0.40 cm^3. What is its density in kg/m^3?", "op": "eval", "where": "/value", "near": 19300, "within": 0.001},
+  {"id": "z-parabola-es", "question": "Representa la función y = x**2 - 4*x + 3 entre x = -1 y x = 5.", "op": "figure", "where": "/ok", "is": true},
+  {"id": "z-atom-en", "question": "Draw a diagram of an atom with a nucleus and three electrons on one ring.", "op": "canvas", "where": "/ok", "is": true}
 ]
