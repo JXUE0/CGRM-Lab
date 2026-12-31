@@ -29,6 +29,7 @@ jobs:
             ~/.cargo/git
             target
           key: linux-${{ hashFiles('Cargo.lock') }}
+      - run: node --test tests/text.test.mjs
       - run: cargo test --locked
 
   windows:
@@ -54,7 +55,7 @@ jobs:
           node-version: "22"
       - name: Let the test connect to the window
         run: reg add HKLM\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments /v cgrm-lab.exe /d "--remote-debugging-port=9333" /f
-      - name: Open the app and ask it a question
+      - name: Open the app and work with it
         run: node tests/window.mjs target/release/cgrm-lab.exe screenshots
       - uses: actions/upload-artifact@v4
         if: always()

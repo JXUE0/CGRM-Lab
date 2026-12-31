@@ -17,17 +17,23 @@ except as required for reasonable and customary use in describing the origin of
 the Work and reproducing the content of this NOTICE file.
 
 Other CGRM software in the program:
-CGRM (https://github.com/Xue-Studios/CGRM) and CGRM-Canvas
-(https://github.com/Xue-Studios/CGRM-Canvas), Copyright 2026 Xue Studios LLC,
+CGRM (https://github.com/Xue-Studios/CGRM), CGRM-Canvas
+(https://github.com/Xue-Studios/CGRM-Canvas) and CGRM-Logic
+(https://github.com/Xue-Studios/CGRM-Logic), Copyright 2026 Xue Studios LLC,
 under the Apache License 2.0.
 
+Formulas:
+The window shows formulas with KaTeX 0.16.11, Copyright (c) 2013-2020 Khan
+Academy and other contributors, under the MIT License. See
+licenses/MIT-KaTeX.txt.
+
 Fonts:
-The program draws its plots with two fonts that are not under the Apache
-License. They are under the SIL Open Font License 1.1:
+The window and the plots use fonts that are not under the Apache License. They
+are under the SIL Open Font License 1.1:
 - Host Grotesk, Copyright 2023 The Host Grotesk Project Authors
   (https://github.com/Element-Type/HostGrotesk). See
   licenses/OFL-HostGrotesk.txt.
-- CGRM Math, a reduced copy of GFS Neohellenic, Copyright (c) 2007, Greek Font
+- GFS Neohellenic, and CGRM Math, a reduced copy of it, Copyright (c) 2007, Greek Font
   Society. See licenses/OFL-GFSNeohellenic.txt.
 
 Data:

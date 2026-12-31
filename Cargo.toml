@@ -4,7 +4,7 @@ version = "0.3.0"
 edition = "2021"
 authors = ["Xue Studios LLC <contact@xuestudios.com>"]
 license = "Apache-2.0"
-description = "Tauri v2 + Pure-Rust Exact-Science Blackboard & Deterministic CGRM Backpack Studio"
+description = "Desktop app to work with your own model on sheets where CGRM calculates and checks"
 repository = "https://github.com/Xue-Studios/CGRM-Lab"
 
 [build-dependencies]
@@ -16,6 +16,7 @@ base64 = "0.22"
 cgrm = { git = "https://github.com/Xue-Studios/CGRM.git", rev = "cbeedf3870ae71e7dd2171495dfc27833bebb8d2" }
 # Without its own copy of the engine: Lab passes the one above.
 cgrm-figure = { git = "https://github.com/Xue-Studios/CGRM-Canvas.git", rev = "ab0152576576c068b716dacd86170e68be0b3f18", default-features = false }
+cgrm-logic = { git = "https://github.com/Xue-Studios/CGRM-Logic.git", rev = "1ac3030696cf99553988bf7c04105416268d91ec" }
 png = "0.17"
 rayon = "1.10"
 rfd = "0.15"

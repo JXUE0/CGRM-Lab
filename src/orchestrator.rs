@@ -71,6 +71,13 @@ pub struct TurnOutcome {
     pub process_log: Vec<String>,
 }
 
+#[cfg(test)]
+impl TurnOutcome {
+    pub fn empty() -> Self {
+        Turn::new().finish(String::new(), TurnStatus::PassiveBypassed, "")
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct CompareOutcome {
     pub off: TurnOutcome,
@@ -83,7 +90,8 @@ pub struct CompareOutcome {
 
 #[derive(Debug)]
 pub enum ProgressEvent {
-    StatusText(String),
+    /// What is going on, as a key that the window translates.
+    Stage(&'static str),
     ProcessStep(String),
     ThinkingDelta(String),
     StreamDelta(String),
@@ -105,7 +113,7 @@ fn sanitize_visible_reply(text: &str) -> String {
 
 /// Fallback for base models that emit a raw or fenced JSON array of CGRM commands
 /// on Turn 1 without wrapping it in `<cgrm>...</cgrm>`.
-fn extract_fallback_json_commands(content: &str) -> Option<String> {
+fn extract_fallback_json_commands(content: &str, registry: &ModuleRegistry) -> Option<String> {
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return None;
@@ -121,11 +129,10 @@ fn extract_fallback_json_commands(content: &str) -> Option<String> {
     if arr.is_empty() {
         return None;
     }
-    let valid_ops = ["assert", "eval", "query", "state", "canvas", "figure", "explain"];
     let all_valid = arr.iter().all(|item| {
         item.get("op")
             .and_then(|v| v.as_str())
-            .map(|op| valid_ops.contains(&op))
+            .map(|op| op == "explain" || registry.owner(op).is_some())
             .unwrap_or(false)
     });
     if all_valid {
@@ -177,8 +184,8 @@ struct Turn {
     rounds: usize,
     trace: Vec<TraceStep>,
     verified_math: Option<Value>,
-    used_sci: bool,
-    used_canvas: bool,
+    /// The modules that answered, in the order of the registry.
+    used: Vec<&'static str>,
     thinking: String,
     process_log: Vec<String>,
 }
@@ -194,8 +201,7 @@ impl Turn {
             rounds: 0,
             trace: Vec::new(),
             verified_math: None,
-            used_sci: false,
-            used_canvas: false,
+            used: Vec::new(),
             thinking: String::new(),
             process_log: Vec::new(),
         }
@@ -213,13 +219,24 @@ impl Turn {
         }
     }
 
+    fn uses(&mut self, id: &'static str) {
+        if !self.used.contains(&id) {
+            self.used.push(id);
+        }
+    }
+
     fn used_status(&self) -> TurnStatus {
-        build_used_status(self.used_sci, self.used_canvas)
+        if self.used.is_empty() {
+            TurnStatus::PassiveBypassed
+        } else {
+            TurnStatus::CgrmUsed(self.used.iter().map(|id| id.to_string()).collect())
+        }
     }
 
     /// Ends the turn. `question` is the conversation so far, whose numbers the reply may repeat.
     fn finish(mut self, reply: String, status: TurnStatus, question: &str) -> TurnOutcome {
-        let number_check = self.used_sci.then(|| check_reply(&reply, &self.trace, question));
+        let calculated = self.used.iter().any(|id| *id != "canvas");
+        let number_check = calculated.then(|| check_reply(&reply, &self.trace, question));
         if let Some(check) = &number_check {
             self.process_log.push(format!("{}.", describe(check)));
         }
@@ -291,15 +308,15 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         let (status, step_msg) = if toggles.mode == RoutingMode::Off {
             (
                 TurnStatus::OffUnassisted,
-                "Router: OFF — running unassisted baseline LLM".to_string(),
+                "CGRM is off, so the model answers alone".to_string(),
             )
         } else {
             (
                 TurnStatus::PassiveBypassed,
-                "Router: Passive fast-path (no math/canvas needed, 0 overhead)".to_string(),
+                "The question needs no backpack, so the model answers alone".to_string(),
             )
         };
-        on_event(ProgressEvent::StatusText(step_msg.clone()));
+        on_event(ProgressEvent::Stage("writing"));
         on_event(ProgressEvent::ProcessStep(step_msg.clone()));
         turn.process_log.push(step_msg);
         let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
@@ -329,17 +346,14 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         content: prompt.to_string(),
     });
 
-    let route_step = format!("Router matched active modules: {}", active_ids.join(" + "));
+    let route_step = format!("Backpacks for this question: {}", active_ids.join(", "));
     turn.process_log.push(route_step.clone());
     on_event(ProgressEvent::ProcessStep(route_step));
 
     for round in 1..=MAX_TOOL_ROUNDS {
-        let step_lbl = format!(
-            "Round {round}/{MAX_TOOL_ROUNDS}: thinking & compiling <cgrm> ({})...",
-            active_ids.join("+")
-        );
+        let step_lbl = format!("Round {round} of {MAX_TOOL_ROUNDS}: the model writes its commands");
         turn.process_log.push(step_lbl.clone());
-        on_event(ProgressEvent::StatusText(step_lbl.clone()));
+        on_event(ProgressEvent::Stage(if round == 1 { "asking" } else { "correcting" }));
         on_event(ProgressEvent::ProcessStep(step_lbl));
 
         let comp = chat_completion_stream_ex(
@@ -354,7 +368,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
 
         let mut blocks = extract_cgrm_blocks(&comp.content);
         if blocks.is_empty() && !comp.content.contains("<cgrm>") {
-            if let Some(recovered) = extract_fallback_json_commands(&comp.content) {
+            if let Some(recovered) = extract_fallback_json_commands(&comp.content, registry) {
                 let rec_msg = "Recovered raw JSON CGRM command array (model omitted <cgrm> tags).".to_string();
                 turn.process_log.push(rec_msg.clone());
                 on_event(ProgressEvent::ProcessStep(rec_msg));
@@ -409,15 +423,12 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
         turn.ctx.start_round();
         for cmd in &all_cmds {
             let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
-            if op_name == "canvas" {
-                let draw_msg = "Drawing deterministic 480x270 image on CGRM-Canvas...".to_string();
-                on_event(ProgressEvent::StatusText(draw_msg.clone()));
-                on_event(ProgressEvent::ProcessStep(draw_msg));
-            } else if op_name == "figure" {
-                on_event(ProgressEvent::StatusText("Drawing the plot on CGRM-Canvas...".into()));
-            } else if matches!(op_name, "assert" | "eval") {
-                on_event(ProgressEvent::StatusText("Calculating in CGRM-Sci...".into()));
-            }
+            let owner = registry.owner(op_name).filter(|id| active_ids.contains(id));
+            on_event(ProgressEvent::Stage(match owner {
+                Some("canvas") => "drawing",
+                Some("sci") | None => "calculating",
+                Some(_) => "checking",
+            }));
             let t_cmd = Instant::now();
             let res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
             let ok = res["ok"].as_bool().unwrap_or(false);
@@ -425,7 +436,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             if !ok {
                 had_error = true;
             } else if matches!(kind, "canvas" | "figure") {
-                turn.used_canvas = true;
+                turn.uses("canvas");
                 let ms = t_cmd.elapsed().as_secs_f64() * 1000.0;
                 round_canvas_ms += ms;
                 turn.canvas_ms += ms;
@@ -442,7 +453,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     _ => {}
                 }
             } else if matches!(op_name, "assert" | "eval" | "query" | "state") {
-                turn.used_sci = true;
+                turn.uses("sci");
                 if op_name == "eval" {
                     turn.verified_math = Some(res.clone());
                     on_event(ProgressEvent::LiveMath(res.clone()));
@@ -450,6 +461,11 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
                     turn.process_log.push(m_msg.clone());
                     on_event(ProgressEvent::ProcessStep(m_msg));
                 }
+            } else if let Some(id) = owner {
+                turn.uses(id);
+                let msg = format!("CGRM {id} answered: {}", res["verdict"].as_str().unwrap_or(kind));
+                turn.process_log.push(msg.clone());
+                on_event(ProgressEvent::ProcessStep(msg));
             }
             step_results.push(res);
         }
@@ -469,7 +485,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             content: comp.content,
         });
         if had_error && round < MAX_TOOL_ROUNDS {
-            let retry_msg = format!("Guardrail triggered in round {round} — requesting self-correction...");
+            let retry_msg = format!("The engine refused a command in round {round}, so the model corrects it");
             turn.process_log.push(retry_msg.clone());
             on_event(ProgressEvent::ProcessStep(retry_msg));
             conv.push(ChatMsg {
@@ -491,7 +507,7 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the numbers and SI units above. Do NOT emit <cgrm> or <res> tags."
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow write your clear, well-structured scientific answer in the SAME language as the user's question (theory, equations, steps or schematics if requested) using ONLY the numbers, units and verdicts above. Do NOT emit <cgrm> or <res> tags."
                 ),
             });
             break;
@@ -499,9 +515,9 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     }
 
     // Stream final synthesis turn
-    let synth_msg = "Writing the explanation...".to_string();
+    let synth_msg = "The model writes the explanation".to_string();
     turn.process_log.push(synth_msg.clone());
-    on_event(ProgressEvent::StatusText(synth_msg.clone()));
+    on_event(ProgressEvent::Stage("writing"));
     on_event(ProgressEvent::ProcessStep(synth_msg));
     let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
         if is_r {
@@ -513,28 +529,13 @@ pub fn run_turn<F: FnMut(ProgressEvent)>(
     turn.add_completion(&final_comp);
 
     let cleaned_final = sanitize_visible_reply(&final_comp.content);
-    let reply = if cleaned_final.is_empty() && (turn.used_sci || turn.used_canvas) {
-        "The model wrote no explanation. The results of the engine are on the board.".to_string()
+    let reply = if cleaned_final.is_empty() && !turn.used.is_empty() {
+        "The model wrote no explanation. The results of the engine are on this sheet.".to_string()
     } else {
         cleaned_final
     };
     let status = turn.used_status();
     Ok(turn.finish(reply, status, &question))
-}
-
-fn build_used_status(used_sci: bool, used_canvas: bool) -> TurnStatus {
-    let mut ops = Vec::new();
-    if used_sci {
-        ops.push("sci".to_string());
-    }
-    if used_canvas {
-        ops.push("canvas".to_string());
-    }
-    if ops.is_empty() {
-        TurnStatus::PassiveBypassed
-    } else {
-        TurnStatus::CgrmUsed(ops)
-    }
 }
 
 fn pct_delta(baseline: u64, with_cgrm: u64) -> Option<f64> {
@@ -543,6 +544,35 @@ fn pct_delta(baseline: u64, with_cgrm: u64) -> Option<f64> {
     }
     let diff = (with_cgrm as f64 - baseline as f64) / (baseline as f64) * 100.0;
     Some((diff * 10.0).round() / 10.0)
+}
+
+/// Writes the explanation again for results that the person changed in the sheet. The model asks for nothing here.
+pub fn explain_again<F: FnMut(ProgressEvent)>(
+    cfg: &EndpointConfig,
+    history: &[ChatMsg],
+    prompt: &str,
+    commands: &[Value],
+    results: &[Value],
+    cancel: &Arc<AtomicBool>,
+    mut on_event: F,
+) -> Result<CompletionResult, String> {
+    let mut conv = history.to_vec();
+    let json = |v: &[Value]| serde_json::to_string(v).unwrap_or_default();
+    let user = |content: String| ChatMsg { role: "user".into(), content };
+    conv.push(user(prompt.to_string()));
+    conv.push(ChatMsg { role: "assistant".into(), content: format!("<cgrm>{}</cgrm>", json(commands)) });
+    conv.push(user(format!(
+        "I changed the data or the statements, so these commands and results replace the ones of the question:\n<cgrm>{}</cgrm>\n<res>{}</res>\nWrite the explanation for them, in the SAME language as my question, using ONLY the numbers, units and verdicts above. Do NOT emit <cgrm> or <res> tags.",
+        json(commands),
+        json(results)
+    )));
+    on_event(ProgressEvent::Stage("writing"));
+    let mut done = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
+        let delta = delta.to_string();
+        on_event(if is_r { ProgressEvent::ThinkingDelta(delta) } else { ProgressEvent::StreamDelta(delta) });
+    })?;
+    done.content = sanitize_visible_reply(&done.content);
+    Ok(done)
 }
 
 pub fn run_compare(
@@ -566,6 +596,7 @@ pub fn run_compare(
             sci: false,
             canvas: false,
             mode: RoutingMode::Off,
+            ..Default::default()
         };
         let res = run_turn(&cfg_off, &hist_off, &prompt_off, &off_toggles, &reg_off, &cancel_off, |ev| {
             if let ProgressEvent::StreamDelta(d) = ev {
@@ -789,7 +820,7 @@ mod tests {
         let reg = Arc::new(ModuleRegistry::default_scientific());
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, rx) = std::sync::mpsc::channel();
-        let toggles = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Auto };
+        let toggles = ModuleToggles { sci: true, canvas: true, mode: RoutingMode::Auto, ..Default::default() };
         run_compare(&cfg, &[], "What is entropy?", &toggles, &reg, &cancel, tx);
         let done = rx
             .into_iter()
@@ -873,6 +904,27 @@ mod tests {
     }
 
     #[test]
+    fn a_backpack_corrects_the_model_and_answers() {
+        let (base, reqs) = spawn_scripted_server(vec![
+            (false, r#"<cgrm>[{"op":"entails","premise":["rain -> wet","wet"],"conclusion":"rain"}]</cgrm>"#.into(), 40, 30),
+            (false, r#"<cgrm>[{"op":"entails","premises":["rain -> wet","wet"],"conclusion":"rain"}]</cgrm>"#.into(), 90, 30),
+            (true, "It doesn't follow: something else can wet the street.".into(), 110, 12),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "Is this argument valid? If it rains the street is wet. The street is wet. So it rained.";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("logic turn");
+        assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["logic".into()]));
+        assert_eq!(out.trace.len(), 2);
+        assert_eq!(out.trace[1].results[0]["verdict"], "does_not_follow");
+        let sent = reqs.lock().unwrap();
+        assert!(!sent[0].contains("CGRM-Canvas") && !sent[0].contains("CODATA"), "only this backpack is offered");
+        assert!(sent[1].contains("Unknown field 'premise'") && sent[1].contains("usage"));
+        assert!(!sent[2].contains("truth_table"), "the model doesn't get what only the sheet shows");
+    }
+
+    #[test]
     fn test_inputs_alone_are_not_a_result() {
         let (base, _) = spawn_scripted_server(vec![
             (false, r#"<cgrm>[{"op":"assert","s":"d","r":"v","o":10,"unit":"m"}]</cgrm>"#.into(), 50, 30),
@@ -920,9 +972,7 @@ mod tests {
         println!("FIGURE: {:?}", out.figure.as_ref().map(|f| &f.payload));
         let (reply, thinking) = (out.reply.clone(), out.thinking.clone());
         let stored = crate::storage::StoredTurn::new(prompt, out);
-        let board = crate::board::build_session_board(&[stored]);
-        println!("BOARD_NODES ({}): {:?}", board.nodes.len(), board.nodes.iter().map(|n| (&n.kind, &n.title)).collect::<Vec<_>>());
-        println!("BOARD_EDGES ({}): {}", board.edges.len(), board.edges.len());
+        println!("COMMANDS: {:?}", crate::sheet::commands_of(&stored));
         println!("THINKING_LEN: {}", thinking.len());
         println!("THINKING_TAIL:\n{}", thinking.chars().rev().take(400).collect::<String>().chars().rev().collect::<String>());
         println!("REPLY_PREVIEW:\n{}", reply.chars().take(600).collect::<String>());
