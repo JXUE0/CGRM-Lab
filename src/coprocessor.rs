@@ -139,6 +139,12 @@ impl Coprocessor for CgrmCanvasModule {
         CANVAS_SPEC.to_string()
     }
 
+    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<Doubt> {
+        let missing = |w: &&str| w.contains("can't be seen") || w.contains("nothing can be seen") || w.contains("has one color");
+        let text = result["warnings"].as_array()?.iter().filter_map(Value::as_str).find(missing)?;
+        Some(Doubt { key: "doubt_unseen", text: format!("The drawing lacks something. {text}") })
+    }
+
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         let op = cmd.get("op").and_then(|v| v.as_str())?;
         if op == "figure" {

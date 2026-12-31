@@ -71,6 +71,8 @@ pub struct CompiledCanvas {
     /// The program sets r, g and b. Without them its last value is a grey.
     uses_color: bool,
     uses_equal: bool,
+    /// Shapes that have a name and that nothing uses afterwards.
+    unseen: Vec<String>,
     pub code_bytes: usize,
 }
 
@@ -310,6 +312,9 @@ struct Parser {
     known: HashSet<String>,
     /// The names that the program has given a value so far, with their first spelling.
     assigned: HashMap<String, String>,
+    /// Names given a value in two spellings, such as a circle `B` and the blue `b`. Each one is its own name.
+    twice: HashSet<String>,
+    used: HashSet<usize>,
 }
 
 impl Parser {
@@ -330,20 +335,29 @@ impl Parser {
         if sets_alpha {
             slots.insert("alpha".into(), SLOT_A);
         }
+        let given = toks.windows(2).filter_map(|t| match (&t[0], &t[1]) {
+            (Tok::Id(name), Tok::Op(op)) if op == "=" => Some(name.as_str()),
+            _ => None,
+        });
+        let mut spelling: HashMap<String, &str> = HashMap::new();
+        let twice = given.filter(|name| *spelling.entry(name.to_ascii_lowercase()).or_insert(name) != *name).map(str::to_ascii_lowercase).collect();
         Self {
-            toks,
             pos: 0,
             depth: 0,
             slots,
             next_slot: 7,
             known,
             assigned: HashMap::new(),
+            twice,
+            used: HashSet::new(),
+            toks,
         }
     }
 
-    /// The engine's names are case-sensitive. The canvas's own (`x`, `R`, `Glow`...) are not.
+    /// The engine's names are case-sensitive. The canvas's own (`x`, `R`, `Glow`...) are not, unless the program has both.
     fn key(&self, name: &str) -> String {
-        if self.known.contains(name) { name.to_string() } else { name.to_ascii_lowercase() }
+        let low = name.to_ascii_lowercase();
+        if self.known.contains(name) || self.twice.contains(&low) { name.to_string() } else { low }
     }
 
     fn slot_for(&mut self, name: &str) -> Result<usize, String> {
@@ -366,7 +380,9 @@ impl Parser {
         let from_engine = || self.known.contains(name) || self.known.iter().filter(|k| k.eq_ignore_ascii_case(name)).count() == 1;
         // `tau` as a time constant, or `e` as a charge, is the value that it was given.
         if self.assigned.contains_key(&key) || matches!(key.as_str(), "x" | "y" | "aspect") || from_engine() {
-            return Ok(Expr::Var(self.slot_for(name)?));
+            let slot = self.slot_for(name)?;
+            self.used.insert(slot);
+            return Ok(Expr::Var(slot));
         }
         match key.as_str() {
             "pi" => Ok(Expr::Num(std::f64::consts::PI)),
@@ -385,10 +401,7 @@ impl Parser {
 
     fn assign(&mut self, name: &str) -> Result<usize, String> {
         let slot = self.slot_for(name)?;
-        let first = self.assigned.entry(self.key(name)).or_insert_with(|| name.to_string());
-        if first != name {
-            return Err(format!("'{first}' and '{name}' are one name here, because capitals make no difference. Rename one: r, g, b and alpha are the color."));
-        }
+        self.assigned.entry(self.key(name)).or_insert_with(|| name.to_string());
         Ok(slot)
     }
 
@@ -1091,6 +1104,17 @@ fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanva
     let stmts = parser.parse_all()?;
     let uses_alpha = stmts.iter().any(|s| s.target == Some(SLOT_A));
     let uses_color = parser.check_colors()?;
+    let is_shape = |e: &Expr| {
+        use Expr::{Arrow, Axes, Circle, Ellipse, Grid, Line, Rect, Ring, Tri};
+        matches!(e, Circle(_) | Ring(_) | Rect(_) | Line(_) | Ellipse(_) | Arrow(_) | Tri(_) | Grid(_) | Axes(_))
+    };
+    // Without a color, the last value is the picture.
+    let before_last = if uses_color { &stmts[..] } else { &stmts[..stmts.len() - 1] };
+    let hidden: HashSet<usize> =
+        before_last.iter().filter(|s| is_shape(&s.expr)).filter_map(|s| s.target).filter(|slot| *slot > SLOT_A && !parser.used.contains(slot)).collect();
+    let mut unseen: Vec<String> =
+        parser.assigned.iter().filter(|(key, _)| parser.slots.get(*key).is_some_and(|slot| hidden.contains(slot))).map(|(_, name)| name.clone()).collect();
+    unseen.sort_unstable();
     Ok(CompiledCanvas {
         stmts,
         slot_names: parser.slots,
@@ -1098,6 +1122,7 @@ fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanva
         uses_alpha,
         uses_color,
         uses_equal,
+        unseen,
         code_bytes: trimmed.len(),
     })
 }
@@ -1253,6 +1278,9 @@ fn warnings_of(compiled: &CompiledCanvas, seen: &Seen, rgba: &[u8], bare: bool) 
     }
     if seen.clamp > 0 {
         out.push("A clamp has its lower limit above the upper one. The order is clamp(value, low, high).".into());
+    }
+    if !compiled.unseen.is_empty() {
+        out.push(format!("{} can't be seen: no color uses it. Add every shape to r, g and b, as in r = clamp(A + B, 0, 1).", compiled.unseen.join(" and ")));
     }
     let unused = compiled.stmts.iter().enumerate().position(|(i, s)| s.target.is_none() && (compiled.uses_color || i + 1 < compiled.stmts.len()));
     if let Some(i) = unused {
@@ -1867,6 +1895,7 @@ mod tests {
             ("tau = 0.3; v = exp(-(x + 1) / tau)", "t0 = 0.3; v = exp(-(x + 1) / t0)"),
             ("v = 0.5 * (rad < 0.5) // half as bright", "v = 0.5 * (rad < 0.5)"),
             ("v = rad; // warm\nv = v * 0.5", "v = rad * 0.5"),
+            ("R = 0.5; B = rad < R; v = B", "v = rad < 0.5"),
         ] {
             assert_eq!(drawn(&format!("{rad}{code}\n{grey}")).rgb, drawn(&format!("{rad}{same}{grey}")).rgb, "{code}");
         }
@@ -1877,7 +1906,6 @@ mod tests {
         for (code, says) in [
             ("v = 0.25 * (x + 1) // 0.1; r = v; g = v; b = v", "floor"),
             ("r = 0.8; g = 0.2; # warm; b = 0.1", "hides 'b = 0.1'"),
-            ("R = 0.5; v = x**2 + y**2 < R**2; r = v; g = 0.2; b = R", "one name"),
             ("R = 0.5; v = x**2 + y**2 < R**2; g = v; b = R", "Give other names"),
             ("rad = hypot(x, y); r = rad < 0.5", "without a value: g, b."),
             ("r = 0.1; g = 0.8; blue = 0.1", "without a value: b."),
@@ -1900,6 +1928,8 @@ mod tests {
             ("v = -1 - x**2; r = v; g = v; b = v", "one color, #000000"),
             ("v = x == 0.3; r = v; g = v; b = 1", "abs(y) < 0.01"),
             ("rad = hypot(x, y); exp(-rad); r = 0.1; g = 0.2; b = rad", "Statement 2"),
+            ("A = circle(x,y,0,0,0.2); B = circle(x,y,0.5,0,0.2); r = A; g = A; b = A", "B can't be seen"),
+            ("A = circle(x,y,0,0,0.2); L = line(x,y,0,0,0.5,0,0.02)", "A can't be seen"),
             ("v = (1e200 * x)**2 - (1e200 * y)**2; r = v; g = v; b = v", "not a number"),
         ] {
             assert!(drawn(code).warnings.iter().any(|w| w.contains(says)), "{code}: {:?}", drawn(code).warnings);

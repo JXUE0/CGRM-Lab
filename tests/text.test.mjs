@@ -82,7 +82,7 @@ test("every warning of a drawing has its Spanish words", () => {
   const source = readFileSync(new URL("../src/canvas_dsl.rs", import.meta.url), "utf8");
   const warnings = source.slice(source.indexOf("fn warnings_of"), source.indexOf("pub fn render_canvas_with_labels"));
   const texts = [...warnings.matchAll(/out\.push\((?:format!\()?"([^"]+)"/g)].map((m) => m[1].replace("#{:02X}{:02X}{:02X}", "#0A0B0C").replace(/\{[^}]*\}/g, "12"));
-  assert.equal(texts.length, 9);
+  assert.equal(texts.length, 10);
   for (const text of texts) {
     const real = text.replace("in 12 of the picture", "in 12% of the picture");
     assert.notEqual(engineText(real), real, real);
