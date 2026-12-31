@@ -13,11 +13,35 @@ A desktop app where each question to your model becomes a sheet: CGRM calculates
 
 *Seven lengths and seven periods, pasted in the question. CGRM fits the line, finds g with its uncertainty and draws the plot. It is the first example on the start screen.*
 
-**[Download v0.2.0 for Windows](https://github.com/Xue-Studios/CGRM-Lab/releases/tag/v0.2.0)** | **[CGRM, the engine](https://github.com/Xue-Studios/CGRM)** | **[CGRM-Canvas, the figures](https://github.com/Xue-Studios/CGRM-Canvas)** | [Apache License 2.0](LICENSE)
+**[Download CGRM-Lab for Windows](https://github.com/Xue-Studios/CGRM-Lab/releases/latest/download/CGRM-Lab.exe)** | **[What is new](https://github.com/Xue-Studios/CGRM-Lab/releases/latest)** | [Apache License 2.0](LICENSE)
 
-> The v0.2.0 download has the old engine, and neither sheets, plots, logic nor the number check. Until the next version, build from source to have them.
+This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is the engine inside, for agents and other programs.
 
-It works with any model that speaks the OpenAI API: Foundry Local, Ollama, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
+---
+
+## Start
+
+1. **Download** `CGRM-Lab.exe` and open it. It is one file, with nothing to unpack or install.
+2. **The first time**, Windows may say that it protected your PC, because the program isn't signed yet. Press **More info** and then **Run anyway**.
+3. **Your model.** Lab looks for one on your computer and uses it. If there is none, it tells you what to install, and a button downloads a good one of 4.7 GB.
+
+Then press one of the eight examples. Your question becomes a sheet with the result, the data that you can change, and the explanation of the model.
+
+You need Windows 10 or 11, and about 8 GB of memory for the model. With no model, you can still calculate: type `=` and an expression.
+
+<details>
+<summary><strong>If something doesn't go as it says here</strong></summary>
+
+- **No model answers.** Open the program that runs it, such as Ollama. Lab looks again by itself. For a server with another address or a key, use **Settings**.
+- **The model forgets the start of a long sheet.** Ollama keeps 4,096 tokens on most computers. Raise **Context length** in the settings of Ollama, or start a new sheet.
+- **You opened it from inside a ZIP.** It works, and your sheets are kept, but that folder gets deleted. Lab offers to save the program in another place.
+- **Another app has to use CGRM.** In **Settings**, start the address for other apps, and put it where that app asks for an OpenAI address.
+
+Your sheets and settings are in `%APPDATA%\cgrm-lab`, on your computer.
+
+</details>
+
+It works with any server that speaks the OpenAI API: Ollama, LM Studio, Foundry Local, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
 
 ---
 
@@ -51,7 +75,7 @@ cargo build --release
 ./target/release/cgrm-lab   # target\release\cgrm-lab.exe on Windows
 ```
 
-Every pull request builds the Windows app and opens it with a scripted model. The run keeps the app (`CGRM-Lab-windows`) and pictures of its window (`screenshots`).
+Every pull request builds the Windows app and opens it twice: as somebody new, from inside a ZIP and with no model, and as somebody who works with it. The run keeps `CGRM-Lab.exe` and pictures of its window (`screenshots`). Set `STATIC_VCRUNTIME=true` to build a program that runs on any PC, as those runs do.
 
 ---
 
@@ -60,7 +84,7 @@ Every pull request builds the Windows app and opens it with a scripted model. Th
 <details>
 <summary><strong>1. Which rules a calculation follows</strong></summary>
 
-- The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sessions and the files that you export. **Settings** lists the limits.
+- The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sheets and the files that you export. It downloads a model only with your button. **Settings** lists the limits.
 - `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings, `CGRM-Logic` the true/false statements, `CGRM-Audio` the sounds, `CGRM-3D` the solids, and `CGRM-Inverse` reads pictures.
 - Each of these backpacks can be off. Lab reads the question and offers the model only the operations that it may need, so a small model keeps its memory for the question. If a command is wrong, the model gets the error and its right form. If it works but doesn't look like the question, such as a tube with no hole or a unit converted twice, Lab asks the model again.
 - Each reply says whether CGRM was used, skipped or cut off, with the tokens of every round.
@@ -106,10 +130,11 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/numbers.rs` & `src/check.rs` | Finds the numbers of a reply, in either decimal style and any SI unit, and compares them with the results |
 | `src/figure.rs` & `src/canvas_dsl.rs` | Data plots in SVG, and pictures written as formulas |
 | `src/llm_client.rs` | Client of the OpenAI API, with streaming, models that reason, and cancel |
+| `src/local_models.rs` | Finds the models of this computer, and downloads one with Ollama |
 | `src/proxy_bridge.rs` | The local proxy, only on `127.0.0.1` |
 | `src/storage.rs` | Settings and sheets, in JSON on your computer |
 | `ui/` | The window, in plain HTML, CSS and JavaScript |
-| `tests/window.mjs` | Opens the real app on Windows and works with it, with a scripted model |
+| `tests/window.mjs` & `tests/first.mjs` | Open the real app on Windows and work with it, with a scripted model |
 | `src/live.rs` & `tests/live.json` | Questions for a real model, with the words and engines of the app. Start your model and run `CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model` |
 
 The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://github.com/Xue-Studios/CGRM-Lab/tree/legacy/egui).

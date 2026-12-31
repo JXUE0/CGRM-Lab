@@ -77,9 +77,9 @@ fn real_ollama() {
         assert!(curl("/models", &[]).contains(MODEL));
         let ask = |stream: bool| json!({"model": MODEL, "stream": stream, "messages": [{"role": "user", "content": "A capacitor of 47 uF is charged to 12 V. How much energy does it store?"}]}).to_string();
         let whole = curl("/v1/chat/completions", &["-H", "Content-Type: application/json", "-d", &ask(false)]);
-        assert!(whole.contains("\"cgrm_used\":true") && whole.contains("3.38"), "the engine calculated it");
+        assert!(whole.contains("\"cgrm_used\":true") && whole.contains("384"), "3.384 mJ, from the engine");
         let pieces = curl("/chat/completions", &["-H", "Content-Type: application/json", "-H", "Transfer-Encoding: chunked", "-H", "Expect: 100-continue", "-d", &ask(true)]);
-        assert!(pieces.contains("text/event-stream") && pieces.contains("data: [DONE]") && pieces.contains("3.38"));
+        assert!(pieces.contains("text/event-stream") && pieces.contains("data: [DONE]") && pieces.contains("384"));
         lab.stop();
     }
 }
