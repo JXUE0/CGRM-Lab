@@ -6,7 +6,7 @@ use crate::numbers::{compare, is_in, literals, scan, Known, NumberCheck};
 use crate::orchestrator::TraceStep;
 
 /// Keys of a result that hold a quantity in the unit of that result.
-const QUANTITIES: &[&str] = &["value", "err_rss", "uncertainty", "err", "min", "max"];
+const QUANTITIES: &[&str] = &["value", "err_rss", "uncertainty", "err", "min", "max", "err_max", "mean", "interval_95"];
 
 /// Numbers of the engine about itself.
 const NOT_RESULTS: &[&str] = &["latency_ms", "score", "similarity", "iterations"];

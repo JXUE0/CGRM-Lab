@@ -98,6 +98,14 @@ impl Backpack for PicturePack {
         } else {
             ("picture_rough", "Only a rough reading: it may be a photo or have fine detail. Don't say that these shapes are what the picture shows.")
         };
+        // Shades that round to the same color come as several.
+        let mut colors: Vec<(String, f64)> = Vec::new();
+        for (color, share) in &report.palette {
+            match colors.iter_mut().find(|(known, _)| known == color) {
+                Some((_, sum)) => *sum += share,
+                None => colors.push((color.clone(), *share)),
+            }
+        }
         let regions = &report.semantic.regions;
         let result = json!({
             "ok": true,
@@ -107,7 +115,7 @@ impl Backpack for PicturePack {
             "warnings": warnings,
             "units": report.units,
             "size_px": report.source_dims,
-            "colors_pct": report.palette,
+            "colors_pct": colors,
             "background": report.semantic.background_hex,
             "shapes_in_total": report.semantic.region_count,
             "shapes": regions.iter().map(shape).collect::<Vec<_>>(),
@@ -127,7 +135,7 @@ impl Backpack for PicturePack {
                 label: "measured",
                 items: vec![
                     ("size_px".into(), format!("{w} × {h} px")),
-                    ("colors".into(), report.palette.iter().filter(|(_, share)| *share >= 1.0).map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
+                    ("colors".into(), colors.iter().filter(|(_, share)| *share >= 1.0).map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
                 ],
             }],
             steps: Vec::new(),
@@ -174,6 +182,11 @@ mod tests {
         assert!((shape["radius"][0].as_f64().unwrap() - 0.5).abs() < 0.03, "{shape}");
         assert!(shape["x"].as_f64().unwrap().abs() < 0.03);
         assert_eq!((a.view.verdict, a.view.tone), ("picture_clear", Tone::Holds), "{}", a.result["warnings"]);
+        let mut names: Vec<_> = a.result["colors_pct"].as_array().unwrap().iter().map(|c| c[0].to_string()).collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all, "each color once: {}", a.result["colors_pct"]);
     }
 
     #[test]

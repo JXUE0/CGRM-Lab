@@ -204,6 +204,9 @@ const WORDS = {
   l_premises: ["Premises", "Premisas"],
   stepFrom: ["from {0}", "de {0}"],
 
+  bends: ["The margin is approximate, because the formula bends inside it: 95 % of the cases fall between {0} and {1}{2}, and their mean is {3}{2}.", "El margen es aproximado, porque la fórmula se curva dentro de él: el 95 % de los casos queda entre {0} y {1}{2}, y su media es {3}{2}."],
+  bendsWild: ["The margin is approximate, because the formula bends inside it: 95 % of the cases fall between {0} and {1}{2}.", "El margen es aproximado, porque la fórmula se curva dentro de él: el 95 % de los casos queda entre {0} y {1}{2}."],
+
   // Sounds, solids and pictures
   warnings: ["Before you use it", "Antes de usarlo"],
   doubts: ["This may not be your question", "Puede que esto no sea tu pregunta"],
@@ -362,6 +365,16 @@ export const known = (key) => key in WORDS;
 
 // What the engines say in their own words, which are always English. A sentence that is not here is shown as it comes.
 const ENGINE = [
+  [/^WARNING: within the err of its inputs the result can be extreme.+$/s, "Aviso: dentro del margen de los datos el resultado puede ser extremo, como al dividir entre casi cero. El margen cubre el 68 % de los casos."],
+  [/^WARNING: the numbers compared differ by less than twice their err.+$/s, "Aviso: los números se diferencian en menos del doble de su margen, así que las medidas no deciden esta comparación."],
+  [/^WARNING: the formula has no result for ([\d.]+)% of the range.+$/s, "Aviso: la fórmula no da resultado en el {1} % de lo que abarca el margen de los datos, y esa parte no se cuenta."],
+  [/^WARNING: \^ is bitwise XOR.+$/s, "Aviso: aquí ^ es una operación de bits, así que 3^2 da 1. Una potencia se escribe con **."],
+  [/^WARNING: the integrand is 0 at every point.+$/s, "Aviso: la función de la integral vale 0 en todos los puntos probados. Si tiene un pico estrecho, parte la integral a su alrededor."],
+  [/^WARNING: the integrand changes sharply near (\w+) = (\S+), and.+$/s, "Aviso: la función de la integral cambia de golpe cerca de {1} = {2}, y puede que esa parte no se haya contado."],
+  [/^(\w+): WARNING, the points are further from the fit.+$/s, "Aviso en {1}: los puntos se apartan de la curva más de lo que explica su margen."],
+  [/^(\w+): WARNING, an expected count is below 5.+$/s, "Aviso en {1}: hay una cuenta esperada menor que 5, así que p es solo aproximada."],
+  [/^This calculation is too long to check its err_rss.+$/s, "El cálculo es demasiado largo para comprobar su margen, que puede fallar si la fórmula se curva."],
+  [/^'(.+?)' was played as one note after the other\. For a chord write (\S+?)\. .+$/s, "«{1}» sonó nota tras nota. Si es un acorde, se escribe {2}."],
   [/^Track '(.+?)': (.+)$/s, (_, name, rest) => `Pista «${name}»: ${lower(engineText(rest))}`],
   [/^Part '(.+?)': (.+)$/s, (_, name, rest) => `Pieza «${name}»: ${lower(engineText(rest))}`],
   [/^The mix was too loud \(peak ([\d.]+)\) and all of it was turned down by ([\d.]+) dB\.$/, "Sonaba demasiado fuerte y se bajó todo {2} dB, sin deformarlo."],

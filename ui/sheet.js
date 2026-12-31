@@ -103,6 +103,11 @@ function lineText({ name, text, count, unit }) {
   return `${name ? `${name} = ` : ""}${value}${unit ? ` ${unit}` : ""}`;
 }
 
+/** Notes of the engine that take trust away from a result. They start with WARNING. */
+const warningsOf = (r) => (r.notes || []).filter((n) => /\bWARNING\b/.test(n));
+
+const bendText = ({ bends, unit }) => t(bends.mean === null ? "bendsWild" : "bends", bends.range[0], bends.range[1], unit ? ` ${unit}` : "", bends.mean);
+
 function resultBlock(tone, title, note, small) {
   return h(`div.result.${tone}`, h("strong", title, small ? h("small", ` ${small}`) : null), note ? h("span", note) : null);
 }
@@ -136,9 +141,14 @@ function headline(sheet) {
       : resultBlock("holds.words", t("allTrue", values.length), t("triedNotProved"));
   }
   const line = resultLines(result).at(-1);
-  if (line.text === "true" || line.text === "false") return resultBlock(line.text === "true" ? "holds.words" : "fails.words", t(line.text), t("calculated"));
+  const warned = warningsOf(result).map(engineText);
+  if (line.text === "true" || line.text === "false") {
+    const tone = warned.length ? "unknown.words" : line.text === "true" ? "holds.words" : "fails.words";
+    return resultBlock(tone, t(line.text), [t("calculated"), ...warned].join(" "));
+  }
   if (line.count || line.text.length > 24) return null;
-  return resultBlock("holds", line.text, line.name ? t("calculatedBy", line.name) : t("calculated"), line.unit);
+  const by = line.name ? t("calculatedBy", line.name) : t("calculated");
+  return resultBlock(warned.length ? "unknown" : "holds", line.text, [by, line.bends && bendText(line), ...warned].filter(Boolean).join(" "), line.unit);
 }
 
 const section = (title, button, ...rest) => h("section", h("h2", title, button), rest);
@@ -282,7 +292,8 @@ export function turnView(turn, sheet, actions) {
         const lines = r.ok ? resultLines(r) : [];
         // A fit has a dozen numbers: the ones that the person named come last and matter most.
         out.replaceChildren(...(r.ok ? lines.map((l) => h("div", lineText(l))) : [h("div.no", reason(r))]),
-          ...(r.notes || []).map((n) => h("div.note", n)));
+          ...lines.filter((l) => l.bends).map((l) => h("div.note", l.name && lines.length > 1 ? `${l.name}: ` : "", bendText(l))),
+          ...(r.notes || []).filter((n) => !n.startsWith("The formula bends within")).map((n) => h("div.note", engineText(n))));
       });
     }
     return box;

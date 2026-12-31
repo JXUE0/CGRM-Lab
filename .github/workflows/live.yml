@@ -1,4 +1,4 @@
-# Temporary: asks real small models the questions of tests/live.json, on GitHub's own machines.
+# Temporary, second try: asks real small models the questions of tests/live.json, on GitHub's own machines.
 name: Real models
 
 on:

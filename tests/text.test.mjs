@@ -89,3 +89,12 @@ test("every warning of a drawing has its Spanish words", () => {
   }
   setLanguage("en");
 });
+
+test("a margin that isn't exact comes with its range", () => {
+  const bent = resultLines({ kind: "scalar", value: 0, err_rss: 0.3533, err_max: null, unit: "m^2", nonlinear: { mean: 0.25, interval_95: [0.0002, 1.2555] } })[0];
+  assert.equal(bent.text, "0.00 ± 0.35");
+  assert.deepEqual(bent.bends, { range: ["0.0002", "1.26"], mean: "0.25" });
+  const wild = resultLines({ kind: "scalar", value: 1, err_rss: 0.33, unit: "1", nonlinear: { interval_95: [0.63, 2.4] } })[0];
+  assert.equal(wild.bends.mean, null);
+  assert.ok(!("bends" in resultLines({ kind: "scalar", value: 1, err_rss: 0.1 })[0]));
+});

@@ -342,7 +342,7 @@ impl ModuleRegistry {
              Available commands:\n{}\n{}\n\
              After the runtime replies with <res>...</res>, write your clear, well-structured scientific answer \
              in the SAME language as the user's prompt (e.g., Spanish if asked in Spanish, English if asked in English) \
-             using ONLY the numbers and verdicts of the results, with their units. Say what \"notes\" says the result assumes.",
+             using ONLY the numbers and verdicts of the results, with their units. Say what \"notes\" says the result assumes, and pass on every WARNING.",
             specs.join("\n"),
             examples.join("\n")
         )
