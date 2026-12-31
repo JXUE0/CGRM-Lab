@@ -46,6 +46,9 @@
         const box = el.getBoundingClientRect();
         if (style.overflowY === "hidden" && r.bottom > box.bottom + 2) continue; // the lines that a summary leaves out
         if (r.right > box.right + 2 && style.display !== "inline" && !scroller(el)) problems.push(`outside its box: ${name(el)}`);
+        // A long list of sheets scrolls inside its column: what is below its edge can't be seen.
+        const list = el.closest("nav")?.getBoundingClientRect();
+        if (list && r.top > list.bottom - 2) continue;
         texts.push([r, el]);
       }
     }
