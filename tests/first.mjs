@@ -56,8 +56,15 @@ try {
   await until("what to do without a model", "document.querySelector('#setup')?.innerText.includes('Lab needs a model')");
   assert.match(await page(), /Save this program first/, "Lab says that this folder gets deleted");
   await look("20-first-time");
+  const speak = (language) => evaluate(`(() => { const l = document.querySelector('#language'); l.value = '${language}'; l.dispatchEvent(new Event('change')); })()`);
+  await speak("es");
+  await until("the same in Spanish", "document.querySelector('#setup').innerText.includes('Lab necesita un modelo')");
+  console.log(await evaluate("document.querySelector('#setup').innerText"));
+  await look("20-first-time-spanish");
+  await speak("en");
   await click("#setup button", "Calculate something");
   await until("a calculation with no model", "document.querySelector('.own')?.innerText.includes('10⁻¹⁴')");
+  console.log(await evaluate("document.querySelector('.own').innerText"));
   await click("#new", "New sheet");
 
   // The person installs Ollama, and comes back

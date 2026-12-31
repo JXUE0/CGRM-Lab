@@ -287,6 +287,8 @@ try {
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");
   assert.ok(await evaluate("document.querySelector('#pack-logic').checked"));
+  await evaluate("document.querySelector('#licenses').open = true");
+  await until("the licenses", "/Apache License[^]*SIL OPEN FONT LICENSE/i.test(document.querySelector('#licensesText').textContent)");
   await look("8-settings");
   await evaluate("document.querySelector('#pack-logic').click()");
   await pause(300);
