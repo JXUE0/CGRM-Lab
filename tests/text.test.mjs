@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { engineText, setLanguage } from "../ui/i18n.js";
 import { blocks, inline, markNumbers, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
 
 const sources = (text) => inline(text).filter((t) => t.number).map((t) => [t.number, t.source]);
@@ -59,4 +61,40 @@ test("numbers are read as people type them", () => {
   assert.equal(readNumber("1,5"), 1.5);
   assert.equal(readNumber(" −2e-3 "), -0.002);
   assert.ok(Number.isNaN(readNumber("1.5 m")) && Number.isNaN(readNumber("")));
+});
+
+test("what an engine says is told in Spanish, with its numbers", () => {
+  setLanguage("es");
+  const said = {
+    "Track 'main': the formula divides by zero in 3 of 44100 samples, and a made-up value was used there.": "Pista «main»: la fórmula divide por cero en 3 de 44100 muestras, y ahí se puso un valor inventado.",
+    "harmonic 2 of the note of 261.6 Hz": "el armónico 2 de la nota de 261.6 Hz",
+    "Colors go from 0 to 1, and this program goes up to 220.000. All above 1 is drawn as 1.": "Los colores van de 0 a 1 y este dibujo llega a 220.000: lo que pasa de 1 se pinta como 1.",
+    "'subtract' removes nothing with its piece 2 ('cylinder', centred at 48.0, 0.0, 0.0): it does not reach the 'box'. Check its translate and size.": "Un corte no quita nada: su pieza 2 (cylinder, con el centro en 48.0, 0.0, 0.0) no llega a la pieza. Mira su sitio y su tamaño.",
+    "Something new.": "Something new.",
+  };
+  for (const [english, spanish] of Object.entries(said)) assert.equal(engineText(english), spanish);
+  setLanguage("en");
+  assert.equal(engineText("harmonic 2 of the note of 261.6 Hz"), "harmonic 2 of the note of 261.6 Hz");
+});
+
+test("every warning of a drawing has its Spanish words", () => {
+  setLanguage("es");
+  const source = readFileSync(new URL("../src/canvas_dsl.rs", import.meta.url), "utf8");
+  const warnings = source.slice(source.indexOf("fn warnings_of"), source.indexOf("pub fn render_canvas_with_labels"));
+  const texts = [...warnings.matchAll(/out\.push\((?:format!\()?"([^"]+)"/g)].map((m) => m[1].replace("#{:02X}{:02X}{:02X}", "#0A0B0C").replace(/\{[^}]*\}/g, "12"));
+  assert.equal(texts.length, 10);
+  for (const text of texts) {
+    const real = text.replace("in 12 of the picture", "in 12% of the picture");
+    assert.notEqual(engineText(real), real, real);
+  }
+  setLanguage("en");
+});
+
+test("a margin that isn't exact comes with its range", () => {
+  const bent = resultLines({ kind: "scalar", value: 0, err_rss: 0.3533, err_max: null, unit: "m^2", nonlinear: { mean: 0.25, interval_95: [0.0002, 1.2555] } })[0];
+  assert.equal(bent.text, "0.00 ± 0.35");
+  assert.deepEqual(bent.bends, { range: ["0.0002", "1.26"], mean: "0.25" });
+  const wild = resultLines({ kind: "scalar", value: 1, err_rss: 0.33, unit: "1", nonlinear: { interval_95: [0.63, 2.4] } })[0];
+  assert.equal(wild.bends.mean, null);
+  assert.ok(!("bends" in resultLines({ kind: "scalar", value: 1, err_rss: 0.1 })[0]));
 });

@@ -167,6 +167,12 @@ export function quantity(q) {
   return [`${q.value.toFixed(places)} ± ${err.toFixed(places)}`, unit];
 }
 
+/** The margin that isn't exact because the formula bends: "95 % of the cases", in the unit of the value. */
+const spread = (q) => {
+  const range = q?.nonlinear?.interval_95;
+  return Array.isArray(range) ? { range: range.map((v) => numberText(v, 3)), mean: q.nonlinear.mean === undefined ? null : numberText(q.nonlinear.mean, 3) } : null;
+};
+
 const META = new Set(["ok", "kind", "latency_ms", "notes", "bound_vars", "iterations", "trace"]);
 
 /** What a calculation gave: [{name, text, unit}], with `count` in place of the text of a long list. */
@@ -174,7 +180,8 @@ export function resultLines(result) {
   const line = (name, q) => {
     if (q && typeof q === "object" && !("value" in q)) return { name, text: "", count: q.n, unit: unitText(q.unit) };
     const [text, unit] = quantity(q);
-    return { name, text, unit };
+    const bends = spread(q);
+    return bends ? { name, text, unit, bends } : { name, text, unit };
   };
   const bound = Object.entries(result.bound_vars || {});
   if (bound.length) return bound.map(([name, q]) => line(name, q));

@@ -17,8 +17,8 @@ const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of t
 - a formula of t in seconds, for left l and right r, with duration_s: "math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"
 - notes as NOTE:BEATS@VOLUME, one after the other, with the names of the question (A3 or La3): "bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 ~:1 E4:2@0.7". ~ is a rest. ONLY notes that sound at the same time go in brackets, as a chord: [A3,C4,E4]:2. A beat lasts 60/bpm seconds.
 - several at once: "tracks":[{"name":"bass","engine":"fm","pattern":"A2:4"},{"name":"wind","math_code":"s = 0.2*noise(300*t,0); l = s; r = s"}]
-engine: karplus (plucked string), fm (bell, piano), subtractive (strings, bass), percussion (kick snare hihat clap timpani).
-Keep the sum below 1, or it is cut. A formula has only t: give every other name its value first."#;
+engine: karplus (plucked string), fm (bell, piano), subtractive (strings, bass), percussion (kick snare hihat clap tom timpani, and no notes).
+Keep the sum below 1, or all of it is turned down. A formula has only t: give every other name its value first, and end with l = ...; r = ..."#;
 
 const CHORD: (&str, &str) = (
     "Play on a piano, at 120 bpm, F4 and then E4, half a second each, and an A minor chord of 1 second at the end.",
@@ -78,16 +78,12 @@ impl Backpack for AudioPack {
         let d = &sound.diagnostics;
         let sheet = render_audio_viz_png(&sound.left, &sound.right, sound.sample_rate, d).map_err(refuse)?;
 
-        let mut warnings = Vec::new();
-        let mut warn = |key, text: String| warnings.push(Warning { key, text });
-        if d.silence_pct > 95.0 {
-            warn("sound_silent", "Almost nothing sounds.".into());
-        }
-        if d.clipped_samples > 0 {
-            warn("sound_cut", format!("{} samples were too loud and were cut, so this is not exactly the sound of the formula. Lower the volume.", d.clipped_samples));
-        }
-        if d.dc_offset_warning {
-            warn("sound_offset", "The wave is not centered on zero. Multiply by the pan instead of adding it.".into());
+        // Notes have no level of their own to keep, and most chords need this. A formula does.
+        let formulas = spec.tracks.iter().any(|t| t.math_code.is_some());
+        let told = d.warnings.iter().filter(|text| formulas || !text.starts_with("The mix was too loud"));
+        let mut warnings: Vec<Warning> = told.map(|text| Warning { key: key_of(text), text: text.clone() }).collect();
+        if d.silence_pct > 95.0 && warnings.iter().all(|w| w.key != "sound_silent") {
+            warnings.push(Warning { key: "sound_silent", text: "Almost nothing sounds.".into() });
         }
 
         let mut result = json!({
@@ -99,9 +95,18 @@ impl Backpack for AudioPack {
             "warnings": warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
         });
         let mut items = vec![("duration".to_string(), format!("{} s", d.duration_s))];
+        // The file goes on with the echo of the last note, and a melody of 2 s seemed to last 3.5.
+        if let Some(end) = d.score_end_s {
+            result["last_note_ends"] = json!({"value": end, "unit": "s"});
+            items.push(("last_note_ends".into(), format!("{end} s")));
+        }
         if d.dominant_freq_hz > 1.0 {
             result["strongest_frequency"] = json!({"value": d.dominant_freq_hz, "unit": "Hz"});
             items.push(("strongest_frequency".into(), format!("{} Hz", d.dominant_freq_hz)));
+            if let Some(source) = &d.dominant_source {
+                result["strongest_frequency"]["is"] = json!(source);
+                items.push(("it_is".into(), source.clone()));
+            }
             let others: Vec<f64> = d.top_peaks_hz.iter().copied().filter(|f| (f - d.dominant_freq_hz).abs() > 0.5).take(4).collect();
             if !others.is_empty() {
                 items.push(("other_frequencies".into(), others.iter().map(|f| format!("{f} Hz")).collect::<Vec<_>>().join(", ")));
@@ -124,7 +129,8 @@ impl Backpack for AudioPack {
             verdict: "sound",
             says,
             detail: None,
-            tone: if warnings.is_empty() { Tone::Holds } else { Tone::Unknown },
+            // Turned down, or shorter, it is still the sound that was asked for.
+            tone: if warnings.iter().all(|w| w.key == "sound_as_asked") { Tone::Holds } else { Tone::Unknown },
             main: (d.dominant_freq_hz > 1.0).then(|| ("strongest_frequency", four(d.dominant_freq_hz).to_string(), "Hz")),
             fields: fields_of(command),
             values: vec![Values { label: "measured", items }],
@@ -136,6 +142,16 @@ impl Backpack for AudioPack {
         };
         Ok(Answer { result, view })
     }
+}
+
+/// Which of the engine's warnings the window has words for. `sound_as_asked` only informs, in the engine's words.
+fn key_of(text: &str) -> &'static str {
+    const KNOWN: &[(&str, &str)] = &[
+        ("samples were cut", "sound_cut"), ("is silent", "sound_silent"), ("not centred on 0", "sound_offset"),
+        ("all of it was turned down", "sound_as_asked"), ("duration_s was not given", "sound_as_asked"), ("the rest was left out", "sound_as_asked"),
+        ("does not use", "sound_as_asked"),
+    ];
+    KNOWN.iter().find(|(words, _)| text.contains(words)).map_or("", |(_, key)| key)
 }
 
 /// The keys of a track that a command with a single one can have at its top.
@@ -305,15 +321,25 @@ mod tests {
             let f = a.result["strongest_frequency"]["value"].as_f64().unwrap();
             assert!((f / hertz - 1.0).abs() < within && a.view.warnings.is_empty(), "{f} {:?}", a.view.warnings);
         }
-        assert!(heard(CHORD).view.warnings.is_empty());
+        assert!(heard(CHORD).view.warnings.is_empty(), "{:?}", heard(CHORD).view.warnings);
     }
 
     #[test]
     fn notes_play_and_a_loud_sound_is_told() {
         assert_eq!(run(json!({"op": "audio", "engine": "karplus", "pattern": "A3:1 E4:1"})).view.fields[0].label, "notes");
         let loud = run(json!({"op": "audio", "duration_s": 1, "math_code": "s = 3*sin(tau*440*t); l = s; r = s"}));
-        assert_eq!(loud.view.warnings[0].key, "sound_cut");
+        assert!(loud.view.warnings.iter().any(|w| w.key == "sound_cut"), "{:?}", loud.view.warnings);
         assert_eq!(loud.view.tone, Tone::Unknown);
+    }
+
+    #[test]
+    fn the_notes_are_told_from_their_echo_and_their_harmonics() {
+        let a = run(json!({"op": "audio", "bpm": 120, "engine": "karplus", "pattern": "G4:1 A4:1 B4:1 D5:1"}));
+        assert_eq!(a.result["last_note_ends"]["value"], 2.0, "{}", a.result);
+        assert!(a.result["duration"]["value"].as_f64().unwrap() > 2.0);
+        assert!(a.result["strongest_frequency"]["is"].as_str().is_some_and(|s| s.contains("the note of")), "{}", a.result);
+        let quieter = run(json!({"op": "audio", "duration_s": 1, "math_code": "s = 1.8*sin(tau*440*t); l = s; r = s"}));
+        assert_eq!((quieter.view.warnings.len(), quieter.view.tone), (1, Tone::Holds), "{:?}", quieter.view.warnings);
     }
 
     #[test]

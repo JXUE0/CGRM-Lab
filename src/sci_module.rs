@@ -151,6 +151,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_margin_that_is_not_exact_is_told_as_one() {
+        let mut ctx = TurnContext::new();
+        CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "assert", "s": "x", "r": "v", "o": 0, "err": 0.5, "unit": "m"}));
+        let r = CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "eval", "code": "x**2"})).unwrap();
+        assert!((r["nonlinear"]["mean"].as_f64().unwrap() - 0.25).abs() < 0.01, "{r}");
+        assert_eq!(r["nonlinear"]["interval_95"].as_array().map(Vec::len), Some(2), "{r}");
+        let unit = CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "assert", "s": "c", "r": "v", "o": 4186, "unit": "J/(kg K)"})).unwrap();
+        assert_eq!(unit["ok"], true, "{unit}");
+    }
+
+    #[test]
     fn a_measure_in_a_question_is_enough() {
         for asks in ["Un condensador de 47 uF se carga a 12 V. ¿Cuánta energía guarda?", "What current goes through 220Ω at 5 V?"] {
             assert!(CgrmSciModule.matches_prompt(asks), "{asks}");

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use cgrm_inverse::analyze_image;
 use cgrm_inverse::image_io::load_png_bytes;
+use cgrm_inverse::regions::SemanticRegion;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -34,6 +35,26 @@ pub fn store(png: &[u8]) -> Result<Value, String> {
         fs::write(&path, png).map_err(|e| format!("The picture can't be saved: {e}"))?;
     }
     Ok(json!({"op": "picture", "id": id}))
+}
+
+/// The warnings that take away the trust in every shape. The others are about one of them, or about what is missing.
+const ROUGH: &[&str] = &["There is no clear background", "No region was found", "The equations are a rough copy"];
+
+fn shape(r: &SemanticRegion) -> Value {
+    let mut out = json!({
+        "id": format!("R{}", r.id), "shape": r.shape_class, "color": r.color, "x": r.cx, "y": r.cy,
+        "radius": [r.major_radius, r.minor_radius], "angle_deg": r.angle_deg, "area_pct": r.area_pct, "margin": r.margin,
+    });
+    if let Some(corners) = r.corners {
+        out["corners"] = json!(corners);
+    }
+    if let Some(hole) = &r.hole_shape {
+        out["hole"] = json!(hole);
+    }
+    if r.touches_edge {
+        out["cut_by_the_edge"] = json!(true);
+    }
+    out
 }
 
 pub struct PicturePack;
@@ -67,27 +88,37 @@ impl Backpack for PicturePack {
         let image = load_png_bytes(&png).map_err(refuse)?;
         let report = analyze_image(&image, "Picture", 320, 48, false).map_err(refuse)?.report;
 
-        let clear = report.warnings.is_empty();
-        let (verdict, says) = if clear {
+        // The program that it writes for CGRM-Canvas isn't used here.
+        let warnings: Vec<&String> = report.warnings.iter().filter(|w| !w.starts_with("The program for CGRM-Canvas")).collect();
+        let clear = !warnings.iter().any(|w| ROUGH.iter().any(|r| w.contains(r)));
+        let (verdict, says) = if clear && warnings.is_empty() {
             ("picture_clear", "A simple drawing: its shapes, colors and places were measured.")
+        } else if clear {
+            ("picture_clear", "Its shapes, colors and places were measured, except for what the warnings say.")
         } else {
             ("picture_rough", "Only a rough reading: it may be a photo or have fine detail. Don't say that these shapes are what the picture shows.")
         };
+        // Shades that round to the same color come as several.
+        let mut colors: Vec<(String, f64)> = Vec::new();
+        for (color, share) in &report.palette {
+            match colors.iter_mut().find(|(known, _)| known == color) {
+                Some((_, sum)) => *sum += share,
+                None => colors.push((color.clone(), *share)),
+            }
+        }
         let regions = &report.semantic.regions;
         let result = json!({
             "ok": true,
             "kind": "picture",
             "verdict": verdict,
             "means": says,
-            "warnings": report.warnings,
+            "warnings": warnings,
             "units": report.units,
             "size_px": report.source_dims,
-            "colors_pct": report.palette,
+            "colors_pct": colors,
             "background": report.semantic.background_hex,
-            "shapes": regions.iter().map(|r| json!({
-                "id": format!("R{}", r.id), "shape": r.shape_class, "color": r.color, "x": r.cx, "y": r.cy,
-                "radius": [r.major_radius, r.minor_radius], "angle_deg": r.angle_deg, "area_pct": r.area_pct,
-            })).collect::<Vec<_>>(),
+            "shapes_in_total": report.semantic.region_count,
+            "shapes": regions.iter().map(shape).collect::<Vec<_>>(),
             "relations": report.semantic.relations.iter().take(12).collect::<Vec<_>>(),
             "in_front": report.semantic.occlusions.iter().take(8).collect::<Vec<_>>(),
         });
@@ -104,7 +135,7 @@ impl Backpack for PicturePack {
                 label: "measured",
                 items: vec![
                     ("size_px".into(), format!("{w} × {h} px")),
-                    ("colors".into(), report.palette.iter().filter(|(_, share)| *share >= 1.0).map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
+                    ("colors".into(), colors.iter().filter(|(_, share)| *share >= 1.0).map(|(c, share)| format!("{c} {share:.0} %")).collect::<Vec<_>>().join(", ")),
                 ],
             }],
             steps: Vec::new(),
@@ -113,11 +144,11 @@ impl Backpack for PicturePack {
                 head: ["shape", "color", "x", "y", "area_pct"].map(String::from).to_vec(),
                 rows: regions
                     .iter()
-                    .map(|r| vec![r.shape_class.replace('_', " "), r.color.clone(), format!("{:.2}", r.cx), format!("{:.2}", r.cy), format!("{:.1}", r.area_pct)])
+                    .map(|r| vec![r.shape_class.clone(), r.color.clone(), format!("{:.2}", r.cx), format!("{:.2}", r.cy), format!("{:.1}", r.area_pct)])
                     .collect(),
                 total: report.semantic.region_count,
             }),
-            warnings: report.warnings.iter().map(|text| Warning { key: "", text: text.clone() }).collect(),
+            warnings: warnings.iter().map(|text| Warning { key: "", text: text.to_string() }).collect(),
             media: vec![keep(Kind::Picture, "your_picture", "picture.png".into(), png)],
             sha256: report.report_sha256.clone(),
         };
@@ -150,6 +181,23 @@ mod tests {
         assert_eq!(shape["shape"], "circle_disc", "{}", a.result);
         assert!((shape["radius"][0].as_f64().unwrap() - 0.5).abs() < 0.03, "{shape}");
         assert!(shape["x"].as_f64().unwrap().abs() < 0.03);
+        assert_eq!((a.view.verdict, a.view.tone), ("picture_clear", Tone::Holds), "{}", a.result["warnings"]);
+        let mut names: Vec<_> = a.result["colors_pct"].as_array().unwrap().iter().map(|c| c[0].to_string()).collect();
+        let all = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), all, "each color once: {}", a.result["colors_pct"]);
+    }
+
+    #[test]
+    fn a_shape_that_the_edge_cuts_does_not_spoil_the_reading() {
+        let side = 200u32;
+        let inside = |i: u32| (i % side) < 90 && (60..140).contains(&(i / side));
+        let rgba: Vec<u8> = (0..side * side).flat_map(|i| if inside(i) { [30, 70, 180, 255] } else { [255; 4] }).collect();
+        let command = store(&encode_png_rgba(side, side, &rgba).unwrap()).unwrap();
+        let a = PicturePack.run(&command).unwrap_or_else(|r| panic!("{}", r.error));
+        assert_eq!(a.view.verdict, "picture_clear", "{}", a.result);
+        assert_eq!(a.result["shapes"][0]["cut_by_the_edge"], true, "{}", a.result);
     }
 
     #[test]

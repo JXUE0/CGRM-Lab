@@ -34,6 +34,10 @@ fn is_right(q: &Value, command: &Value, result: &Value) -> bool {
     if q["writes"].as_array().is_some_and(|w| w.iter().all(|w| !written.contains(w.as_str().unwrap_or("")))) {
         return false;
     }
+    // A drawing can be accepted and lack half of what was asked.
+    if q["op"] == "canvas" && !result["warnings"].is_null() {
+        return false;
+    }
     let Some(got) = q["where"].as_str().and_then(|p| result.pointer(p)) else { return false };
     match (q["near"].as_f64(), got.as_f64()) {
         (Some(want), Some(got)) => (got / want - 1.0).abs() <= q["within"].as_f64().unwrap_or(0.01),
@@ -53,7 +57,9 @@ fn real_model() {
     let registry = ModuleRegistry::default_scientific();
     let toggles = ModuleToggles::default();
 
-    for q in questions.iter().skip(part).step_by(parts) {
+    // Operations or questions, joined by commas. Nothing means all.
+    let only = get("CGRM_LIVE_ONLY", "");
+    for q in questions.iter().filter(|q| only.is_empty() || only.split(',').any(|o| q["op"] == o || q["id"] == o)).skip(part).step_by(parts) {
         let (text, op) = (q["question"].as_str().unwrap(), q["op"].as_str().unwrap());
         let offered = registry.active_ids_for_prompt(text, &toggles);
         let given: Vec<Value> = if q["picture"] == true { vec![drawing()] } else { Vec::new() };

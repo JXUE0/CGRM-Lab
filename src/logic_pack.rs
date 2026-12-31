@@ -91,7 +91,7 @@ const FORMS: &[Form] = &[
         op: "deduce",
         keys: &["facts", "rules", "query"],
         inside: "datalog",
-        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation, and one rule for each case",
+        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation or comparisons, and one rule for each case",
         question: "Bruno manages Carla, and Carla manages Diego. Whoever manages someone is above them and above everyone below them. Who is above Diego?",
         usage: r#"{"op":"deduce","facts":["manages(bruno, carla)","manages(carla, diego)"],"rules":["above(X, Y) :- manages(X, Y)","above(X, Z) :- manages(X, Y), above(Y, Z)"],"query":"above(?, diego)"}"#,
         words: &[
@@ -152,7 +152,7 @@ const EXAMPLES: usize = 2;
 
 const RULES: &str = "\
 Checks true/false statements exactly. Not for algebra or calculus.\n\
-- Name each statement with letters and _ taken from the question. Operators: ! && || ^ -> <->\n\
+- Name each statement with letters and _ taken from the question, always written the same way. Operators: ! && || ^ -> <->\n\
 - A statement and its opposite are ONE name: if down is that it is down, then that it is up is !down.\n\
 - Write only what the question gives. NEVER add the answer as a premise, and NEVER write the verdict yourself.";
 
@@ -624,8 +624,11 @@ mod tests {
 
     #[test]
     fn a_misspelt_relation_is_named() {
-        let r = run(json!({"op":"deduce","facts":["parent(ana, luis)"],"rules":["older(X, Y) :- parnet(X, Y)"],"query":"older(ana, luis)"})).result;
-        assert!(r["check_the_names"].as_str().unwrap().contains("parnet"), "{r}");
+        let with = |rule: &str| json!({"op":"deduce","facts":["parent(ana, luis)"],"rules":[rule],"query":"older(ana, luis)"});
+        let slip = LogicPack.run(&with("older(X, Y) :- parnet(X, Y)")).unwrap_err();
+        assert!(slip.error.contains("Did you mean 'parent'"), "{}", slip.error);
+        let unknown = run(with("older(X, Y) :- mother(X, Y)")).result;
+        assert!(unknown["check_the_names"].as_str().unwrap().contains("mother"), "{unknown}");
     }
 
     #[test]

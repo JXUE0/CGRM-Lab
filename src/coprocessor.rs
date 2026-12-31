@@ -104,7 +104,7 @@ const CANVAS_SPEC: &str = "\
   Level-2 Vector/SDF primitives (return [0,1] masks): circle(x,y,cx,cy,r), ring(x,y,cx,cy,r,w), rect(x,y,cx,cy,hw,hh), ellipse(x,y,cx,cy,rx,ry), line(x,y,x1,y1,x2,y2,w), arrow(x,y,x1,y1,x2,y2,w), tri(x,y,x1,y1,x2,y2,x3,y3), grid(x,y,step,w), axes(x,y,w).\n\
   Math & procedural helpers: noise(x,y), fbm(x,y), sqrt, sin, cos, tan, exp, log, abs, min, max, atan2, hypot, mod, fract, clamp, smoothstep, mix.\n\
   Optional 'labels' array stamps crisp deterministic text/scientific symbols (±, π, °, µ, Ω, τ, Δ, λ, →, ², ³, √) at normalized (x,y) coordinates.\n\
-  Assign RGB channels r, g, b in [0,1] separated by ';'. Keep code concise (<= 36 statements).";
+  Give every name its value before you use it, and end with the color: r = ...; g = ...; b = ... all three, in [0,1], separated by ';'. A radius is rad, never r. Keep code concise (<= 36 statements).";
 
 pub struct CgrmCanvasModule;
 
@@ -139,6 +139,12 @@ impl Coprocessor for CgrmCanvasModule {
         CANVAS_SPEC.to_string()
     }
 
+    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<Doubt> {
+        let missing = |w: &&str| w.contains("can't be seen") || w.contains("nothing can be seen") || w.contains("has one color");
+        let text = result["warnings"].as_array()?.iter().filter_map(Value::as_str).find(missing)?;
+        Some(Doubt { key: "doubt_unseen", text: format!("The drawing lacks something. {text}") })
+    }
+
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         let op = cmd.get("op").and_then(|v| v.as_str())?;
         if op == "figure" {
@@ -165,7 +171,7 @@ impl Coprocessor for CgrmCanvasModule {
             .unwrap_or_default();
         match render_canvas_with_labels(code, PREVIEW_WIDTH, PREVIEW_HEIGHT, &ctx.scalars, &labels) {
             Ok(rendered) => {
-                let meta = json!({
+                let mut meta = json!({
                     "ok": true,
                     "kind": "canvas",
                     "width": rendered.width,
@@ -175,6 +181,9 @@ impl Coprocessor for CgrmCanvasModule {
                     "bytes": rendered.code_bytes,
                     "labels": labels.len(),
                 });
+                if !rendered.warnings.is_empty() {
+                    meta["warnings"] = json!(rendered.warnings);
+                }
                 ctx.latest_canvas = Some((code.to_string(), labels, rendered));
                 Some(meta)
             }
@@ -339,7 +348,7 @@ impl ModuleRegistry {
              Available commands:\n{}\n{}\n\
              After the runtime replies with <res>...</res>, write your clear, well-structured scientific answer \
              in the SAME language as the user's prompt (e.g., Spanish if asked in Spanish, English if asked in English) \
-             using ONLY the numbers and verdicts of the results, with their units. Say what \"notes\" says the result assumes.",
+             using ONLY the numbers and verdicts of the results, with their units. Say what \"notes\" says the result assumes, and pass on every WARNING.",
             specs.join("\n"),
             examples.join("\n")
         )
@@ -549,5 +558,37 @@ mod tests {
             "expected dimensional/dual bound var 'rad' in ctx.scalars, got {:?}",
             ctx.scalars
         );
+    }
+
+    /// Commands that three small models wrote in answer to `tests/live.json`, with what the engines gave them. An
+    /// engine that gets stricter shows here which habits of a model it refuses.
+    #[test]
+    fn what_real_models_wrote_gives_the_same() {
+        let turns: Vec<Value> = serde_json::from_str(include_str!("../tests/written.json")).unwrap();
+        let reg = ModuleRegistry::default_scientific();
+        let mut changed = Vec::new();
+        for turn in &turns {
+            let mut ctx = TurnContext::new();
+            for step in turn["ran"].as_array().unwrap() {
+                let command = &step["command"];
+                let r = reg.dispatch_command(&mut ctx, &reg.ids(), command);
+                let number = |key: &str| r[key]["value"].as_f64().or(r[key].as_f64());
+                let same = |key: &str, within: f64| match (step[key].as_f64(), number(key)) {
+                    (Some(was), Some(now)) => (now - was).abs() <= within * was.abs().max(1e-12),
+                    (Some(_), None) => false,
+                    (None, _) => step[key].is_null() || step[key] == r[key],
+                };
+                // Two tones can be as strong as each other.
+                let heard = |hz: f64| r["other_frequencies"]["value"].as_array().is_some_and(|l| l.iter().filter_map(Value::as_f64).any(|f| (f / hz - 1.0).abs() < 0.03));
+                let tone = same("strongest_frequency", 0.03) || step["strongest_frequency"].as_f64().is_some_and(heard);
+                // What was refused before and works now is no loss.
+                let kept = step["ok"] == false || (r["ok"] == true && same("value", 1e-9) && same("verdict", 0.0) && same("mass", 0.03) && tone);
+                let refused = turn["refused"].as_array().is_some_and(|l| l.contains(&command["op"])) && r["ok"] == false;
+                if !kept && !refused {
+                    changed.push(format!("{}: {command}\n    was {step}\n    is {r}", turn["id"]));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "{} commands changed:\n{}", changed.len(), changed.join("\n"));
     }
 }

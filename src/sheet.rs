@@ -20,6 +20,8 @@ pub struct Drawing {
     pub code: String,
     pub labels: Vec<CanvasLabel>,
     pub scalars: std::collections::HashMap<String, f64>,
+    /// In the engine's words.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -63,7 +65,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         results: step.results,
         views,
         figure: ctx.latest_figure.map(|(payload, _)| payload),
-        drawing: ctx.latest_canvas.map(|(code, labels, _)| Drawing { code, labels, scalars: ctx.scalars }),
+        drawing: ctx.latest_canvas.map(|(code, labels, render)| Drawing { code, labels, scalars: ctx.scalars, warnings: render.warnings }),
         check,
         doubts,
         edited: false,
