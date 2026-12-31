@@ -85,9 +85,10 @@ impl Backpack for SolidPack {
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
         let refuse = |error: String| Refusal { error, usage: Some(USAGE) };
-        let mut fields = with_numbers(command, TEXTS).as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
+        let mut whole = with_numbers(command, TEXTS);
+        long_form(&mut whole);
+        let mut fields = whole.as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
         fields.remove("op");
-        fields.values_mut().for_each(long_form);
         let mut warnings = Vec::new();
         if fields.contains_key("parts") && fields.get("resolution").and_then(Value::as_u64).is_some_and(|r| r > FINEST_ASSEMBLY) {
             fields.insert("resolution".into(), json!(FINEST_ASSEMBLY));
