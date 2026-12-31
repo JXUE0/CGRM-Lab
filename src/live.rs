@@ -57,8 +57,9 @@ fn real_model() {
     let registry = ModuleRegistry::default_scientific();
     let toggles = ModuleToggles::default();
 
-    let only = get("CGRM_LIVE_OP", "");
-    for q in questions.iter().filter(|q| only.is_empty() || q["op"] == only.as_str()).skip(part).step_by(parts) {
+    // Operations or questions, joined by commas. Nothing means all.
+    let only = get("CGRM_LIVE_ONLY", "");
+    for q in questions.iter().filter(|q| only.is_empty() || only.split(',').any(|o| q["op"] == o || q["id"] == o)).skip(part).step_by(parts) {
         let (text, op) = (q["question"].as_str().unwrap(), q["op"].as_str().unwrap());
         let offered = registry.active_ids_for_prompt(text, &toggles);
         let given: Vec<Value> = if q["picture"] == true { vec![drawing()] } else { Vec::new() };

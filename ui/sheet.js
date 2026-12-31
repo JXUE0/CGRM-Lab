@@ -293,7 +293,7 @@ export function turnView(turn, sheet, actions) {
         // A fit has a dozen numbers: the ones that the person named come last and matter most.
         out.replaceChildren(...(r.ok ? lines.map((l) => h("div", lineText(l))) : [h("div.no", reason(r))]),
           ...lines.filter((l) => l.bends).map((l) => h("div.note", l.name && lines.length > 1 ? `${l.name}: ` : "", bendText(l))),
-          ...(r.notes || []).filter((n) => !n.startsWith("The formula bends within")).map((n) => h("div.note", engineText(n))));
+          ...(r.notes || []).filter((n) => !(n.startsWith("The formula bends within") && lines.some((l) => l.bends))).map((n) => h("div.note", engineText(n))));
       });
     }
     return box;
