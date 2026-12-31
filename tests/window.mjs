@@ -125,6 +125,7 @@ async function connect() {
   throw new Error("The window did not open, or it doesn't accept the test's connection.");
 }
 
+const broken = []; // what looks wrong in each picture
 try {
   const socket = await connect();
   const waiting = new Map();
@@ -162,7 +163,6 @@ try {
   await send("Log.enable");
 
   const audit = readFileSync(new URL("audit.js", import.meta.url), "utf8");
-  const broken = [];
   // Looks at the window as it is, wide and narrow, light and dark.
   const look = async (name) => {
     for (const [width, height, theme] of [[1380, 860, "light"], [1380, 860, "dark"], [900, 860, "light"], [500, 860, "light"]]) {
@@ -221,7 +221,7 @@ try {
   await type("#question", "= g/2");
   await click("#ask", "Ask");
   await until("the calculation", "document.querySelector('.own')");
-  assert.match(await evaluate("document.querySelector('.own').innerText"), /4\.8\d ± 0\.0\d+ m\/s²/);
+  assert.match(await evaluate("document.querySelector('.own').innerText"), /4\.8\d+ ± 0\.07\d* m\/s²/);
 
   // An argument
   await click("#new", "New sheet");
@@ -276,6 +276,7 @@ try {
   assert.deepEqual(broken, [], "something looks broken");
   console.log("The window works.\n" + (await sheet()));
 } finally {
+  if (broken.length) console.log(`Looks broken:\n${broken.join("\n")}`);
   app.kill();
   model.close();
 }

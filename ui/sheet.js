@@ -159,7 +159,7 @@ export function turnView(turn, sheet, actions) {
     timer = setTimeout(async () => {
       const turnOf = ++latest;
       const next = await actions.edit(commands);
-      if (turnOf === latest) show(next);
+      if (next && turnOf === latest) show(next);
     }, 250);
   };
 

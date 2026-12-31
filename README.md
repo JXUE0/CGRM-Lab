@@ -7,7 +7,7 @@
 
 # CGRM-Lab: try CGRM with your own model
 
-A desktop app to ask your model a science question and see which part of the answer CGRM calculated.
+A desktop app where each question to your model becomes a sheet: CGRM calculates, checks and draws, and the model explains.
 
 ![Period squared against the length of a pendulum, with its fitted line and residuals](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/figure/examples/pendulum-wide.svg)
 
@@ -15,9 +15,9 @@ A desktop app to ask your model a science question and see which part of the ans
 
 **[Download v0.2.0 for Windows](https://github.com/Xue-Studios/CGRM-Lab/releases/tag/v0.2.0)** | **[CGRM, the engine](https://github.com/Xue-Studios/CGRM)** | **[CGRM-Canvas, the figures](https://github.com/Xue-Studios/CGRM-Canvas)** | [Apache License 2.0](LICENSE)
 
-> The v0.2.0 download has the old engine, and neither plots nor the number check. Until the next version, build from source to have them.
+> The v0.2.0 download has the old engine, and neither sheets, plots, logic nor the number check. Until the next version, build from source to have them.
 
-It works with any model that speaks the OpenAI API: Foundry Local, Ollama, `llama.cpp`, vLLM, OpenRouter, OpenAI and others.
+It works with any model that speaks the OpenAI API: Foundry Local, Ollama, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
 
 ---
 
@@ -27,11 +27,14 @@ It works with any model that speaks the OpenAI API: Foundry Local, Ollama, `llam
 | :--- | :--- |
 | **Check an answer** | Says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. |
 | **Work with your data** | Takes lists of measurements with their units and uncertainties, and calculates means, tests and fits. |
+| **Change it** | A new number, premise or formula recalculates the sheet without the model, and marks what the explanation got out of date. |
+| **Test an argument** | Says whether a conclusion follows from its premises, with the case that breaks it. Also puzzles, rules, routes and small programs, with [CGRM-Logic](https://github.com/Xue-Studios/CGRM-Logic). |
+| **Calculate without the model** | Type `=` and an expression, such as `= 2*pi*sqrt(1.45/g_0)`. It knows the names of the open sheet. |
 | **Draw a plot** | Takes every number from the engine, refuses units that don't match, and exports to SVG. |
 | **Compare** | Asks the same question with and without CGRM, side by side, with the tokens of each. |
 | **Use CGRM in another app** | Starts a local proxy at `127.0.0.1:8765/v1` for any other chat client. |
 
-**What it can't tell you.** CGRM checks numbers and units. It doesn't check the reasoning of the model, and it doesn't prove theorems: it can calculate the steps and try an equality on many values, which finds a mistake but proves nothing.
+**What it can't tell you.** CGRM checks numbers, units and the statements that the model wrote for it. It doesn't check that those statements say what you asked, so the sheet shows them for you to read. It doesn't prove theorems of algebra or calculus: it can try an equality on many values, which finds a mistake but proves nothing.
 
 ---
 
@@ -54,8 +57,9 @@ Every pull request builds the Windows app and opens it with a scripted model. Th
 <details>
 <summary><strong>1. Which rules a calculation follows</strong></summary>
 
-- The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sessions and the files that you export. **Sandbox: Strict**, in the top bar, lists the limits.
-- `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings. Each one can be on, off or automatic.
+- The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sessions and the files that you export. **Settings** lists the limits.
+- `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings, and `CGRM-Logic` has the true/false statements.
+- Each of these backpacks can be off. Lab reads the question and offers the model only the operations that it may need, so a small model keeps its memory for the question. If a command is wrong, the model gets the error and its right form.
 - Each reply says whether CGRM was used, skipped or cut off, with the tokens of every round.
 
 </details>
@@ -86,19 +90,20 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 <details>
 <summary><strong>3. Repository layout</strong></summary>
 
-| Module | Responsibility |
+| Module | What it does |
 | :--- | :--- |
-| `src/board.rs` | Spatial Scientific Blackboard segmenter (`Prompt`, `VerifiedMath`, `Equation`, `Figure`, `Diagram`, `Steps`, `Schematic`, `Theory`) + graph edge generator |
-| `src/canvas_dsl.rs` | Zero-eval bounded `float64` shader AST compiler, Level-2 SDF primitives, embedded 5×7 scientific bitmap labels, `rayon` parallel renderer, `SHA-256` & PNG encoder |
-| `src/coprocessor.rs` & `src/sci_module.rs` | Pluggable `Coprocessor` trait, `TurnContext` (`sci → canvas` scalar handoff), English/Spanish `Auto/Always/Off` router |
-| `src/figure.rs` | Data plots and curves, drawn by the `cgrm-figure` crate with Lab's engine |
-| `src/numbers.rs` & `src/check.rs` | Finds the numbers of a reply, in either decimal style and any SI unit, and compares them with the engine's results |
-| `src/llm_client.rs` | OpenAI-compatible HTTP client with SSE streaming, thinking-model `reasoning_content` / `<think>` separation, client-side `</cgrm>` stop, `stream_options` fallback, and socket cancel |
-| `src/orchestrator.rs` | Multi-round `<cgrm> → <res>` loop, live `ProgressEvent` stream, and parallel A/B Compare runner |
-| `src/format.rs` | Pure-Rust scientific math formatter and Markdown / schematic parser |
-| `src/storage.rs` | Local JSON config (opt-in API key storage), session history, and deterministic PNG render saver |
-| `src/proxy_bridge.rs` | Stoppable `127.0.0.1` loopback proxy with strict `Origin`/`Host` validation and shared telemetry |
-| `src/main.rs` & `ui/` | Tauri v2 IPC command bridge + zero-bundler static HTML/CSS/ESM Spatial Blackboard & Chat/A/B UI |
+| `src/backpack.rs` | What a backpack is to Lab: its operations, a short guide, and an answer in one common view. Runs each command in its own thread, with limits |
+| `src/logic_pack.rs` | CGRM-Logic as a backpack. Start here to connect another one |
+| `src/coprocessor.rs` & `src/sci_module.rs` | The list of modules, which ones a question needs, and the calculation and drawing modules |
+| `src/orchestrator.rs` | The conversation with the model: commands, results, corrections and explanation, and the comparison with and without CGRM |
+| `src/sheet.rs` | Runs the stored commands of a sheet again when it is opened or edited |
+| `src/numbers.rs` & `src/check.rs` | Finds the numbers of a reply, in either decimal style and any SI unit, and compares them with the results |
+| `src/figure.rs` & `src/canvas_dsl.rs` | Data plots in SVG, and pictures written as formulas |
+| `src/llm_client.rs` | Client of the OpenAI API, with streaming, models that reason, and cancel |
+| `src/proxy_bridge.rs` | The local proxy, only on `127.0.0.1` |
+| `src/storage.rs` | Settings and sheets, in JSON on your computer |
+| `ui/` | The window, in plain HTML, CSS and JavaScript |
+| `tests/window.mjs` | Opens the real app on Windows and works with it, with a scripted model |
 
 The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://github.com/Xue-Studios/CGRM-Lab/tree/legacy/egui).
 
@@ -110,4 +115,4 @@ The older `egui` version (`v0.1.0`) is on the branch [`legacy/egui`](https://git
 
 [Apache License 2.0](LICENSE), with a [notice](NOTICE). Versions 0.1.0 and 0.2.0 were published under the MIT License, and stay under it.
 
-The periods of the plot are from Manop et al. (2025), [Research Square preprint rs-5981143](https://doi.org/10.21203/rs.3.rs-5981143/v1), table 3, CC BY 4.0. The fonts of the plots have [their own licenses](licenses/).
+The periods of the plot are from Manop et al. (2025), [Research Square preprint rs-5981143](https://doi.org/10.21203/rs.3.rs-5981143/v1), table 3, CC BY 4.0. The fonts and KaTeX have [their own licenses](licenses/).
