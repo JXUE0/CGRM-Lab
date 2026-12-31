@@ -17,10 +17,10 @@ pub struct Known {
 }
 
 impl Known {
-    /// A value in the units that the engine writes, which are SI.
+    /// A value of an engine. CGRM writes SI units, and the backpacks the ones of their trade, such as mm and g.
     pub fn engine(value: f64, unit: Option<&str>) -> Self {
-        let dims = unit.and_then(|u| parse_unit(u).ok()).map(|spec| spec.dims);
-        Self { value, dims }
+        let spec = unit.and_then(|u| parse_unit(u).ok());
+        Self { value: value * spec.as_ref().map_or(1.0, |s| s.scale), dims: spec.map(|s| s.dims) }
     }
 }
 

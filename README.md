@@ -29,6 +29,9 @@ It works with any model that speaks the OpenAI API: Foundry Local, Ollama, `llam
 | **Work with your data** | Takes lists of measurements with their units and uncertainties, and calculates means, tests and fits. |
 | **Change it** | A new number, premise or formula recalculates the sheet without the model, and marks what the explanation got out of date. |
 | **Test an argument** | Says whether a conclusion follows from its premises, with the case that breaks it. Also puzzles, rules, routes and small programs, with [CGRM-Logic](https://github.com/Xue-Studios/CGRM-Logic). |
+| **Hear a sound** | Makes it from notes or a formula with [CGRM-Audio](https://github.com/Xue-Studios/CGRM-Audio), plays it and measures its frequencies. |
+| **Build a piece** | Makes it from its measures with [CGRM-3D](https://github.com/Xue-Studios/CGRM-3D), weighs it, says whether its parts collide and saves the STL to print. |
+| **Ask about a drawing** | Measures the shapes and colors of a picture with [CGRM-Inverse](https://github.com/Xue-Studios/CGRM-Inverse), for a model that only reads text. With a photo it is only a rough reading, and says so. |
 | **Calculate without the model** | Type `=` and an expression, such as `= 2*pi*sqrt(1.45/g_0)`. It knows the names of the open sheet. |
 | **Draw a plot** | Takes every number from the engine, refuses units that don't match, and exports to SVG. |
 | **Compare** | Asks the same question with and without CGRM, side by side, with the tokens of each. |
@@ -58,7 +61,7 @@ Every pull request builds the Windows app and opens it with a scripted model. Th
 <summary><strong>1. Which rules a calculation follows</strong></summary>
 
 - The model writes short commands and the engine runs them. Shell commands and `eval()` are blocked, and the app writes only your settings, your sessions and the files that you export. **Settings** lists the limits.
-- `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings, and `CGRM-Logic` has the true/false statements.
+- `CGRM-Sci` has the units, the CODATA 2022 constants, the 118 elements, error propagation, `solve` and `integrate`. `CGRM-Canvas` has the drawings, `CGRM-Logic` the true/false statements, `CGRM-Audio` the sounds, `CGRM-3D` the solids, and `CGRM-Inverse` reads pictures.
 - Each of these backpacks can be off. Lab reads the question and offers the model only the operations that it may need, so a small model keeps its memory for the question. If a command is wrong, the model gets the error and its right form.
 - Each reply says whether CGRM was used, skipped or cut off, with the tokens of every round.
 
@@ -94,6 +97,8 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | :--- | :--- |
 | `src/backpack.rs` | What a backpack is to Lab: its operations, a short guide, and an answer in one common view. Runs each command in its own thread, with limits |
 | `src/logic_pack.rs` | CGRM-Logic as a backpack. Start here to connect another one |
+| `src/audio_pack.rs`, `src/solid_pack.rs` & `src/picture_pack.rs` | CGRM-Audio, CGRM-3D and CGRM-Inverse as backpacks |
+| `src/media.rs` | The sounds, pictures and files of the open sheets, made again from the commands and never stored |
 | `src/coprocessor.rs` & `src/sci_module.rs` | The list of modules, which ones a question needs, and the calculation and drawing modules |
 | `src/orchestrator.rs` | The conversation with the model: commands, results, corrections and explanation, and the comparison with and without CGRM |
 | `src/sheet.rs` | Runs the stored commands of a sheet again when it is opened or edited |

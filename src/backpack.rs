@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::coprocessor::{Coprocessor, TurnContext};
+use crate::media::Media;
 
 /// A model writes the command, so it can be of any size and as nested as it likes.
 const MAX_COMMAND_BYTES: usize = 16 * 1024;
@@ -32,7 +33,11 @@ pub struct Field {
     pub path: String,
     /// What it is, as a key that the window translates: `premise`, `conclusion`, `formula`...
     pub label: &'static str,
+    /// What it belongs to, when the label alone could be of several: `box 1`, `strings`...
+    pub of: String,
     pub value: String,
+    /// The command has a number here and not a text.
+    pub number: bool,
     /// The answer for this part alone, when the engine gives one.
     pub tone: Option<Tone>,
 }
@@ -60,6 +65,14 @@ pub struct Step {
     pub from: Vec<String>,
 }
 
+/// Something that the reader must know before using the answer.
+#[derive(Debug, Clone, Serialize)]
+pub struct Warning {
+    /// A key that the window translates, or nothing when the words are the engine's.
+    pub key: &'static str,
+    pub text: String,
+}
+
 /// What the sheet shows for a command.
 #[derive(Debug, Clone, Serialize)]
 pub struct View {
@@ -70,10 +83,15 @@ pub struct View {
     /// Another key, and what it holds: `broken`, `clash`...
     pub detail: Option<(&'static str, String)>,
     pub tone: Tone,
+    /// The number that the person will look for first: what it is, its value and its unit.
+    pub main: Option<(&'static str, String, &'static str)>,
     pub fields: Vec<Field>,
     pub values: Vec<Values>,
     pub steps: Vec<Step>,
     pub table: Option<Table>,
+    pub warnings: Vec<Warning>,
+    /// Sounds, pictures and files to save.
+    pub media: Vec<Media>,
     pub sha256: String,
 }
 
@@ -99,6 +117,27 @@ pub trait Backpack: Send + Sync {
     /// Only the operations that this question may need.
     fn guide(&self, prompt: &str) -> String;
     fn run(&self, command: &Value) -> Result<Answer, Refusal>;
+    fn time_limit(&self) -> Duration {
+        TIME_LIMIT
+    }
+}
+
+/// Four significant figures: more would promise what a mesh or a spectrum can't measure.
+pub fn four(value: f64) -> f64 {
+    if value == 0.0 || !value.is_finite() {
+        return 0.0;
+    }
+    let shown: f64 = format!("{value:.3e}").parse().unwrap_or(value);
+    // A place next to zero is zero, and never -0.
+    if shown.abs() < 1e-9 { 0.0 } else { shown }
+}
+
+/// An error for the model. An engine can repeat a long command in it.
+pub fn short(error: String) -> String {
+    match error.char_indices().nth(300) {
+        Some((end, _)) => format!("{}…", &error[..end]),
+        None => error,
+    }
 }
 
 /// Runs a command away from the app, so that a fault or endless work in an engine doesn't close the window.
@@ -108,6 +147,7 @@ fn run_apart(pack: &Arc<dyn Backpack>, command: &Value) -> Result<Answer, Refusa
         return Err(refuse(format!("The command is longer than {} KB.", MAX_COMMAND_BYTES / 1024)));
     }
     let (send, receive) = mpsc::channel();
+    let limit = pack.time_limit();
     let (pack, command) = (Arc::clone(pack), command.clone());
     thread::Builder::new()
         .stack_size(STACK_BYTES)
@@ -115,9 +155,9 @@ fn run_apart(pack: &Arc<dyn Backpack>, command: &Value) -> Result<Answer, Refusa
             let _ = send.send(pack.run(&command));
         })
         .map_err(|e| refuse(format!("The engine could not start: {e}")))?;
-    receive.recv_timeout(TIME_LIMIT).unwrap_or_else(|e| {
+    receive.recv_timeout(limit).unwrap_or_else(|e| {
         Err(refuse(match e {
-            mpsc::RecvTimeoutError::Timeout => format!("Not decided in {} seconds. Make it smaller.", TIME_LIMIT.as_secs()),
+            mpsc::RecvTimeoutError::Timeout => format!("Not decided in {} seconds. Make it smaller.", limit.as_secs()),
             mpsc::RecvTimeoutError::Disconnected => "The engine failed on this command.".into(),
         }))
     })
@@ -157,7 +197,7 @@ impl Coprocessor for PackModule {
                 answer.result
             }
             Err(refusal) => {
-                let mut out = json!({"ok": false, "code": "ERR_BACKPACK", "error": refusal.error});
+                let mut out = json!({"ok": false, "code": "ERR_BACKPACK", "error": short(refusal.error)});
                 if let Some(usage) = refusal.usage {
                     out["usage"] = json!(usage);
                 }
@@ -170,6 +210,12 @@ impl Coprocessor for PackModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_measure_keeps_four_figures() {
+        assert_eq!([48.90346, 1234567.0, -0.0, 0.77951].map(four), [48.9, 1235000.0, 0.0, 0.7795]);
+        assert_eq!(four(-0.0).to_string(), "0");
+    }
 
     struct Broken;
 

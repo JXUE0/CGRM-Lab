@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod audio_pack;
 mod backpack;
 mod canvas_dsl;
 mod check;
@@ -10,11 +11,14 @@ mod figure;
 mod format;
 mod llm_client;
 mod logic_pack;
+mod media;
 mod numbers;
 mod orchestrator;
+mod picture_pack;
 mod proxy_bridge;
 mod sci_module;
 mod sheet;
+mod solid_pack;
 mod storage;
 
 use std::collections::HashMap;
@@ -31,7 +35,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
 use crate::coprocessor::ModuleRegistry;
 use crate::llm_client::{probe_endpoint, EndpointConfig};
-use crate::orchestrator::{explain_again, run_compare, run_turn, ProgressEvent};
+use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEvent};
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
 use crate::storage::{
@@ -86,6 +90,22 @@ const EXAMPLES: &[Example] = &[
         prompt: [
             "Prove by induction that the sum of the first n odd numbers is n squared. Calculate the first case, and test the step n**2 + (2*n + 1) == (n + 1)**2 with n = 1, 2, 3, 4, 5, 6, 7, 8.",
             "Demuestra por inducción que la suma de los n primeros impares es n al cuadrado. Calcula el primer caso y prueba el paso n**2 + (2*n + 1) == (n + 1)**2 con n = 1, 2, 3, 4, 5, 6, 7, 8.",
+        ],
+    },
+    Example {
+        kind: "figure",
+        title: ["Two tuning forks", "Dos diapasones"],
+        prompt: [
+            "Two tuning forks of 440 Hz and 444 Hz sound together for 4 s. Make the sound, and say how many beats per second I will hear and why.",
+            "Dos diapasones de 440 Hz y 444 Hz suenan juntos durante 4 s. Haz el sonido y di cuántas pulsaciones por segundo oiré y por qué.",
+        ],
+    },
+    Example {
+        kind: "figure",
+        title: ["A plate to machine", "Una placa para mecanizar"],
+        prompt: [
+            "Make in 3D an aluminium plate of 60 x 40 mm, 8 mm thick, with a through hole of 10 mm in the middle and four of 4 mm, 5 mm in from the edges. How much does it weigh?",
+            "Haz en 3D una placa de aluminio de 60 x 40 mm y 8 mm de grosor, con un agujero pasante de 10 mm en el centro y cuatro de 4 mm a 5 mm de los bordes. ¿Cuánto pesa?",
         ],
     },
     Example {
@@ -381,6 +401,39 @@ async fn export_figure_svg_cmd(payload: Value, width: f64) -> Result<Value, Stri
     .map_err(|e| format!("Export thread failed: {e}"))?
 }
 
+/// The bytes of a sound or a picture of a sheet.
+#[tauri::command]
+fn media_cmd(id: String) -> Result<tauri::ipc::Response, String> {
+    Ok(tauri::ipc::Response::new(media::get(&id)?.to_vec()))
+}
+
+#[tauri::command]
+async fn save_media_cmd(id: String, name: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = media::get(&id)?;
+        let extension = name.rsplit('.').next().unwrap_or("").to_string();
+        let Some(path) = rfd::FileDialog::new().add_filter(extension.to_uppercase(), &[extension.as_str()]).set_file_name(&name).save_file()
+        else {
+            return Ok(json!({"cancelled": true}));
+        };
+        std::fs::write(&path, bytes.as_slice()).map_err(|e| format!("Write error: {e}"))?;
+        Ok(json!({"cancelled": false, "path": path.display().to_string()}))
+    })
+    .await
+    .map_err(|e| format!("The file could not be saved: {e}"))?
+}
+
+/// Keeps the picture that comes with the next question, a PNG in base64, and gives the command that reads it.
+#[tauri::command]
+async fn add_picture_cmd(png: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(png).map_err(|e| format!("The picture can't be read: {e}"))?;
+        picture_pack::store(&bytes)
+    })
+    .await
+    .map_err(|e| format!("The picture can't be read: {e}"))?
+}
+
 #[tauri::command]
 fn cancel_turn_cmd(state: State<'_, AppState>) {
     if let Ok(g) = state.cancel_flag.lock() {
@@ -477,6 +530,7 @@ fn send_turn_cmd(
     session_id: String,
     prompt: String,
     compare: bool,
+    picture: Option<Value>,
 ) -> Result<(), String> {
     let prompt = prompt.trim().to_string();
     if prompt.is_empty() {
@@ -486,6 +540,7 @@ fn send_turn_cmd(
     let cfg = state.config.lock().unwrap().clone();
     let cancel = next_cancel_flag(&state);
     let registry = Arc::clone(&state.registry);
+    let given: Vec<Value> = picture.into_iter().collect();
 
     thread::spawn(move || {
         let history = sheet::history(&registry, &session.turns);
@@ -502,7 +557,7 @@ fn send_turn_cmd(
                 }
                 done
             });
-            run_compare(&cfg.endpoint, &history, &prompt, &cfg.toggles, &registry, &cancel, tx);
+            run_compare(&cfg.endpoint, &history, &prompt, &given, &cfg.toggles, &registry, &cancel, tx);
             forward.join().unwrap_or_else(|_| Err("The comparison stopped.".into())).map(|cmp| {
                 let mut turn = StoredTurn::new(prompt.clone(), cmp.on);
                 turn.compare_off_reply = Some(cmp.off.reply);
@@ -513,7 +568,7 @@ fn send_turn_cmd(
                 turn
             })
         } else {
-            run_turn(&cfg.endpoint, &history, &prompt, &cfg.toggles, &registry, &cancel, |ev| emit_progress(&app, ev))
+            run_turn_with(&cfg.endpoint, &history, &prompt, &given, &cfg.toggles, &registry, &cancel, |ev| emit_progress(&app, ev))
                 .map(|out| StoredTurn::new(prompt.clone(), out))
         };
         let state = app.state::<AppState>();
@@ -604,6 +659,9 @@ fn main() {
             export_canvas_png_cmd,
             render_figure_cmd,
             export_figure_svg_cmd,
+            media_cmd,
+            save_media_cmd,
+            add_picture_cmd,
             cancel_turn_cmd,
             toggle_proxy_cmd,
             send_turn_cmd,

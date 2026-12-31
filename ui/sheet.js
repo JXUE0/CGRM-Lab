@@ -121,6 +121,10 @@ function headline(sheet) {
     const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
     const why = known(`w_${view.verdict}`) ? t(`w_${view.verdict}`) : "";
     const detail = view.detail ? t(`d_${view.detail[0]}`, view.detail[1]) : "";
+    if (view.main && view.tone === "holds") {
+      const [label, value, unit] = view.main;
+      return resultBlock("holds", value, `${t(`m_${label}`)}. ${why}`, unit);
+    }
     return resultBlock(`${view.tone}.words`, title, [why, detail].filter(Boolean).join(" "));
   }
   const result = sheet.results[at];
@@ -171,7 +175,7 @@ export function turnView(turn, sheet, actions) {
 
   const left = h("div.col", slot("headline"));
   const right = h("div.col", slot("figure"), slot("drawing"));
-  if (packs.length) left.append(logicFields());
+  packs.filter((i) => sheet.views[i].fields.length).forEach((i) => left.append(packFields(i)));
   if (!compared) left.append(slot("text"), slot("check"));
   const calculations = commands.map((c, i) => i).filter((i) => commands[i].op === "eval");
   if (calculations.length) left.append(calculationList());
@@ -191,54 +195,79 @@ export function turnView(turn, sheet, actions) {
     compared ? comparison() : null,
     howMade());
 
-  function logicFields() {
-    const box = section(t("logicTitle"), null);
-    for (const i of packs) {
-      for (const f of sheet.views[i].fields) {
-        const label = t(`l_${f.label}`);
-        const input = h(f.value.length > 70 || f.label === "program" ? "textarea" : "input", {
-          value: f.value, spellcheck: false, autocomplete: "off", "aria-label": label,
-          oninput: () => {
-            const keys = f.path.split("/").slice(1);
-            let at = commands[i];
-            for (const k of keys.slice(0, -1)) at = at[k];
-            at[keys.at(-1)] = input.value;
-            changed();
-          },
-        });
-        const chip = h("span.state");
-        box.append(h("label.step", h("span.what", label), input, chip));
-        outputs.push((s) => {
-          const tone = s.views[i]?.fields.find((x) => x.path === f.path)?.tone;
-          chip.className = `state ${tone || ""}`;
-          chip.textContent = tone ? t(`tone_${tone}`) : "";
-          chip.hidden = !tone;
-        });
-      }
+  /** What the person can change of a command: statements, notes, formulas and measures. */
+  function packFields(i) {
+    const { pack, fields } = sheet.views[i];
+    const box = section(t(known(`title_${pack}`) ? `title_${pack}` : "logicTitle"), null);
+    for (const f of fields) {
+      const label = [f.of, t(`l_${f.label}`)].filter(Boolean).join(", ");
+      const set = (value) => {
+        const keys = f.path.split("/").slice(1);
+        let at = commands[i];
+        for (const k of keys.slice(0, -1)) at = at[k];
+        at[keys.at(-1)] = value;
+      };
+      const input = f.number ? cell(f.value, label, set) : h(f.value.length > 44 || ["program", "sound_formula", "notes"].includes(f.label) ? "textarea" : "input", {
+        value: f.value, spellcheck: false, autocomplete: "off", "aria-label": label,
+        oninput: () => (set(input.value), changed()),
+      });
+      const chip = h("span.state");
+      box.append(h(f.number ? "label.step.short" : "label.step", h("span.what", label), input, chip));
+      outputs.push((s) => {
+        const tone = s.views[i]?.fields.find((x) => x.path === f.path)?.tone;
+        chip.className = `state ${tone || ""}`;
+        chip.textContent = tone ? t(`tone_${tone}`) : "";
+        chip.hidden = !tone;
+      });
     }
-    box.append(h("p.note", t("logicNote")));
+    box.append(h("p.note", t(known(`note_${pack}`) ? `note_${pack}` : "logicNote")));
     return box;
+  }
+
+  const word = (x) => (known(`m_${x}`) ? t(`m_${x}`) : x === "true" || x === "false" ? t(x) : x);
+
+  /** Sounds and pictures, which come apart from the sheet, and the files to save. */
+  function mediaOf(v) {
+    const save = (m) => h("button.link", { type: "button", onclick: () => actions.saveMedia(m) }, t(`save_${m.label}`));
+    const load = async (el, m) => {
+      try {
+        el.src = await actions.media(m.id, m.kind);
+      } catch (e) {
+        el.replaceWith(h("p.no", String(e)));
+      }
+    };
+    const files = v.media.filter((m) => m.kind === "file");
+    return [
+      ...v.media.filter((m) => m.kind !== "file").map((m) => {
+        const el = m.kind === "sound" ? h("audio", { controls: true }) : h("img", { alt: t(`l_${m.label}`) });
+        load(el, m);
+        return section(t(`l_${m.label}`), known(`save_${m.label}`) ? save(m) : null, m.kind === "sound" ? el : h("div.picture", el));
+      }),
+      files.length ? section(t("files"), null, h("div.tools", files.map(save))) : null,
+    ];
   }
 
   function logicResult(s) {
     return packs.map((i) => s.views[i]).filter(Boolean).flatMap((v) => [
+      v.warnings.length ? section(t("warnings"), null, h("ul.warnings", v.warnings.map((w) => h("li", known(w.key) ? t(w.key) : w.text)))) : null,
+      ...mediaOf(v),
       ...v.values.filter((g) => g.items.length).map((g) => section(t(`l_${g.label}`), null,
         ["path", "order", "cycle", "found"].includes(g.label)
           ? h("p.chain", g.items.map(([, x], k) => [k && g.label !== "found" ? h("span.arrow", " → ") : k ? ", " : "", x]).flat())
-          : h("table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", k) : null, h("td", x === "true" || x === "false" ? t(x) : x))))))),
+          : h(g.label === "measured" ? "table.pairs.measured" : "table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", word(k)) : null, h("td", x === "true" || x === "false" ? t(x) : x))))))),
       v.steps.length ? section(t("l_steps"), null, h("ol.steps", v.steps.map((x) => h("li", x.text, x.from.length ? h("small", t("stepFrom", x.from.join(", "))) : null)))) : null,
       v.table?.rows.length ? caseTable(v.table) : null,
     ]).filter(Boolean);
   }
 
   function caseTable(table) {
-    const word = (x) => (["premises", "conclusion", "first", "second", "formula"].includes(x) ? t(`l_${x}`) : x);
+    const title = (x) => (["premises", "conclusion", "first", "second", "formula"].includes(x) ? t(`l_${x}`) : word(x));
     const n = table.head.length;
     // The rows that decide: premises hold and the conclusion doesn't, or both sides differ.
-    const breaks = (r) => (table.head.includes("premises") ? r[n - 2] === "true" && r[n - 1] === "false" : table.head[n - 1] === "second" && r[n - 2] !== r[n - 1]);
+    const breaks = (r) => (table.label === "contacts" ? r[2] === "collision" : table.head.includes("premises") ? r[n - 2] === "true" && r[n - 1] === "false" : table.head[n - 1] === "second" && r[n - 2] !== r[n - 1]);
     return section(t(`l_${table.label}`), null, h("div.scroll", h("table.cases",
-      h("thead", h("tr", table.head.map((c) => h("th", word(c))))),
-      h("tbody", table.rows.map((r) => h(breaks(r) ? "tr.breaks" : "tr", r.map((c) => h(`td${c === "false" ? ".no" : ""}`, c === "true" || c === "false" ? t(c) : c))))))));
+      h("thead", h("tr", table.head.map((c) => h("th", title(c))))),
+      h("tbody", table.rows.map((r) => h(breaks(r) ? "tr.breaks" : "tr", r.map((c) => h(`td${c === "false" ? ".no" : ""}`, table.label === "truth_table" || table.label === "solutions" ? (c === "true" || c === "false" ? t(c) : c) : word(c)))))))));
   }
 
   function calculationList() {

@@ -281,7 +281,7 @@ fn fields_of(op: &str, command: &Value) -> Vec<Field> {
     for key in keys {
         let mut add = |path: String, value: &Value| {
             if let Some(text) = value.as_str() {
-                out.push(Field { path, label: label(key), value: text.into(), tone: None });
+                out.push(Field { path, label: label(key), of: String::new(), value: text.into(), number: false, tone: None });
             }
         };
         match &command[*key] {
@@ -467,7 +467,7 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
         let line = |s: &Step| if s.from.is_empty() { s.text.clone() } else { format!("{}, from {}", s.text, s.from.join(" and ")) };
         result["steps"] = steps.iter().take(12).map(line).collect();
     }
-    let view = View { pack: "logic", verdict, says, detail, tone, fields, values, steps, table, sha256: report.proof_sha256 };
+    let view = View { pack: "logic", verdict, says, detail, tone, main: None, fields, values, steps, table, warnings: Vec::new(), media: Vec::new(), sha256: report.proof_sha256 };
     Ok(Answer { result, view })
 }
 
