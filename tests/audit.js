@@ -22,6 +22,10 @@
   const main = document.querySelector("#main");
   if (main.scrollWidth > main.clientWidth + 1) problems.push(`the sheet is ${main.scrollWidth} px wide in ${main.clientWidth}`);
 
+  const groups = [...document.querySelectorAll(".examples > section")].map((e) => e.getBoundingClientRect());
+  const different = (side) => new Set(groups.map((r) => Math.round(r[side]))).size;
+  if (different("left") > 1 && different("top") > 1) problems.push("the columns of the start don't begin at the same height");
+
   const texts = [];
   for (const el of root.querySelectorAll("*")) {
     if (!seen(el) || el.closest(".katex, svg, option, datalist")) continue;

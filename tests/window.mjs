@@ -144,7 +144,6 @@ try {
   await until("the connection", "document.querySelector('#model').className === 'online'");
   await evaluate("document.fonts.ready.then(() => 1)");
   assert.ok(await evaluate("document.fonts.check('16px \"Host Grotesk\"') && document.fonts.check('16px \"GFS Neohellenic\"')"), "the fonts are in the app");
-  assert.equal(await evaluate("new Set([...document.querySelectorAll('.examples > section')].map((e) => e.getBoundingClientRect().top)).size"), 1, "the three columns start at the same height");
   await look("1-start");
 
   // An answer with data and a plot
