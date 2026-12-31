@@ -203,7 +203,7 @@ export function turnView(turn, sheet, actions) {
         for (const k of keys.slice(0, -1)) at = at[k];
         at[keys.at(-1)] = value;
       };
-      const input = f.number ? cell(f.value, label, set) : h(f.value.length > 70 || f.label === "program" ? "textarea" : "input", {
+      const input = f.number ? cell(f.value, label, set) : h(f.value.length > 44 || ["program", "sound_formula", "notes"].includes(f.label) ? "textarea" : "input", {
         value: f.value, spellcheck: false, autocomplete: "off", "aria-label": label,
         oninput: () => (set(input.value), changed()),
       });
