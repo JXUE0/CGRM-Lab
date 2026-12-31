@@ -331,7 +331,7 @@ try {
   await click("#ask", "Ask");
   await answered("the reading of the picture");
   assert.match(await sheet(), /The drawing was measured|Only a rough reading/);
-  assert.match(await sheet(), /circle disc/);
+  assert.match(await sheet(), /Circle/);
   assert.match(requests.at(-1).at(-1).content, /<picture>.*circle_disc/s, "the model gets the reading");
   await look("13-picture");
 
