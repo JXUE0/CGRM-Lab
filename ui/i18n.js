@@ -220,7 +220,7 @@ const WORDS = {
   v_sound: ["The sound is ready", "El sonido está listo"],
   w_sound: ["CGRM made it and measured it. The model didn't.", "Lo hizo y lo midió CGRM, no el modelo."],
   v_solid: ["The piece is ready", "La pieza está lista"],
-  w_solid: ["Measured on its mesh, with a volume good to about 2 %.", "Medida en su malla, con un volumen fiable en torno al 2 %."],
+  w_solid: ["Measured on its exact shape. The files to print copy it with small flat faces.", "Medida en su forma exacta. Los archivos para imprimir la copian con caras planas pequeñas."],
   v_solid_collides: ["The parts collide", "Las piezas chocan"],
   w_solid_collides: ["Two of them take up the same place.", "Dos de ellas ocupan el mismo sitio."],
   v_picture_clear: ["The drawing was measured", "El dibujo está medido"],
@@ -259,8 +259,11 @@ const WORDS = {
   sound_silent: ["Almost nothing sounds.", "Casi no suena nada."],
   sound_cut: ["It was too loud and part of the wave was cut, so this is not exactly the sound of the formula.", "Sonaba demasiado fuerte y se recortó parte de la onda, así que no es exactamente el sonido de la fórmula."],
   sound_offset: ["The wave is not centered on zero.", "La onda no está centrada en cero."],
+  solid_files: ["The files are a rough copy of something this thin. The numbers are right, because they come from the exact shape.", "Los archivos son una copia tosca de algo tan fino. Los números son buenos, porque salen de la forma exacta."],
   solid_grid: ["With several parts, the finest grid is 128.", "Con varias piezas, la rejilla más fina es 128."],
   m_duration: ["Duration", "Duración"],
+  m_last_note_ends: ["The last note ends", "La última nota acaba"],
+  m_it_is: ["It is", "Es"],
   m_strongest_frequency: ["Strongest frequency", "Frecuencia más fuerte"],
   m_other_frequencies: ["Others", "Otras"],
   m_wavelength_in_air: ["Wavelength in air", "Longitud de onda en el aire"],
@@ -280,6 +283,16 @@ const WORDS = {
   m_touching: ["Touch", "Se tocan"],
   m_clearance: ["Apart", "Separadas"],
   m_shape: ["Shape", "Forma"],
+  m_circle_disc: ["Circle", "Círculo"],
+  m_ellipse: ["Ellipse", "Elipse"],
+  m_rectangle: ["Rectangle", "Rectángulo"],
+  m_triangle: ["Triangle", "Triángulo"],
+  m_stroke_bar: ["Bar", "Barra"],
+  m_ring: ["Ring", "Anillo"],
+  m_frame: ["Frame", "Marco"],
+  m_convex_polygon: ["Polygon", "Polígono"],
+  m_convex_shape: ["Rounded shape", "Forma redondeada"],
+  m_concave: ["Shape with inlets", "Forma con entrantes"],
   m_color: ["Color", "Color"],
   m_area_pct: ["Area, %", "Área, %"],
 
@@ -334,7 +347,7 @@ let index = 0;
 export function setLanguage(choice) {
   const lang = choice === "en" || choice === "es" ? choice : navigator.language;
   index = lang.toLowerCase().startsWith("es") ? 1 : 0;
-  document.documentElement.lang = index ? "es" : "en";
+  if (globalThis.document) document.documentElement.lang = index ? "es" : "en";
 }
 
 export const language = () => index;
@@ -346,3 +359,55 @@ export function t(key, ...args) {
 
 /** Words of a key that a newer engine may bring and that this window doesn't know. */
 export const known = (key) => key in WORDS;
+
+// What the engines say in their own words, which are always English. A sentence that is not here is shown as it comes.
+const ENGINE = [
+  [/^Track '(.+?)': (.+)$/s, (_, name, rest) => `Pista «${name}»: ${lower(engineText(rest))}`],
+  [/^Part '(.+?)': (.+)$/s, (_, name, rest) => `Pieza «${name}»: ${lower(engineText(rest))}`],
+  [/^The mix was too loud \(peak ([\d.]+)\) and all of it was turned down by ([\d.]+) dB\.$/, "Sonaba demasiado fuerte y se bajó todo {2} dB, sin deformarlo."],
+  [/^duration_s was not given: (.+) s were rendered\.$/, "Nadie dijo cuánto dura: se hicieron {1} s."],
+  [/^The score lasts ([\d.]+) s and duration_s is ([\d.]+): the rest was left out\.$/, "Las notas duran {1} s y se pidieron {2}: el resto se quedó fuera."],
+  [/^engine '(\w+)' does not use (.+)\.$/, "el instrumento {1} no usa {2}."],
+  [/^the formula divides by zero in (\d+) of (\d+) samples.+$/, "la fórmula divide por cero en {1} de {2} muestras, y ahí se puso un valor inventado."],
+  [/^the formula takes the root of a negative number in (\d+) of (\d+) samples.+$/, "la fórmula hace la raíz de un número negativo en {1} de {2} muestras, y ahí se puso un valor inventado."],
+  [/^the formula takes the log of zero or less in (\d+) of (\d+) samples.+$/, "la fórmula hace el logaritmo de cero o menos en {1} de {2} muestras, y ahí se puso un valor inventado."],
+  [/^the formula gives a number too large in (\d+) of (\d+) samples.+$/, "la fórmula da un número demasiado grande en {1} de {2} muestras, y ahí se puso un valor inventado."],
+  [/^(\d+)% of the formula's sound is above (\d+) Hz.+$/, "el {1} % del sonido pasa de {2} Hz, lo que cabe en el archivo, y vuelve como otros tonos."],
+  [/^the brightest partials reach (\d+) Hz and the file holds (\d+).+$/, "los armónicos más agudos llegan a {1} Hz y en el archivo caben {2}: vuelven como otros tonos."],
+  [/^attack is ([\d.]+) s and the longest note ([\d.]+) s.+$/, "el ataque dura {1} s y la nota más larga {2} s, así que ninguna llega a su volumen."],
+  [/^No tone above ([\d.]+) Hz was found\.$/, "No hay ningún tono por encima de {1} Hz."],
+  [/^the note of ([\d.]+) Hz$/, "la nota de {1} Hz"],
+  [/^harmonic (\d+) of the note of ([\d.]+) Hz$/, "el armónico {1} de la nota de {2} Hz"],
+  [/^'subtract' removes nothing with its piece (\d+) \('(\w+)', centred at (.+?)\).+$/, "Un corte no quita nada: su pieza {1} ({2}, con el centro en {3}) no llega a la pieza. Mira su sitio y su tamaño."],
+  [/^The model is (\d+) separate solids that do not touch\.$/, "La pieza son {1} trozos sueltos que no se tocan."],
+  [/^Some parts overlap: .+$/, "Hay piezas que se solapan: la masa, el volumen y la inercia cuentan dos veces el sitio que comparten."],
+  [/^No material was given: .+$/, "Nadie dijo el material: la masa es la de PLA, 1.24 g/cm³."],
+  [/^The scene is heavy, so volume and mass were measured to within ([\d.]+)%\.$/, "La pieza es muy compleja: el volumen y la masa tienen un margen del {1} %."],
+  [/^The mesh is not closed: (\d+) open edges\.$/, "La malla de los archivos no está cerrada: tiene {1} bordes abiertos."],
+  [/^The picture was not drawn: .+$/, "Las vistas no se dibujaron porque la pieza es muy compleja. El modelo y sus números están completos."],
+  [/^The picture is transparent\. It was read over (#\w+).+$/, "La imagen es transparente. Se leyó sobre {1}, el fondo que mejor la muestra."],
+  [/^There is no clear background: its color covers (\d+)% of the border.+$/, "No hay un fondo claro: su color cubre el {1} % del borde, así que las formas son menos fiables."],
+  [/^No region was found.+$/, "No se encontró ninguna forma, pero la imagen no está vacía: sus detalles son demasiado finos o suaves."],
+  [/^(\d+) smaller regions are not in the list\.$/, "Hay {1} formas más pequeñas que no están en la lista."],
+  [/^(\d+) small details were seen but not measured, the largest near (\(.+?\))\.$/, "Se vieron {1} detalles pequeños sin medir, el mayor cerca de {2}."],
+  [/^At the edge of the picture, and perhaps going on outside: (.+?)\. .+$/, "Tocan el borde de la imagen y quizá sigan fuera: {1}. Se midió la parte que se ve."],
+  [/^The equations are a rough copy \(SSIM ([\d.]+)\).+$/, "Las formas copian la imagen solo por encima (parecido {1} de 1)."],
+  [/^The color is not a number in (\d+)% of the picture, drawn as 0\.$/, "El color no es un número en el {1} % del dibujo, y ahí se pintó 0."],
+  [/^Colors go from 0 to 1, and this program goes up to ([\d.]+)\..+$/, "Los colores van de 0 a 1 y este dibujo llega a {1}: lo que pasa de 1 se pinta como 1."],
+  [/^An == is true in almost no pixel.+$/, "Una igualdad casi no se cumple en ningún punto, así que esa línea no se ve."],
+  [/^The root of a negative number was taken as 0 in (\d+)% of the picture\.$/, "La raíz de un número negativo se tomó como 0 en el {1} % del dibujo."],
+  [/^The log of 0 or less was taken as .+ in (\d+)% of the picture\.$/, "El logaritmo de 0 o menos se recortó en el {1} % del dibujo."],
+  [/^A clamp has its lower limit above the upper one\..+$/, "Un límite del dibujo tiene el mínimo por encima del máximo."],
+  [/^Statement (\d+) has no name.+$/, "La línea {1} del dibujo calcula algo que luego no se usa."],
+  [/^alpha is 0 everywhere.+$/, "El dibujo es transparente del todo: no se ve nada."],
+  [/^The whole picture has one color, (#\w+)\.$/, "Todo el dibujo tiene un solo color, {1}."],
+];
+
+const lower = (text) => text[0].toLowerCase() + text.slice(1);
+
+export function engineText(text) {
+  const found = index === 1 && ENGINE.map(([pattern, words]) => [text.match(pattern), words]).find(([m]) => m);
+  if (!found) return text;
+  const [m, words] = found;
+  return typeof words === "function" ? words(...m) : words.replace(/\{(\d)\}/g, (_, i) => m[i]);
+}

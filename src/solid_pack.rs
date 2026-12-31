@@ -19,7 +19,7 @@ const WORDS: &[&str] = &[
 const GUIDE: &str = r##"Builds a solid in millimeters and measures its volume, mass, balance and collisions. The mass and the volume of a solid come from here, NEVER from eval or from a density of yours. One command:
 - one piece: "material" and "root", which is a shape or an operation
 - several that touch, fit or collide: all in the "parts" of ONE command, each with name, material and root. Solids in separate commands never meet.
-Shapes: box size [x,y,z] | sphere diameter | cylinder diameter, height | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height | hex_prism radius, height | strut from, to, radius
+Shapes: box size [x,y,z] | sphere diameter | cylinder diameter, height | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height (its round ends add a radius at each side) | hex_prism radius (from the center to a flat side), height | strut from, to, radius
 y is up: the thickness of a plate is the y of its box, and a cylinder stands along y.
 Every shape has its middle at 0,0,0 until it takes translate [x,y,z] or rotate_deg [x,y,z]. A box 60 wide goes from x = -30 to x = 30, so a hole 12 from its edge is at x = 18 or -18.
 Operations, with children: union | subtract (the first minus the rest: make each hole longer than the piece, and for a hollow piece take a smaller one from inside it) | intersect | polar_array count, array_radius, axis | linear_array count, step [x,y,z] | mirror axis
@@ -108,7 +108,7 @@ impl Backpack for SolidPack {
         let d = &built.mesh.diagnostics;
         for text in &d.warnings {
             if warnings.iter().all(|w| w.text != *text) {
-                warnings.push(Warning { key: "", text: text.clone() });
+                warnings.push(Warning { key: if text.contains("The files ") { "solid_files" } else { "" }, text: text.clone() });
             }
         }
 
@@ -124,7 +124,7 @@ impl Backpack for SolidPack {
         let (verdict, says) = if collides {
             ("solid_collides", "The parts collide: two of them take up the same place.")
         } else {
-            ("solid", "The solid was built, and these numbers were measured on its mesh.")
+            ("solid", "The solid was built, and these numbers were measured on its exact shape.")
         };
         let mut result = result_of(d);
         result["verdict"] = json!(verdict);
@@ -135,7 +135,8 @@ impl Backpack for SolidPack {
             verdict,
             says,
             detail: None,
-            tone: match (collides, warnings.is_empty()) {
+            // A rough file to print doesn't change the numbers, which are the ones of the shape.
+            tone: match (collides, warnings.iter().all(|w| w.key == "solid_files")) {
                 (true, _) => Tone::Fails,
                 (_, true) => Tone::Holds,
                 _ => Tone::Unknown,
@@ -379,7 +380,7 @@ mod tests {
         let a = SolidPack.run(&plate()).unwrap_or_else(|r| panic!("{}", r.error));
         let volume = (60.0 * 8.0 * 40.0 - std::f64::consts::PI * 25.0 * 8.0) / 1000.0;
         let got = a.result["volume"]["value"].as_f64().unwrap();
-        assert!((got / volume - 1.0).abs() < 0.03, "{got}, expected {volume}");
+        assert!((got / volume - 1.0).abs() < 0.001, "{got}, expected {volume}");
         assert_eq!(a.view.tone, Tone::Holds, "{:?}", a.view.warnings);
         assert_eq!(a.view.media.iter().map(|m| m.label).collect::<Vec<_>>(), ["solid_views", "stl", "glb"]);
         let fields: Vec<_> = a.view.fields.iter().map(|f| (f.of.as_str(), f.path.as_str())).collect();
@@ -403,7 +404,7 @@ mod tests {
         let plate = built(PLATE);
         let mass = (60.0 * 8.0 * 40.0 - std::f64::consts::PI * 25.0 * 8.0) / 1000.0 * 1.24;
         let got = plate.result["mass"]["value"].as_f64().unwrap();
-        assert!((got / mass - 1.0).abs() < 0.03, "{got}, expected {mass}");
+        assert!((got / mass - 1.0).abs() < 0.001, "{got}, expected {mass}");
         assert_eq!(plate.view.fields[3].path, "/root/children/1/diameter");
         assert_eq!(built(PIN).view.verdict, "solid");
     }
@@ -414,7 +415,16 @@ mod tests {
             {"op": "box", "size": [100, 5, 80]}, {"op": "box", "size": [80, 5, 60]}]}});
         let a = SolidPack.run(&frame).unwrap_or_else(|r| panic!("{}", r.error));
         let got = a.result["volume"]["value"].as_f64().unwrap();
-        assert!((got / 16.0 - 1.0).abs() < 0.05, "{got}");
+        assert!((got / 16.0 - 1.0).abs() < 0.001, "{got}");
+    }
+
+    #[test]
+    fn a_hole_that_misses_the_piece_is_told() {
+        let missed = json!({"op": "solid", "material": "pla", "root": {"op": "subtract", "children": [
+            {"op": "box", "size": [60, 8, 40]}, {"op": "cylinder", "diameter": 10, "height": 20, "translate": [48, 0, 0]}]}});
+        let a = SolidPack.run(&missed).unwrap_or_else(|r| panic!("{}", r.error));
+        assert!(a.result["warnings"].to_string().contains("removes nothing"), "{}", a.result);
+        assert_eq!(a.view.tone, Tone::Unknown);
     }
 
     #[test]

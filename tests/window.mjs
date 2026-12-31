@@ -303,11 +303,11 @@ try {
   await answered("the piece");
   await until("the views", "document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(text, /Mass\. Measured on its mesh/);
+  assert.match(text, /Mass\. Measured on its exact shape/);
   const grams = async () => Number((await sheet()).match(/Mass\s+([\d.]+) g/)[1]);
   const heavy = await grams();
   const expected = (60 * 40 - Math.PI * (25 + 4 * 4)) * 8 * 2.7e-3;
-  assert.ok(Math.abs(heavy / expected - 1) < 0.03, `${heavy} g, and the formula says ${expected}`);
+  assert.ok(Math.abs(heavy / expected - 1) < 0.002, `${heavy} g, and the formula says ${expected}`);
   await look("11-solid");
   await type(".step.short input", "30");
   await until("the lighter piece", `Number(document.querySelector('#main').innerText.match(/Mass\\s+([\\d.]+) g/)?.[1]) < ${heavy * 0.6}`);

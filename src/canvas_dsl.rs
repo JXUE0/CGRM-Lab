@@ -58,6 +58,8 @@ pub struct CanvasRender {
     pub sha256: String,
     pub render_ms: f64,
     pub code_bytes: usize,
+    /// What the picture can't tell: colors out of range, values that were made up, a program that draws nothing.
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -66,6 +68,9 @@ pub struct CompiledCanvas {
     slot_names: HashMap<String, usize>,
     num_slots: usize,
     uses_alpha: bool,
+    /// The program sets r, g and b. Without them its last value is a grey.
+    uses_color: bool,
+    uses_equal: bool,
     pub code_bytes: usize,
 }
 
@@ -155,30 +160,67 @@ enum Tok {
     Eof,
 }
 
-fn strip_comments(src: &str) -> String {
+/// Takes the comments away, unless one would take a part of the drawing with it.
+fn strip_comments(src: &str, known: &HashSet<String>) -> Result<String, String> {
     let mut out = String::with_capacity(src.len());
+    let mut names: Option<HashSet<String>> = None;
     for line in src.lines() {
-        let mut cut = line.len();
-        let bytes = line.as_bytes();
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'#' || (bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/') {
-                cut = i;
-                break;
-            }
-            i += 1;
+        let Some(at) = [line.find('#'), line.find("//")].into_iter().flatten().min() else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let (kept, mark) = (&line[..at], if line[at..].starts_with('#') { "#" } else { "//" });
+        let comment = &line[at + mark.len()..];
+        let first = comment.split(';').next().unwrap_or("").trim_end();
+        let after_value = !kept.trim().is_empty() && !kept.trim_end().ends_with(';');
+        if mark == "//" && after_value && is_value(first, names.get_or_insert_with(|| names_of(src, known))) {
+            return Err(format!(
+                "'//{first}' starts a comment here, and there is no integer division: write floor(a / b). Put comments on a line of their own, with #."
+            ));
         }
-        out.push_str(&line[..cut]);
+        if let Some(hidden) = comment.split(';').skip(1).find(|s| assigned_name(s).is_some()) {
+            return Err(format!(
+                "The comment '{mark}{first}' runs to the end of the line and hides '{}'. Put it on a line of its own, or take it out.",
+                hidden.trim()
+            ));
+        }
+        out.push_str(kept);
         out.push('\n');
     }
-    out
+    Ok(out)
 }
 
-fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
+/// The name of `name = ...`, when a piece of the program is that.
+fn assigned_name(piece: &str) -> Option<&str> {
+    let piece = piece.trim_start();
+    let end = piece.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(piece.len());
+    let (name, rest) = piece.split_at(end);
+    let rest = rest.trim_start();
+    let starts_well = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_');
+    (starts_well && rest.starts_with('=') && !rest.starts_with("==")).then_some(name)
+}
+
+fn names_of(src: &str, known: &HashSet<String>) -> HashSet<String> {
+    let own = src.split([';', '\n', ',']).filter_map(assigned_name);
+    own.chain(["x", "y", "aspect", "pi", "tau", "e"]).map(str::to_ascii_lowercase).chain(known.iter().map(|k| k.to_ascii_lowercase())).collect()
+}
+
+/// `0.1` and `(a + b)` are what a division takes. `warm light` is a comment.
+fn is_value(text: &str, names: &HashSet<String>) -> bool {
+    let Ok(toks) = lex(text) else { return false };
+    let mut parser = Parser::new(toks, names.clone());
+    matches!(parser.parse_all().as_deref(), Ok([Stmt { target: None, .. }]))
+}
+
+fn tokenize(src: &str, known: &HashSet<String>) -> Result<Vec<Tok>, String> {
     if src.len() > MAX_CODE_LEN {
         return Err(format!("Canvas DSL exceeds {MAX_CODE_LEN} bytes."));
     }
-    let cleaned = strip_comments(src);
+    lex(&strip_comments(src, known)?)
+}
+
+fn lex(cleaned: &str) -> Result<Vec<Tok>, String> {
     let chars: Vec<char> = cleaned.chars().collect();
     let n = chars.len();
     let mut i = 0;
@@ -266,6 +308,8 @@ struct Parser {
     next_slot: usize,
     /// Values that come from the engine, where `M` and `m` are two names.
     known: HashSet<String>,
+    /// The names that the program has given a value so far, with their first spelling.
+    assigned: HashMap<String, String>,
 }
 
 impl Parser {
@@ -293,6 +337,7 @@ impl Parser {
             slots,
             next_slot: 7,
             known,
+            assigned: HashMap::new(),
         }
     }
 
@@ -313,6 +358,55 @@ impl Parser {
         self.next_slot += 1;
         self.slots.insert(key, idx);
         Ok(idx)
+    }
+
+    /// A name that is read. One with no value yet was a 0, and the drawing came out without that part.
+    fn read(&mut self, name: &str) -> Result<Expr, String> {
+        let key = self.key(name);
+        let from_engine = || self.known.contains(name) || self.known.iter().filter(|k| k.eq_ignore_ascii_case(name)).count() == 1;
+        // `tau` as a time constant, or `e` as a charge, is the value that it was given.
+        if self.assigned.contains_key(&key) || matches!(key.as_str(), "x" | "y" | "aspect") || from_engine() {
+            return Ok(Expr::Var(self.slot_for(name)?));
+        }
+        match key.as_str() {
+            "pi" => Ok(Expr::Num(std::f64::consts::PI)),
+            "tau" => Ok(Expr::Num(std::f64::consts::TAU)),
+            "e" => Ok(Expr::Num(std::f64::consts::E)),
+            _ => {
+                let mut there: Vec<&str> = self.assigned.values().map(String::as_str).chain(self.known.iter().map(String::as_str)).collect();
+                there.sort_unstable();
+                there.dedup();
+                there.truncate(16);
+                let there = if there.is_empty() { String::new() } else { format!(" So far there are {}.", there.join(", ")) };
+                Err(format!("'{name}' has no value yet. Write {name} = ... before you use it, or calculate it before the drawing.{there}"))
+            }
+        }
+    }
+
+    fn assign(&mut self, name: &str) -> Result<usize, String> {
+        let slot = self.slot_for(name)?;
+        let first = self.assigned.entry(self.key(name)).or_insert_with(|| name.to_string());
+        if first != name {
+            return Err(format!("'{first}' and '{name}' are one name here, because capitals make no difference. Rename one: r, g, b and alpha are the color."));
+        }
+        Ok(slot)
+    }
+
+    /// A color with a part missing was filled with whatever the program calculated last.
+    fn check_colors(&self) -> Result<bool, String> {
+        let set: Vec<&String> = ["r", "g", "b"].iter().filter_map(|c| self.assigned.get(*c)).collect();
+        let missing: Vec<&str> = ["r", "g", "b"].into_iter().filter(|c| !self.assigned.contains_key(*c)).collect();
+        if !missing.is_empty() && (!set.is_empty() || self.assigned.contains_key("alpha")) {
+            return Err(format!(
+                "A color needs r, g and b. Still without a value: {}. Make them with what you calculated, or 0. If r is a radius, call it rad.",
+                missing.join(", ")
+            ));
+        }
+        let capital = |name: &String| name.starts_with(|c: char| c.is_ascii_uppercase());
+        if set.iter().any(|n| capital(n)) && !set.iter().all(|n| capital(n)) {
+            return Err("R, G and B are the same as r, g and b, the color. Give other names to a radius or a constant.".into());
+        }
+        Ok(missing.is_empty())
     }
 
     fn peek(&self, offset: usize) -> &Tok {
@@ -390,12 +484,8 @@ impl Parser {
             if op == "=" {
                 self.eat();
                 self.eat();
-                let slot = self.slot_for(&name)?;
                 let expr = self.parse_ternary()?;
-                return Ok(Stmt {
-                    target: Some(slot),
-                    expr,
-                });
+                return Ok(Stmt { target: Some(self.assign(&name)?), expr });
             }
         }
         Ok(Stmt {
@@ -436,17 +526,34 @@ impl Parser {
     }
 
     fn parse_and(&mut self) -> Result<Expr, String> {
-        let mut node = self.parse_cmp()?;
+        let mut node = self.parse_not()?;
         while matches!(self.peek(0), Tok::Kw(k) if k == "and") {
             self.eat();
-            let rhs = self.parse_cmp()?;
+            let rhs = self.parse_not()?;
             node = Expr::Bin(BinOp::And, Box::new(node), Box::new(rhs));
         }
         Ok(node)
     }
 
+    /// As in Python, `not rad < 0.5` denies the whole comparison.
+    fn parse_not(&mut self) -> Result<Expr, String> {
+        if !matches!(self.peek(0), Tok::Kw(k) if k == "not") {
+            return self.parse_cmp();
+        }
+        self.eat();
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err(format!("Canvas nesting depth limit ({MAX_DEPTH}) exceeded."));
+        }
+        let denied = self.parse_not()?;
+        self.depth -= 1;
+        Ok(Expr::Un(UnOp::Not, Box::new(denied)))
+    }
+
+    /// As in Python, `0.3 < rad < 0.5` is `0.3 < rad and rad < 0.5`.
     fn parse_cmp(&mut self) -> Result<Expr, String> {
-        let mut node = self.parse_add()?;
+        let mut left = self.parse_add()?;
+        let mut node: Option<Expr> = None;
         loop {
             let op = match self.peek(0) {
                 Tok::Op(s) if s == "==" => BinOp::Eq,
@@ -458,10 +565,15 @@ impl Parser {
                 _ => break,
             };
             self.eat();
-            let rhs = self.parse_add()?;
-            node = Expr::Bin(op, Box::new(node), Box::new(rhs));
+            let right = self.parse_add()?;
+            let step = Expr::Bin(op, Box::new(left), Box::new(right.clone()));
+            node = Some(match node {
+                None => step,
+                Some(before) => Expr::Bin(BinOp::And, Box::new(before), Box::new(step)),
+            });
+            left = right;
         }
-        Ok(node)
+        Ok(node.unwrap_or(left))
     }
 
     fn parse_add(&mut self) -> Result<Expr, String> {
@@ -509,10 +621,6 @@ impl Parser {
             Tok::Op(s) if s == "+" => {
                 self.eat();
                 self.parse_unary()
-            }
-            Tok::Kw(k) if k == "not" => {
-                self.eat();
-                Ok(Expr::Un(UnOp::Not, Box::new(self.parse_unary()?)))
             }
             _ => self.parse_pow(),
         };
@@ -562,12 +670,7 @@ impl Parser {
                         self.expect_op(")")?;
                         return self.build_call(&low, args);
                     }
-                    match self.key(&name).as_str() {
-                        "pi" => Ok(Expr::Num(std::f64::consts::PI)),
-                        "tau" => Ok(Expr::Num(std::f64::consts::TAU)),
-                        "e" => Ok(Expr::Num(std::f64::consts::E)),
-                        _ => Ok(Expr::Var(self.slot_for(&name)?)),
-                    }
+                    self.read(&name)
                 }
                 other => Err(format!("Unexpected token {other:?} in canvas DSL.")),
             }
@@ -735,23 +838,37 @@ fn smoothstep_f64(e0: f64, e1: f64, x: f64) -> f64 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// What happened in a pixel that its color alone does not tell.
+const ODD_ROOT: u8 = 1;
+const ODD_LOG: u8 = 2;
+const ODD_CLAMP: u8 = 4;
+const ODD_VALUE: u8 = 8;
+const MET_EQUAL: u8 = 16;
+
 #[inline]
-fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
+fn eval_expr(expr: &Expr, env: &[f64], odd: &mut u8) -> f64 {
     match expr {
         Expr::Num(v) => *v,
         Expr::Var(slot) => env[*slot],
         Expr::Un(op, a) => {
-            let v = eval_expr(a, env);
+            let v = eval_expr(a, env, odd);
             match op {
                 UnOp::Neg => -v,
                 UnOp::Not => if v == 0.0 { 1.0 } else { 0.0 },
                 UnOp::Abs => v.abs(),
-                UnOp::Sqrt => v.max(0.0).sqrt(),
+                UnOp::Sqrt => {
+                    // A hair below 0 is rounding.
+                    *odd |= if v < -1e-9 { ODD_ROOT } else { 0 };
+                    v.max(0.0).sqrt()
+                }
                 UnOp::Sin => v.sin(),
                 UnOp::Cos => v.cos(),
                 UnOp::Tan => v.tan(),
                 UnOp::Exp => v.clamp(-80.0, 80.0).exp(),
-                UnOp::Log => v.max(1e-15).ln(),
+                UnOp::Log => {
+                    *odd |= if v <= 0.0 { ODD_LOG } else { 0 };
+                    v.max(1e-15).ln()
+                }
                 UnOp::Inv => 1.0 / if v == 0.0 { 1e-15 } else { v },
                 UnOp::Floor => v.floor(),
                 UnOp::Ceil => v.ceil(),
@@ -761,8 +878,8 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             }
         }
         Expr::Bin(op, a, b) => {
-            let av = eval_expr(a, env);
-            let bv = eval_expr(b, env);
+            let av = eval_expr(a, env, odd);
+            let bv = eval_expr(b, env, odd);
             match op {
                 BinOp::Add => av + bv,
                 BinOp::Sub => av - bv,
@@ -776,6 +893,7 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
                     if bv.trunc() == bv {
                         av.powf(bv)
                     } else {
+                        *odd |= if av < -1e-9 { ODD_ROOT } else { 0 };
                         av.max(0.0).powf(bv)
                     }
                 }
@@ -783,7 +901,11 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
                 BinOp::Gt => if av > bv { 1.0 } else { 0.0 },
                 BinOp::Le => if av <= bv { 1.0 } else { 0.0 },
                 BinOp::Ge => if av >= bv { 1.0 } else { 0.0 },
-                BinOp::Eq => if (av - bv).abs() <= 1e-9 { 1.0 } else { 0.0 },
+                BinOp::Eq => {
+                    let met = (av - bv).abs() <= 1e-9;
+                    *odd |= if met { MET_EQUAL } else { 0 };
+                    f64::from(u8::from(met))
+                }
                 BinOp::Ne => if (av - bv).abs() > 1e-9 { 1.0 } else { 0.0 },
                 BinOp::And => if av != 0.0 && bv != 0.0 { 1.0 } else { 0.0 },
                 BinOp::Or => if av != 0.0 || bv != 0.0 { 1.0 } else { 0.0 },
@@ -798,93 +920,94 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
         }
         Expr::Ter(op, a, b, c) => match op {
             TerOp::Cond => {
-                if eval_expr(a, env) != 0.0 {
-                    eval_expr(b, env)
+                if eval_expr(a, env, odd) != 0.0 {
+                    eval_expr(b, env, odd)
                 } else {
-                    eval_expr(c, env)
+                    eval_expr(c, env, odd)
                 }
             }
             TerOp::Clamp => {
-                let av = eval_expr(a, env);
-                let lo = eval_expr(b, env);
-                let hi = eval_expr(c, env);
+                let av = eval_expr(a, env, odd);
+                let lo = eval_expr(b, env, odd);
+                let hi = eval_expr(c, env, odd);
+                *odd |= if lo > hi { ODD_CLAMP } else { 0 };
                 av.max(lo).min(hi)
             }
             TerOp::Mix => {
-                let av = eval_expr(a, env);
-                let bv = eval_expr(b, env);
-                let tv = eval_expr(c, env);
+                let av = eval_expr(a, env, odd);
+                let bv = eval_expr(b, env, odd);
+                let tv = eval_expr(c, env, odd);
                 av * (1.0 - tv) + bv * tv
             }
             TerOp::Smoothstep => {
-                let e0 = eval_expr(a, env);
-                let e1 = eval_expr(b, env);
-                let xv = eval_expr(c, env);
+                let e0 = eval_expr(a, env, odd);
+                let e1 = eval_expr(b, env, odd);
+                let xv = eval_expr(c, env, odd);
                 smoothstep_f64(e0, e1, xv)
             }
         },
         Expr::Circle(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let cx = eval_expr(&args[2], env);
-            let cy = eval_expr(&args[3], env);
-            let rad = eval_expr(&args[4], env).abs();
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let cx = eval_expr(&args[2], env, odd);
+            let cy = eval_expr(&args[3], env, odd);
+            let rad = eval_expr(&args[4], env, odd).abs();
             let d = (x - cx).hypot(y - cy);
             smoothstep_f64(rad + 0.012, (rad - 0.004).max(0.0), d)
         }
         Expr::Ring(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let cx = eval_expr(&args[2], env);
-            let cy = eval_expr(&args[3], env);
-            let rad = eval_expr(&args[4], env).abs();
-            let w = eval_expr(&args[5], env).abs().max(0.002);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let cx = eval_expr(&args[2], env, odd);
+            let cy = eval_expr(&args[3], env, odd);
+            let rad = eval_expr(&args[4], env, odd).abs();
+            let w = eval_expr(&args[5], env, odd).abs().max(0.002);
             let d = ((x - cx).hypot(y - cy) - rad).abs();
             (-((d / w) * (d / w)).min(80.0)).exp()
         }
         Expr::Rect(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let cx = eval_expr(&args[2], env);
-            let cy = eval_expr(&args[3], env);
-            let hw = eval_expr(&args[4], env).abs();
-            let hh = eval_expr(&args[5], env).abs();
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let cx = eval_expr(&args[2], env, odd);
+            let cy = eval_expr(&args[3], env, odd);
+            let hw = eval_expr(&args[4], env, odd).abs();
+            let hh = eval_expr(&args[5], env, odd).abs();
             let dx = (x - cx).abs() - hw;
             let dy = (y - cy).abs() - hh;
             let sd = dx.max(dy);
             smoothstep_f64(0.012, -0.004, sd)
         }
         Expr::Line(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let x1 = eval_expr(&args[2], env);
-            let y1 = eval_expr(&args[3], env);
-            let x2 = eval_expr(&args[4], env);
-            let y2 = eval_expr(&args[5], env);
-            let hw = eval_expr(&args[6], env).abs().max(0.002);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let x1 = eval_expr(&args[2], env, odd);
+            let y1 = eval_expr(&args[3], env, odd);
+            let x2 = eval_expr(&args[4], env, odd);
+            let y2 = eval_expr(&args[5], env, odd);
+            let hw = eval_expr(&args[6], env, odd).abs().max(0.002);
             let d = seg_dist(x, y, x1, y1, x2, y2);
             smoothstep_f64(hw + 0.008, (hw - 0.004).max(0.0), d)
         }
         Expr::Ellipse(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let cx = eval_expr(&args[2], env);
-            let cy = eval_expr(&args[3], env);
-            let rx = eval_expr(&args[4], env).abs().max(1e-4);
-            let ry = eval_expr(&args[5], env).abs().max(1e-4);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let cx = eval_expr(&args[2], env, odd);
+            let cy = eval_expr(&args[3], env, odd);
+            let rx = eval_expr(&args[4], env, odd).abs().max(1e-4);
+            let ry = eval_expr(&args[5], env, odd).abs().max(1e-4);
             let nx = (x - cx) / rx;
             let ny = (y - cy) / ry;
             let d = (nx.hypot(ny) - 1.0) * rx.min(ry);
             smoothstep_f64(0.012, -0.004, d)
         }
         Expr::Arrow(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let x1 = eval_expr(&args[2], env);
-            let y1 = eval_expr(&args[3], env);
-            let x2 = eval_expr(&args[4], env);
-            let y2 = eval_expr(&args[5], env);
-            let hw = eval_expr(&args[6], env).abs().max(0.002);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let x1 = eval_expr(&args[2], env, odd);
+            let y1 = eval_expr(&args[3], env, odd);
+            let x2 = eval_expr(&args[4], env, odd);
+            let y2 = eval_expr(&args[5], env, odd);
+            let hw = eval_expr(&args[6], env, odd).abs().max(0.002);
             let dx = x2 - x1;
             let dy = y2 - y1;
             let len = dx.hypot(dy).max(1e-6);
@@ -902,30 +1025,30 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
             shaft.max(head)
         }
         Expr::Tri(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let x1 = eval_expr(&args[2], env);
-            let y1 = eval_expr(&args[3], env);
-            let x2 = eval_expr(&args[4], env);
-            let y2 = eval_expr(&args[5], env);
-            let x3 = eval_expr(&args[6], env);
-            let y3 = eval_expr(&args[7], env);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let x1 = eval_expr(&args[2], env, odd);
+            let y1 = eval_expr(&args[3], env, odd);
+            let x2 = eval_expr(&args[4], env, odd);
+            let y2 = eval_expr(&args[5], env, odd);
+            let x3 = eval_expr(&args[6], env, odd);
+            let y3 = eval_expr(&args[7], env, odd);
             tri_mask(x, y, x1, y1, x2, y2, x3, y3)
         }
         Expr::Grid(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let step = eval_expr(&args[2], env).abs().max(0.02);
-            let w = eval_expr(&args[3], env).abs().max(0.002);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let step = eval_expr(&args[2], env, odd).abs().max(0.02);
+            let w = eval_expr(&args[3], env, odd).abs().max(0.002);
             let gx = ((x / step + 0.5).fract().abs() - 0.5).abs() * step;
             let gy = ((y / step + 0.5).fract().abs() - 0.5).abs() * step;
             let d = gx.min(gy);
             smoothstep_f64(w + 0.005, (w - 0.002).max(0.0), d)
         }
         Expr::Axes(args) => {
-            let x = eval_expr(&args[0], env);
-            let y = eval_expr(&args[1], env);
-            let w = eval_expr(&args[2], env).abs().max(0.002);
+            let x = eval_expr(&args[0], env, odd);
+            let y = eval_expr(&args[1], env, odd);
+            let w = eval_expr(&args[2], env, odd).abs().max(0.002);
             let ax = smoothstep_f64(w + 0.006, (w - 0.002).max(0.0), x.abs().min(y.abs()));
             let tx = (((x / 0.25) + 0.5).fract().abs() - 0.5).abs() * 0.25;
             let ty = (((y / 0.25) + 0.5).fract().abs() - 0.5).abs() * 0.25;
@@ -946,7 +1069,7 @@ fn eval_expr(expr: &Expr, env: &[f64]) -> f64 {
 
 #[inline]
 fn to_u8(v: f64) -> u8 {
-    if !v.is_finite() {
+    if v.is_nan() {
         return 0;
     }
     (v.clamp(0.0, 1.0) * 255.0 + 0.5).floor() as u8
@@ -962,15 +1085,19 @@ fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanva
     if trimmed.is_empty() {
         return Err("Canvas DSL is empty.".into());
     }
-    let toks = tokenize(trimmed)?;
+    let toks = tokenize(trimmed, &known)?;
+    let uses_equal = toks.iter().any(|t| matches!(t, Tok::Op(op) if op == "=="));
     let mut parser = Parser::new(toks, known);
     let stmts = parser.parse_all()?;
     let uses_alpha = stmts.iter().any(|s| s.target == Some(SLOT_A));
+    let uses_color = parser.check_colors()?;
     Ok(CompiledCanvas {
         stmts,
         slot_names: parser.slots,
         num_slots: parser.next_slot,
         uses_alpha,
+        uses_color,
+        uses_equal,
         code_bytes: trimmed.len(),
     })
 }
@@ -989,66 +1116,60 @@ fn render_canvas_inner(
 
     let mut base_env = vec![0.0_f64; compiled.num_slots];
     base_env[SLOT_ASPECT] = aspect;
-    base_env[SLOT_R] = f64::NAN;
-    base_env[SLOT_G] = f64::NAN;
-    base_env[SLOT_B] = f64::NAN;
-    base_env[SLOT_A] = f64::NAN;
     for (k, &v) in extra_vars {
         // A name typed in the wrong case still works when only one value could be meant.
         let only = extra_vars.keys().filter(|other| other.eq_ignore_ascii_case(k)).count() == 1;
         let slot = compiled.slot_names.get(k);
         if let Some(&slot) = slot.or_else(|| compiled.slot_names.get(&k.to_ascii_lowercase()).filter(|_| only)) {
-            if slot >= 7 && v.is_finite() {
+            // x, y and aspect are the place of the pixel. A radius r is there until the program sets the red.
+            if slot >= SLOT_R && v.is_finite() {
                 base_env[slot] = v;
             }
         }
     }
 
-    let rows: Vec<(Vec<u8>, Vec<u8>)> = (0..h)
+    let rows: Vec<(Vec<u8>, Vec<u8>, Seen)> = (0..h)
         .into_par_iter()
         .map(|py| {
             let mut env = base_env.clone();
             let y = -1.0 + (2.0 * py as f64) / ((h - 1) as f64);
-            env[SLOT_Y] = y;
             let mut row_rgba = Vec::with_capacity(w * 4);
             let mut row_rgb = Vec::with_capacity(w * 3);
+            let mut seen = Seen::default();
             for px in 0..w {
+                // `L = L / 2` starts from the same L in every pixel.
+                env.copy_from_slice(&base_env);
                 env[SLOT_X] = -aspect + (2.0 * aspect * px as f64) / ((w - 1) as f64);
-                env[SLOT_R] = f64::NAN;
-                env[SLOT_G] = f64::NAN;
-                env[SLOT_B] = f64::NAN;
-                env[SLOT_A] = f64::NAN;
+                env[SLOT_Y] = y;
                 let mut last = 0.0;
+                let mut odd = 0;
                 for stmt in &compiled.stmts {
-                    last = eval_expr(&stmt.expr, &env);
+                    last = eval_expr(&stmt.expr, &env, &mut odd);
                     if let Some(slot) = stmt.target {
                         env[slot] = last;
                     }
                 }
-                let rv = if env[SLOT_R].is_finite() { env[SLOT_R] } else { last };
-                let gv = if env[SLOT_G].is_finite() { env[SLOT_G] } else { last };
-                let bv = if env[SLOT_B].is_finite() { env[SLOT_B] } else { last };
-                let a8 = if compiled.uses_alpha && env[SLOT_A].is_finite() {
-                    to_u8(env[SLOT_A])
-                } else {
-                    255
-                };
-                let r8 = to_u8(rv);
-                let g8 = to_u8(gv);
-                let b8 = to_u8(bv);
-                row_rgba.extend_from_slice(&[r8, g8, b8, a8]);
+                let color = if compiled.uses_color { [env[SLOT_R], env[SLOT_G], env[SLOT_B]] } else { [last; 3] };
+                let alpha = if compiled.uses_alpha { env[SLOT_A] } else { 1.0 };
+                odd |= if color.iter().chain([&alpha]).any(|v| v.is_nan()) { ODD_VALUE } else { 0 };
+                seen.pixel(odd, color, alpha);
+                let [r8, g8, b8] = color.map(to_u8);
+                row_rgba.extend_from_slice(&[r8, g8, b8, to_u8(alpha)]);
                 row_rgb.extend_from_slice(&[r8, g8, b8]);
             }
-            (row_rgba, row_rgb)
+            (row_rgba, row_rgb, seen)
         })
         .collect();
 
     let mut rgba = Vec::with_capacity(w * h * 4);
     let mut rgb = Vec::with_capacity(w * h * 3);
-    for (r4, r3) in rows {
+    let mut seen = Seen::default();
+    for (r4, r3, row) in rows {
         rgba.extend_from_slice(&r4);
         rgb.extend_from_slice(&r3);
+        seen.add(&row);
     }
+    let warnings = warnings_of(compiled, &seen, &rgba, labels.is_empty());
 
     if !labels.is_empty() {
         stamp_labels(&mut rgba, &mut rgb, w, h, aspect, labels, compiled.uses_alpha);
@@ -1073,7 +1194,76 @@ fn render_canvas_inner(
         sha256,
         render_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
         code_bytes: compiled.code_bytes,
+        warnings,
     }
+}
+
+/// Pixels of each kind, for the warnings.
+#[derive(Default)]
+struct Seen {
+    root: usize,
+    log: usize,
+    clamp: usize,
+    no_value: usize,
+    equal: usize,
+    highest: f64,
+    visible: usize,
+}
+
+impl Seen {
+    fn pixel(&mut self, odd: u8, color: [f64; 3], alpha: f64) {
+        let marks = [ODD_ROOT, ODD_LOG, ODD_CLAMP, ODD_VALUE, MET_EQUAL].map(|mark| usize::from(odd & mark != 0));
+        for (n, mark) in [&mut self.root, &mut self.log, &mut self.clamp, &mut self.no_value, &mut self.equal].into_iter().zip(marks) {
+            *n += mark;
+        }
+        self.highest = color.into_iter().fold(self.highest, f64::max);
+        self.visible += usize::from(to_u8(alpha) > 0);
+    }
+
+    fn add(&mut self, row: &Seen) {
+        self.root += row.root;
+        self.log += row.log;
+        self.clamp += row.clamp;
+        self.no_value += row.no_value;
+        self.equal += row.equal;
+        self.highest = self.highest.max(row.highest);
+        self.visible += row.visible;
+    }
+}
+
+fn warnings_of(compiled: &CompiledCanvas, seen: &Seen, rgba: &[u8], bare: bool) -> Vec<String> {
+    let pixels = rgba.len() / 4;
+    let share = |n: usize| format!("{:.0}%", (100.0 * n as f64 / pixels as f64).max(1.0));
+    let many = |n: usize| n * 100 > pixels;
+    let mut out = Vec::new();
+    if seen.no_value > 0 {
+        out.push(format!("The color is not a number in {} of the picture, drawn as 0.", share(seen.no_value)));
+    }
+    if seen.highest > 3.0 {
+        out.push(format!("Colors go from 0 to 1, and this program goes up to {:.3}. All above 1 is drawn as 1.", seen.highest));
+    }
+    if compiled.uses_equal && seen.equal * 500 < pixels {
+        out.push("An == is true in almost no pixel, because x and y move in steps. For a line use a width, as in abs(y) < 0.01.".into());
+    }
+    if many(seen.root) {
+        out.push(format!("The root of a negative number was taken as 0 in {} of the picture.", share(seen.root)));
+    }
+    if many(seen.log) {
+        out.push(format!("The log of 0 or less was taken as log(1e-15) in {} of the picture.", share(seen.log)));
+    }
+    if seen.clamp > 0 {
+        out.push("A clamp has its lower limit above the upper one. The order is clamp(value, low, high).".into());
+    }
+    let unused = compiled.stmts.iter().enumerate().position(|(i, s)| s.target.is_none() && (compiled.uses_color || i + 1 < compiled.stmts.len()));
+    if let Some(i) = unused {
+        out.push(format!("Statement {} has no name, so its value is not used. Write name = value.", i + 1));
+    }
+    if seen.visible == 0 {
+        out.push("alpha is 0 everywhere: nothing can be seen.".into());
+    } else if bare && rgba.chunks_exact(4).all(|p| p == &rgba[..4]) {
+        out.push(format!("The whole picture has one color, #{:02X}{:02X}{:02X}.", rgba[0], rgba[1], rgba[2]));
+    }
+    out
 }
 
 pub fn render_canvas_with_labels(
@@ -1656,5 +1846,73 @@ mod tests {
         assert_eq!(set.rgba[..4], [255, 255, 0, 128]);
         let angle = render_canvas_code("a=atan2(y,x); v=0.5+0.5*sin(6*a); r=v; g=v; b=v", 32, 32, &HashMap::new()).unwrap();
         assert!(!angle.has_alpha && angle.rgba.chunks_exact(4).all(|px| px[3] == 255));
+    }
+
+    fn drawn(code: &str) -> CanvasRender {
+        render_canvas_code(code, 65, 65, &HashMap::new()).unwrap_or_else(|e| panic!("{code}: {e}"))
+    }
+
+    fn refused(code: &str) -> String {
+        render_canvas_code(code, 65, 65, &HashMap::new()).map(|r| r.sha256).expect_err(code)
+    }
+
+    #[test]
+    fn a_program_is_read_as_it_is_written() {
+        let rad = "rad = sqrt(x**2 + y**2); ";
+        let grey = "; r = v; g = v; b = v";
+        for (code, same) in [
+            ("v = 0.3 < rad < 0.5", "v = (0.3 < rad) and (rad < 0.5)"),
+            ("v = not rad < 0.5", "v = rad >= 0.5"),
+            ("v = not (rad < 0.5) and x > 0", "v = (rad >= 0.5) and (x > 0)"),
+            ("tau = 0.3; v = exp(-(x + 1) / tau)", "t0 = 0.3; v = exp(-(x + 1) / t0)"),
+            ("v = 0.5 * (rad < 0.5) // half as bright", "v = 0.5 * (rad < 0.5)"),
+            ("v = rad; // warm\nv = v * 0.5", "v = rad * 0.5"),
+        ] {
+            assert_eq!(drawn(&format!("{rad}{code}\n{grey}")).rgb, drawn(&format!("{rad}{same}{grey}")).rgb, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_program_that_would_draw_another_thing_is_refused() {
+        for (code, says) in [
+            ("v = 0.25 * (x + 1) // 0.1; r = v; g = v; b = v", "floor"),
+            ("r = 0.8; g = 0.2; # warm; b = 0.1", "hides 'b = 0.1'"),
+            ("R = 0.5; v = x**2 + y**2 < R**2; r = v; g = 0.2; b = R", "one name"),
+            ("R = 0.5; v = x**2 + y**2 < R**2; g = v; b = R", "Give other names"),
+            ("rad = hypot(x, y); r = rad < 0.5", "without a value: g, b."),
+            ("r = 0.1; g = 0.8; blue = 0.1", "without a value: b."),
+            ("rad = hypot(x, y); alpha = rad < 0.5", "call it rad"),
+            ("r = glow; glow = 1; g = 0; b = 0", "'glow' has no value yet"),
+            ("r = r + 0.1; g = 0; b = 0", "'r' has no value yet"),
+        ] {
+            assert!(refused(code).contains(says), "{code}: {}", refused(code));
+        }
+    }
+
+    #[test]
+    fn what_the_picture_does_not_tell_is_a_warning() {
+        for (code, says) in [
+            ("m = hypot(x, y) < 0.5; r = 220 * m; g = 120 * m; b = 40 * m", "up to 220"),
+            ("v = log(x); r = v; g = v; b = 0", "log of 0"),
+            ("v = sqrt(x); r = v; g = v; b = 0", "root of a negative"),
+            ("v = clamp(0, 1, x); r = v; g = v; b = v", "clamp(value, low, high)"),
+            ("r = 1; g = x; b = 1; alpha = 0", "nothing can be seen"),
+            ("v = -1 - x**2; r = v; g = v; b = v", "one color, #000000"),
+            ("v = x == 0.3; r = v; g = v; b = 1", "abs(y) < 0.01"),
+            ("rad = hypot(x, y); exp(-rad); r = 0.1; g = 0.2; b = rad", "Statement 2"),
+            ("v = (1e200 * x)**2 - (1e200 * y)**2; r = v; g = v; b = v", "not a number"),
+        ] {
+            assert!(drawn(code).warnings.iter().any(|w| w.contains(says)), "{code}: {:?}", drawn(code).warnings);
+        }
+        assert!(drawn("c = circle(x,y,0,0,0.4); r = c; g = c; b = 0.2").warnings.is_empty());
+    }
+
+    #[test]
+    fn a_value_of_the_engine_is_the_same_in_every_pixel() {
+        let vars = HashMap::from([("L".to_string(), 0.5), ("tau".to_string(), 0.25), ("r".to_string(), 1.0)]);
+        let of = |code: &str| render_canvas_code(code, 9, 9, &vars).unwrap_or_else(|e| panic!("{code}: {e}"));
+        let half = of("L = L / 2; y = y * 0; r = L; g = tau; b = 0");
+        assert!(half.rgb.chunks_exact(3).all(|p| p == [64, 64, 0]), "{:?}", &half.rgb[..12]);
+        assert_eq!(of("c = r * 0.5; r = c; g = 0; b = 0").rgb[..3], [128, 0, 0], "the radius r, until the red is set");
     }
 }

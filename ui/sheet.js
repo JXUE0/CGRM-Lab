@@ -1,7 +1,7 @@
 // One question of a sheet: what CGRM gave, what the model wrote and the values that the person can change.
 // The text of a model never goes into innerHTML: only createElement and textContent, and KaTeX without trust.
 
-import { known, t } from "./i18n.js";
+import { engineText, known, t } from "./i18n.js";
 import { blocks, inline, markNumbers, numberText, readNumber, resultLines, unitText } from "./text.js";
 
 /** h("p.check", {title}, "text", node) */
@@ -249,12 +249,12 @@ export function turnView(turn, sheet, actions) {
 
   function logicResult(s) {
     return packs.map((i) => s.views[i]).filter(Boolean).flatMap((v) => [
-      v.warnings.length ? section(t("warnings"), null, h("ul.warnings", v.warnings.map((w) => h("li", known(w.key) ? t(w.key) : w.text)))) : null,
+      v.warnings.length ? section(t("warnings"), null, h("ul.warnings", v.warnings.map((w) => h("li", known(w.key) ? t(w.key) : engineText(w.text))))) : null,
       ...mediaOf(v),
       ...v.values.filter((g) => g.items.length).map((g) => section(t(`l_${g.label}`), null,
         ["path", "order", "cycle", "found"].includes(g.label)
           ? h("p.chain", g.items.map(([, x], k) => [k && g.label !== "found" ? h("span.arrow", " → ") : k ? ", " : "", x]).flat())
-          : h(g.label === "measured" ? "table.pairs.measured" : "table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", word(k)) : null, h("td", x === "true" || x === "false" ? t(x) : x))))))),
+          : h(g.label === "measured" ? "table.pairs.measured" : "table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", word(k)) : null, h("td", x === "true" || x === "false" ? t(x) : engineText(x)))))))),
       v.steps.length ? section(t("l_steps"), null, h("ol.steps", v.steps.map((x) => h("li", x.text, x.from.length ? h("small", t("stepFrom", x.from.join(", "))) : null)))) : null,
       v.table?.rows.length ? caseTable(v.table) : null,
     ]).filter(Boolean);
@@ -421,7 +421,8 @@ export function turnView(turn, sheet, actions) {
     if (picture.error) return slots.drawing.replaceChildren(section(t("drawing"), null, h("p.no", picture.error)));
     const save = h("span", h("button.link", { type: "button", onclick: () => actions.saveDrawing(d, 1920) }, t("savePng")), " ",
       h("button.link", { type: "button", onclick: () => actions.saveDrawing(d, 3840) }, t("savePng4k")));
-    slots.drawing.replaceChildren(section(t("drawing"), save, h("div.picture", h("img", { src: picture.data_url, alt: turn.user_prompt }))));
+    slots.drawing.replaceChildren(section(t("drawing"), save, h("div.picture", h("img", { src: picture.data_url, alt: turn.user_prompt })),
+      d.warnings?.length ? h("ul.warnings", d.warnings.map((w) => h("li", engineText(w)))) : null));
   }
 
   function show(s) {

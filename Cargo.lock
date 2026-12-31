@@ -510,7 +510,7 @@ dependencies = [
 [[package]]
 name = "cgrm-3d"
 version = "0.2.0"
-source = "git+https://github.com/Xue-Studios/CGRM-3D.git?rev=e454e2d9446b951e69934cf4e47d67d9b6147990#e454e2d9446b951e69934cf4e47d67d9b6147990"
+source = "git+https://github.com/Xue-Studios/CGRM-3D.git?rev=4e4420d6465fcf5ed7a4b08ccbadbc7e6af50a20#4e4420d6465fcf5ed7a4b08ccbadbc7e6af50a20"
 dependencies = [
  "png 0.17.16",
  "rayon",
@@ -522,7 +522,7 @@ dependencies = [
 [[package]]
 name = "cgrm-audio"
 version = "0.2.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Audio.git?rev=214966435346fcc5b3a4b913f390bad0492798b2#214966435346fcc5b3a4b913f390bad0492798b2"
+source = "git+https://github.com/Xue-Studios/CGRM-Audio.git?rev=155b59a0e7bfa05a039b6a991a221936d88395d8#155b59a0e7bfa05a039b6a991a221936d88395d8"
 dependencies = [
  "png 0.17.16",
  "rayon",
@@ -534,7 +534,7 @@ dependencies = [
 [[package]]
 name = "cgrm-figure"
 version = "0.1.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Canvas.git?rev=ab0152576576c068b716dacd86170e68be0b3f18#ab0152576576c068b716dacd86170e68be0b3f18"
+source = "git+https://github.com/Xue-Studios/CGRM-Canvas.git?rev=0776118629ede37f1be8ff05f110bf2a2750d9d2#0776118629ede37f1be8ff05f110bf2a2750d9d2"
 dependencies = [
  "serde_json",
  "sha2 0.10.9",
@@ -544,7 +544,7 @@ dependencies = [
 [[package]]
 name = "cgrm-inverse"
 version = "0.3.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Inverse.git?rev=0c830d033389417a96490694e628618e307124b7#0c830d033389417a96490694e628618e307124b7"
+source = "git+https://github.com/Xue-Studios/CGRM-Inverse.git?rev=7c02aa950112254bb4cc6955640f0cc90e0ff5d3#7c02aa950112254bb4cc6955640f0cc90e0ff5d3"
 dependencies = [
  "png 0.17.16",
  "rayon",
@@ -578,7 +578,7 @@ dependencies = [
 [[package]]
 name = "cgrm-logic"
 version = "0.2.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=af6a8a529b37cd07bd34ba9c7a9177d27814a282#af6a8a529b37cd07bd34ba9c7a9177d27814a282"
+source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=f43cc7b16894da6b191a3ee587104e32d43eadea#f43cc7b16894da6b191a3ee587104e32d43eadea"
 dependencies = [
  "png 0.17.16",
  "serde",
