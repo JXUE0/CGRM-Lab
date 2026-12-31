@@ -6,6 +6,7 @@ mod audio_pack;
 mod backpack;
 mod canvas_dsl;
 mod check;
+mod commands;
 mod coprocessor;
 mod figure;
 mod format;

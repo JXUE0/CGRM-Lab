@@ -235,6 +235,7 @@ const WORDS = {
   l_size_x: ["length x", "largo x"],
   l_size_y: ["height y", "alto y"],
   l_size_z: ["depth z", "fondo z"],
+  l_diameter: ["diameter", "diámetro"],
   l_radius: ["radius", "radio"],
   l_radius_bottom: ["radius below", "radio de abajo"],
   l_radius_top: ["radius above", "radio de arriba"],

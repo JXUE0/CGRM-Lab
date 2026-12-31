@@ -246,7 +246,8 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
                 toks.push(Tok::Op(c.to_string()));
                 i += 1;
             } else {
-                return Err(format!("Unexpected character '{c}' in canvas DSL."));
+                let words = if matches!(c, '"' | '\'') { " The code draws only shapes: put every text in the 'labels' field of the command." } else { "" };
+                return Err(format!("Unexpected character '{c}' in canvas DSL.{words}"));
             }
         }
         if toks.len() > MAX_TOKENS {

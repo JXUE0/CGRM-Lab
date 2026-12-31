@@ -6,7 +6,7 @@ use std::time::Duration;
 use cgrm_3d::{build_scene, GeometryDiagnostics, Scene3DSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{four, Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
+use crate::backpack::{four, with_numbers, Answer, Backpack, Field, Refusal, Table, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -16,16 +16,25 @@ const WORDS: &[&str] = &[
     "bearing", "rodamiento", "center of mass of", "centro de masa de",
 ];
 
-const GUIDE: &str = r##"Builds a solid in millimeters, with y up, and measures its volume, mass, balance and collisions. One command:
-- one piece: {"op":"solid","title":"Plate","material":"aluminum_6061","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","radius":5,"height":20}]}}
-- several: "parts":[{"name":"base","material":"steel_304","root":{...}},{"name":"shaft","material":"brass","root":{...}}] instead of material and root.
-Shapes: box size [x,y,z] | sphere radius | cylinder radius, height (along y) | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height | hex_prism radius, height | strut from, to, radius
-They take translate [x,y,z] and rotate_deg [x,y,z]. Each is centered on its own middle.
-Operations, with children: union | subtract (the first minus the rest, which must go right through) | intersect | polar_array count, array_radius, axis | linear_array count, step [x,y,z] | mirror axis | shell thickness
-Materials: pla petg abs aluminum_6061 steel_304 titanium_ti64 copper brass carbon_fiber oak_wood glass water silicon
-Use the measures of the question. A hole of diameter 10 has radius 5."##;
+const GUIDE: &str = r##"Builds a solid in millimeters and measures its volume, mass, balance and collisions. The mass and the volume of a solid come from here, NEVER from eval or from a density of yours. One command:
+- one piece: "material" and "root", which is a shape or an operation
+- several that touch, fit or collide: all in the "parts" of ONE command, each with name, material and root. Solids in separate commands never meet.
+Shapes: box size [x,y,z] | sphere diameter | cylinder diameter, height | cone radius_bottom, radius_top, height | torus major_radius, minor_radius | capsule radius, height | hex_prism radius, height | strut from, to, radius
+y is up: the thickness of a plate is the y of its box, and a cylinder stands along y.
+Every shape has its middle at 0,0,0 until it takes translate [x,y,z] or rotate_deg [x,y,z]. A box 60 wide goes from x = -30 to x = 30, so a hole 12 from its edge is at x = 18 or -18.
+Operations, with children: union | subtract (the first minus the rest: make each hole longer than the piece, and for a hollow piece take a smaller one from inside it) | intersect | polar_array count, array_radius, axis | linear_array count, step [x,y,z] | mirror axis
+Materials: pla petg abs aluminum_6061 steel_304 titanium_ti64 copper brass carbon_fiber oak_wood glass water silicon"##;
 
-const USAGE: &str = r#"{"op":"solid","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","radius":5,"height":20}]}}"#;
+const PLATE: (&str, &str) = (
+    "A PLA plate measures 60 x 40 mm and is 8 mm thick. It has a hole of 10 mm, 12 mm from one of its short edges. What does it weigh?",
+    r#"{"op":"solid","title":"Plate","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","diameter":10,"height":20,"translate":[18,0,0]}]}}"#,
+);
+const PIN: (&str, &str) = (
+    "Does an aluminum pin of 8 mm and 30 mm long fit in a copper ring of 16 mm outside, 9 mm inside and 5 mm long?",
+    r#"{"op":"solid","title":"Pin in a ring","parts":[{"name":"ring","material":"copper","root":{"op":"subtract","children":[{"op":"cylinder","diameter":16,"height":5},{"op":"cylinder","diameter":9,"height":20}]}},{"name":"pin","material":"aluminum_6061","root":{"op":"cylinder","diameter":8,"height":30}}]}"#,
+);
+
+const USAGE: &str = r#"{"op":"solid","material":"pla","root":{"op":"subtract","children":[{"op":"box","size":[60,8,40]},{"op":"cylinder","diameter":10,"height":20}]}}"#;
 
 /// An assembly on a finer grid takes longer than anyone waits.
 const FINEST_ASSEMBLY: u64 = 128;
@@ -56,14 +65,19 @@ impl Backpack for SolidPack {
         GUIDE.to_string()
     }
 
+    fn examples(&self, _: &str) -> Vec<(&'static str, &'static str)> {
+        vec![PLATE, PIN]
+    }
+
     fn time_limit(&self) -> Duration {
         Duration::from_secs(30)
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
         let refuse = |error: String| Refusal { error, usage: Some(USAGE) };
-        let mut fields = command.as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
+        let mut fields = with_numbers(command, TEXTS).as_object().cloned().ok_or_else(|| refuse("The command is not an object.".into()))?;
         fields.remove("op");
+        fields.values_mut().for_each(long_form);
         let mut warnings = Vec::new();
         if fields.contains_key("parts") && fields.get("resolution").and_then(Value::as_u64).is_some_and(|r| r > FINEST_ASSEMBLY) {
             fields.insert("resolution".into(), json!(FINEST_ASSEMBLY));
@@ -125,6 +139,29 @@ impl Backpack for SolidPack {
             sha256: d.stl_sha256.clone(),
         };
         Ok(Answer { result, view })
+    }
+}
+
+const TEXTS: &[&str] = &["op", "title", "name", "material", "axis", "color"];
+
+/// Turns what models write into the engine's own form: a diameter, one child, or a move as an operation.
+fn long_form(node: &mut Value) {
+    match node {
+        Value::Array(items) => items.iter_mut().for_each(long_form),
+        Value::Object(fields) => {
+            if let Some(d) = fields.get("diameter").and_then(Value::as_f64).filter(|_| !fields.contains_key("radius")) {
+                fields.remove("diameter");
+                fields.insert("radius".into(), json!(d / 2.0));
+            }
+            if let Some(child) = fields.remove("child") {
+                fields.entry("children").or_insert(json!([child]));
+            }
+            if matches!(fields.get("op").and_then(Value::as_str), Some("translate" | "rotate")) && fields.contains_key("children") {
+                fields.insert("op".into(), json!("union"));
+            }
+            fields.values_mut().for_each(long_form);
+        }
+        _ => {}
     }
 }
 
@@ -200,7 +237,7 @@ fn fields_of(command: &Value) -> Vec<Field> {
 
 fn shape(node: &Value, path: String, part: &str, seen: &mut HashMap<String, usize>, out: &mut Vec<Field>) {
     const MEASURES: &[&str] = &[
-        "radius", "radius_bottom", "radius_top", "major_radius", "minor_radius", "height", "thickness", "count", "array_radius",
+        "diameter", "radius", "radius_bottom", "radius_top", "major_radius", "minor_radius", "height", "thickness", "count", "array_radius",
     ];
     let Some(op) = node["op"].as_str() else { return };
     let measures = || node.as_object().into_iter().flat_map(Map::keys).any(|k| k == "size" || MEASURES.contains(&k.as_str()));
@@ -259,8 +296,28 @@ mod tests {
     }
 
     #[test]
+    fn the_examples_answer_their_question() {
+        let built = |(_, command): (&str, &str)| SolidPack.run(&serde_json::from_str(command).unwrap()).unwrap_or_else(|r| panic!("{}", r.error));
+        let plate = built(PLATE);
+        let mass = (60.0 * 8.0 * 40.0 - std::f64::consts::PI * 25.0 * 8.0) / 1000.0 * 1.24;
+        let got = plate.result["mass"]["value"].as_f64().unwrap();
+        assert!((got / mass - 1.0).abs() < 0.03, "{got}, expected {mass}");
+        assert_eq!(plate.view.fields[3].path, "/root/children/1/diameter");
+        assert_eq!(built(PIN).view.verdict, "solid");
+    }
+
+    #[test]
+    fn what_small_models_write_is_understood() {
+        let odd = json!({"op": "solid", "material": "pla", "root": {"op": "subtract", "children": [{"op": "box", "size": ["60", 8, 40]},
+            {"op": "translate", "translate": [18, 0, 0], "child": {"op": "cylinder", "diameter": "10", "height": 20}}]}});
+        let a = SolidPack.run(&odd).unwrap_or_else(|r| panic!("{}", r.error));
+        let x = a.result["center_of_mass_xyz"]["value"][0].as_f64().unwrap();
+        assert!(x < -0.3, "the hole is on the right: {x}");
+    }
+
+    #[test]
     fn a_mistake_comes_back_with_the_right_form() {
-        for wrong in [json!({"op": "solid"}), json!({"op": "solid", "root": {"op": "sphere", "diameter": 10}}), json!({"op": "solid", "root": {"op": "box", "size": [60, 0.01, 40]}})] {
+        for wrong in [json!({"op": "solid"}), json!({"op": "solid", "root": {"op": "sphere", "width": 10}}), json!({"op": "solid", "root": {"op": "box", "size": [60, 0.01, 40]}})] {
             assert!(SolidPack.run(&wrong).unwrap_err().usage.is_some(), "{wrong}");
         }
     }

@@ -116,6 +116,10 @@ pub trait Backpack: Send + Sync {
     fn matches(&self, prompt: &str) -> bool;
     /// Only the operations that this question may need.
     fn guide(&self, prompt: &str) -> String;
+    /// A question like this one and the commands that answer it, once or twice.
+    fn examples(&self, _: &str) -> Vec<(&'static str, &'static str)> {
+        Vec::new()
+    }
     fn run(&self, command: &Value) -> Result<Answer, Refusal>;
     fn time_limit(&self) -> Duration {
         TIME_LIMIT
@@ -130,6 +134,22 @@ pub fn four(value: f64) -> f64 {
     let shown: f64 = format!("{value:.3e}").parse().unwrap_or(value);
     // A place next to zero is zero, and never -0.
     if shown.abs() < 1e-9 { 0.0 } else { shown }
+}
+
+/// Small models write `"duration_s":"3"`. The fields in `texts` are the ones that can hold a text made of digits.
+pub fn with_numbers(value: &Value, texts: &[&str]) -> Value {
+    match value {
+        Value::String(s) => match s.trim().parse::<i64>() {
+            Ok(n) => json!(n),
+            Err(_) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()).map_or_else(|| value.clone(), |n| json!(n)),
+        },
+        Value::Array(items) => items.iter().map(|v| with_numbers(v, texts)).collect(),
+        Value::Object(fields) => {
+            let field = |(k, v): (&String, &Value)| (k.clone(), if texts.contains(&k.as_str()) { v.clone() } else { with_numbers(v, texts) });
+            Value::Object(fields.iter().map(field).collect())
+        }
+        _ => value.clone(),
+    }
 }
 
 /// An error for the model. An engine can repeat a long command in it.
@@ -187,6 +207,10 @@ impl Coprocessor for PackModule {
         self.0.guide(prompt)
     }
 
+    fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
+        self.0.examples(prompt)
+    }
+
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
         if !cmd["op"].as_str().is_some_and(|op| self.ops().contains(&op)) {
             return None;
@@ -215,6 +239,12 @@ mod tests {
     fn a_measure_keeps_four_figures() {
         assert_eq!([48.90346, 1234567.0, -0.0, 0.77951].map(four), [48.9, 1235000.0, 0.0, 0.7795]);
         assert_eq!(four(-0.0).to_string(), "0");
+    }
+
+    #[test]
+    fn a_number_between_quotes_is_a_number() {
+        let read = with_numbers(&json!({"title": "2", "duration_s": "3", "size": ["60", "1.5", "x"], "root": {"height": " 4 "}}), &["title"]);
+        assert_eq!(read, json!({"title": "2", "duration_s": 3, "size": [60, 1.5, "x"], "root": {"height": 4}}));
     }
 
     struct Broken;

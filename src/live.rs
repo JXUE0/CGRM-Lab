@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use crate::canvas_dsl::encode_png_rgba;
 use crate::coprocessor::{ModuleRegistry, ModuleToggles};
 use crate::llm_client::EndpointConfig;
-use crate::orchestrator::{run_turn_with, ProgressEvent};
+use crate::orchestrator::run_turn_with;
 use crate::picture_pack;
 
 /// A small blue bar on the left and a large red disc on the right.
@@ -28,7 +28,12 @@ fn drawing() -> Value {
     picture_pack::store(&encode_png_rgba(w, h, &rgba).unwrap()).unwrap()
 }
 
-fn is_right(q: &Value, result: &Value) -> bool {
+fn is_right(q: &Value, command: &Value, result: &Value) -> bool {
+    // For what the result can't show, such as notes that sound together.
+    let written = command.to_string();
+    if q["writes"].as_array().is_some_and(|w| w.iter().all(|w| !written.contains(w.as_str().unwrap_or("")))) {
+        return false;
+    }
     let Some(got) = q["where"].as_str().and_then(|p| result.pointer(p)) else { return false };
     match (q["near"].as_f64(), got.as_f64()) {
         (Some(want), Some(got)) => (got / want - 1.0).abs() <= q["within"].as_f64().unwrap_or(0.01),
@@ -53,18 +58,13 @@ fn real_model() {
         let offered = registry.active_ids_for_prompt(text, &toggles);
         let given: Vec<Value> = if q["picture"] == true { vec![drawing()] } else { Vec::new() };
         let cancel = Arc::new(AtomicBool::new(false));
-        let mut steps = Vec::new();
-        let out = run_turn_with(&cfg, &[], text, &given, &toggles, &registry, &cancel, |e| {
-            if let ProgressEvent::ProcessStep(s) = e {
-                steps.push(s);
-            }
-        });
+        let out = run_turn_with(&cfg, &[], text, &given, &toggles, &registry, &cancel, |_| {});
         let line = match out {
             Err(e) => json!({"id": q["id"], "right": false, "error": e}),
             Ok(out) => {
                 let ran: Vec<(Value, Value)> =
                     out.trace.iter().flat_map(|s| s.commands.iter().cloned().zip(s.results.iter().cloned())).collect();
-                let used = ran.iter().any(|(c, r)| c["op"] == op && is_right(q, r));
+                let used = ran.iter().any(|(c, r)| c["op"] == op && is_right(q, c, r));
                 let low = out.reply.to_lowercase();
                 let says = q["reply"].as_array().is_none_or(|w| w.iter().any(|w| low.contains(w.as_str().unwrap_or(""))));
                 let right = says && if op == "none" { ran.is_empty() } else { used };
@@ -72,8 +72,8 @@ fn real_model() {
                     "id": q["id"], "right": right, "offered": offered, "rounds": out.rounds, "seconds": (out.llm_ms / 1000.0).round(),
                     "tokens": [out.usage.prompt_tokens, out.usage.completion_tokens],
                     "ran": ran.iter().map(|(c, r)| json!([c, r])).collect::<Vec<_>>(),
-                    "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| s.raw_block.clone()).collect::<Vec<_>>(),
-                    "reply": out.reply, "own_numbers": out.number_check.map(|c| c.unmatched), "steps": steps,
+                    "log": out.process_log, "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| json!([s.raw_block, s.results])).collect::<Vec<_>>(),
+                    "reply": out.reply, "own_numbers": out.number_check.map(|c| c.unmatched),
                 })
             }
         };

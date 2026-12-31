@@ -21,7 +21,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1, 2, 3]
         model:
           - { name: qwen2.5-coder-7b, hf: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M" }
           - { name: qwen3-4b, hf: "Qwen/Qwen3-4B-GGUF:Q4_K_M" }
@@ -41,12 +41,12 @@ jobs:
       - name: Start the model
         run: |
           docker run -d --name model -p 8080:8080 -v "$HOME/models:/root/.cache" ghcr.io/ggml-org/llama.cpp:server \
-            -hf "${{ matrix.model.hf }}" -c 12288 -np 1 -t 4 --jinja --reasoning-budget 0 --host 0.0.0.0 --port 8080
+            -hf "${{ matrix.model.hf }}" -c 12288 -np 1 -t 4 --jinja --reasoning-budget 0 --chat-template-kwargs '{"enable_thinking":false}' --host 0.0.0.0 --port 8080
           for i in $(seq 180); do curl -sf localhost:8080/health && break; sleep 5; done
           curl -sf localhost:8080/health || { docker logs model | tail -40; exit 1; }
       - name: Ask
         env:
           CGRM_LIVE_MODEL: ${{ matrix.model.name }}
           CGRM_LIVE_PART: ${{ matrix.part }}
-          CGRM_LIVE_PARTS: 3
+          CGRM_LIVE_PARTS: 4
         run: cargo test --release --locked -- --ignored --nocapture real_model
