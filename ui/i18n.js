@@ -190,6 +190,7 @@ const WORDS = {
   l_order: ["Order", "Orden"],
   l_cycle: ["Circle", "Círculo"],
   l_inputs: ["Inputs that break it", "Entradas que lo rompen"],
+  l_range: ["The range that was tried", "El rango que se probó"],
   l_returns: ["It returns", "Devuelve"],
   l_steps: ["Steps", "Pasos"],
   l_truth_table: ["Every case", "Todos los casos"],

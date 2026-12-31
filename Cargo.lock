@@ -539,7 +539,7 @@ dependencies = [
 [[package]]
 name = "cgrm-logic"
 version = "0.2.0"
-source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=dbe1b0e77bc5d36004ac6a25501ee71b7c52e129#dbe1b0e77bc5d36004ac6a25501ee71b7c52e129"
+source = "git+https://github.com/Xue-Studios/CGRM-Logic.git?rev=1ac3030696cf99553988bf7c04105416268d91ec#1ac3030696cf99553988bf7c04105416268d91ec"
 dependencies = [
  "png 0.17.16",
  "serde",

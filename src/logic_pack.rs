@@ -83,7 +83,7 @@ const FORMS: &[Form] = &[
         op: "deduce",
         keys: &["facts", "rules", "query"],
         inside: "datalog",
-        when: "what follows from facts and rules. Names in lower case, Variables in upper case, ? for the unknown",
+        when: "what follows from facts and rules. Names in lower case, variables X, Y, ? for the unknown. No negation and no or: one rule for each case",
         usage: r#"{"op":"deduce","facts":["parent(ana, luis)"],"rules":["older(X, Y) :- parent(X, Y)"],"query":"older(ana, ?)"}"#,
         words: &[
             "permission", "permiso", "ancestor", "antepasado", "ancestro", "descendant", "descendiente",
@@ -309,6 +309,17 @@ fn in_order(label: &'static str, items: &[String]) -> Values {
     Values { label, items: items.iter().enumerate().map(|(i, v)| ((i + 1).to_string(), v.clone())).collect() }
 }
 
+/// What was tried of a program: nothing outside these ranges.
+fn ranges(inputs: &Value) -> Values {
+    let long = long_form("inputs", inputs).unwrap_or_default();
+    let shown = |v: &Value| match (&v["values"], &v["min"], &v["max"]) {
+        (Value::Array(some), ..) => some.iter().map(Value::to_string).collect::<Vec<_>>().join(", "),
+        (_, min, max) => format!("{min} … {max}"),
+    };
+    let items = long.as_array().into_iter().flatten().map(|v| (v["name"].as_str().unwrap_or("").to_string(), shown(v)));
+    Values { label: "range", items: items.collect() }
+}
+
 const UNDECIDED: (&str, Tone, &str) = ("unknown", Tone::Unknown, "Not decided: the search reached its limit.");
 
 fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String> {
@@ -366,6 +377,8 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
             if r.is_proved {
                 values.push(in_order("found", &r.matches));
                 ("derived", Holds, "The facts and rules give it.")
+            } else if raw.starts_with("UNKNOWN") {
+                UNDECIDED
             } else {
                 ("not_derived", Unknown, "These facts and rules don't give it. That doesn't make it false.")
             }
@@ -422,6 +435,7 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
                 detail = Some(("broken", case.violated_contract.clone()));
             } else {
                 detail = Some(("tried", format!("{} / {}", r.states_checked, r.total_domain_size)));
+                values.push(ranges(&command["inputs"]));
             }
             match raw {
                 "VERIFIED" => ("holds_in_range", Holds, "It holds for every input in the range."),
@@ -443,6 +457,11 @@ fn read(op: &str, command: &Value, report: LogicReport) -> Result<Answer, String
             _ if v.items.len() == 1 && v.items[0].0.is_empty() => json!(v.items[0].1),
             _ => v.items.iter().map(|(k, x)| (k.clone(), json!(x))).collect::<Map<String, Value>>().into(),
         };
+    }
+    if let LogicOutcome::Datalog(r) = &report.outcome {
+        if let Some((_, names)) = r.summary.split_once("No fact or rule gives: ") {
+            result["check_the_names"] = json!(names);
+        }
     }
     if !steps.is_empty() {
         let line = |s: &Step| if s.from.is_empty() { s.text.clone() } else { format!("{}, from {}", s.text, s.from.join(" and ")) };
@@ -509,6 +528,21 @@ mod tests {
         assert_eq!(verdict(json!({"op":"csp","variables":{"A":[1,2]},"constraints":["A > 5"]})), ("no_solution", Tone::Fails));
         let unknown = json!({"op":"deduce","facts":["p(a)"],"rules":["q(X) :- p(X)"],"query":"q(b)"});
         assert_eq!(verdict(unknown), ("not_derived", Tone::Unknown));
+        let too_much = json!({"op":"deduce","facts":(0..40).map(|i| format!("p(a{i})")).collect::<Vec<_>>(),
+            "rules":["q(X, Y, Z, W) :- p(X), p(Y), p(Z), p(W)"],"query":"r(a1)"});
+        assert_eq!(verdict(too_much), ("unknown", Tone::Unknown));
+    }
+
+    #[test]
+    fn a_program_shows_the_range_that_was_tried() {
+        let view = run(serde_json::from_str(FORMS.last().unwrap().usage).unwrap()).view;
+        assert_eq!((view.values[0].label, view.values[0].items[0].1.as_str()), ("range", "0 … 20"));
+    }
+
+    #[test]
+    fn a_misspelt_relation_is_named() {
+        let r = run(json!({"op":"deduce","facts":["parent(ana, luis)"],"rules":["older(X, Y) :- parnet(X, Y)"],"query":"older(ana, luis)"})).result;
+        assert!(r["check_the_names"].as_str().unwrap().contains("parnet"), "{r}");
     }
 
     #[test]
