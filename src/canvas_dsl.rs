@@ -25,6 +25,7 @@ const SLOT_ASPECT: usize = 2;
 const SLOT_R: usize = 3;
 const SLOT_G: usize = 4;
 const SLOT_B: usize = 5;
+const SLOT_A: usize = 6;
 
 fn default_label_color() -> String {
     "#E2E8F0".into()
@@ -52,6 +53,8 @@ pub struct CanvasRender {
     pub rgba: Vec<u8>,
     #[allow(dead_code)]
     pub rgb: Vec<u8>,
+    #[allow(dead_code)]
+    pub has_alpha: bool,
     pub sha256: String,
     pub render_ms: f64,
     pub code_bytes: usize,
@@ -62,6 +65,7 @@ pub struct CompiledCanvas {
     stmts: Vec<Stmt>,
     slot_names: HashMap<String, usize>,
     num_slots: usize,
+    uses_alpha: bool,
     pub code_bytes: usize,
 }
 
@@ -272,12 +276,21 @@ impl Parser {
         slots.insert("r".into(), SLOT_R);
         slots.insert("g".into(), SLOT_G);
         slots.insert("b".into(), SLOT_B);
+        // Only a drawing that sets them is transparent. In any other, `a` may be a value of the engine.
+        let sets_alpha = toks.windows(2).any(|t| {
+            matches!((&t[0], &t[1]), (Tok::Id(name), Tok::Op(op))
+                if op == "=" && matches!(name.to_ascii_lowercase().as_str(), "a" | "alpha"))
+        });
+        if sets_alpha {
+            slots.insert("a".into(), SLOT_A);
+            slots.insert("alpha".into(), SLOT_A);
+        }
         Self {
             toks,
             pos: 0,
             depth: 0,
             slots,
-            next_slot: 6,
+            next_slot: 7,
             known,
         }
     }
@@ -942,10 +955,12 @@ fn compile_with_names(src: &str, known: HashSet<String>) -> Result<CompiledCanva
     let toks = tokenize(trimmed)?;
     let mut parser = Parser::new(toks, known);
     let stmts = parser.parse_all()?;
+    let uses_alpha = stmts.iter().any(|s| s.target == Some(SLOT_A));
     Ok(CompiledCanvas {
         stmts,
         slot_names: parser.slots,
         num_slots: parser.next_slot,
+        uses_alpha,
         code_bytes: trimmed.len(),
     })
 }
@@ -967,12 +982,13 @@ fn render_canvas_inner(
     base_env[SLOT_R] = f64::NAN;
     base_env[SLOT_G] = f64::NAN;
     base_env[SLOT_B] = f64::NAN;
+    base_env[SLOT_A] = f64::NAN;
     for (k, &v) in extra_vars {
         // A name typed in the wrong case still works when only one value could be meant.
         let only = extra_vars.keys().filter(|other| other.eq_ignore_ascii_case(k)).count() == 1;
         let slot = compiled.slot_names.get(k);
         if let Some(&slot) = slot.or_else(|| compiled.slot_names.get(&k.to_ascii_lowercase()).filter(|_| only)) {
-            if slot >= 6 && v.is_finite() {
+            if slot >= 7 && v.is_finite() {
                 base_env[slot] = v;
             }
         }
@@ -991,6 +1007,7 @@ fn render_canvas_inner(
                 env[SLOT_R] = f64::NAN;
                 env[SLOT_G] = f64::NAN;
                 env[SLOT_B] = f64::NAN;
+                env[SLOT_A] = f64::NAN;
                 let mut last = 0.0;
                 for stmt in &compiled.stmts {
                     last = eval_expr(&stmt.expr, &env);
@@ -1001,10 +1018,15 @@ fn render_canvas_inner(
                 let rv = if env[SLOT_R].is_finite() { env[SLOT_R] } else { last };
                 let gv = if env[SLOT_G].is_finite() { env[SLOT_G] } else { last };
                 let bv = if env[SLOT_B].is_finite() { env[SLOT_B] } else { last };
+                let a8 = if compiled.uses_alpha && env[SLOT_A].is_finite() {
+                    to_u8(env[SLOT_A])
+                } else {
+                    255
+                };
                 let r8 = to_u8(rv);
                 let g8 = to_u8(gv);
                 let b8 = to_u8(bv);
-                row_rgba.extend_from_slice(&[r8, g8, b8, 255]);
+                row_rgba.extend_from_slice(&[r8, g8, b8, a8]);
                 row_rgb.extend_from_slice(&[r8, g8, b8]);
             }
             (row_rgba, row_rgb)
@@ -1019,10 +1041,14 @@ fn render_canvas_inner(
     }
 
     if !labels.is_empty() {
-        stamp_labels(&mut rgba, &mut rgb, w, h, aspect, labels);
+        stamp_labels(&mut rgba, &mut rgb, w, h, aspect, labels, compiled.uses_alpha);
     }
 
-    let digest = Sha256::digest(&rgb);
+    let digest = if compiled.uses_alpha {
+        Sha256::digest(&rgba)
+    } else {
+        Sha256::digest(&rgb)
+    };
     let mut sha256 = String::with_capacity(64);
     for b in digest {
         sha256.push_str(&format!("{b:02x}"));
@@ -1033,6 +1059,7 @@ fn render_canvas_inner(
         height: h as u32,
         rgba,
         rgb,
+        has_alpha: compiled.uses_alpha,
         sha256,
         render_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
         code_bytes: compiled.code_bytes,
@@ -1156,6 +1183,7 @@ fn stamp_labels(
     h: usize,
     aspect: f64,
     labels: &[CanvasLabel],
+    has_alpha: bool,
 ) {
     let base_scale = (h as f64 / 270.0).max(0.5);
     for lbl in labels.iter().take(MAX_LABELS) {
@@ -1189,6 +1217,9 @@ fn stamp_labels(
                 rgba[i4] = nr;
                 rgba[i4 + 1] = ng;
                 rgba[i4 + 2] = nb;
+                if has_alpha {
+                    rgba[i4 + 3] = rgba[i4 + 3].max(210);
+                }
                 rgb[i3] = nr;
                 rgb[i3 + 1] = ng;
                 rgb[i3 + 2] = nb;
@@ -1214,6 +1245,9 @@ fn stamp_labels(
                                     rgba[i4] = cr;
                                     rgba[i4 + 1] = cg;
                                     rgba[i4 + 2] = cb;
+                                    if has_alpha {
+                                        rgba[i4 + 3] = 255;
+                                    }
                                     rgb[i3] = cr;
                                     rgb[i3 + 1] = cg;
                                     rgb[i3 + 2] = cb;
@@ -1562,5 +1596,53 @@ mod tests {
             }
         }
         println!("VALIDATED {checked} canvas shaders in {path} with 0 errors!");
+    }
+
+    #[test]
+    fn test_canvas_native_alpha_transparency_and_opaque_compat() {
+        // 1. Opaque shader (no `a`/`alpha`) stays alpha=255 everywhere
+        let op = render_canvas_code("r=0.2; g=0.6; b=0.8", 32, 32, &HashMap::new()).unwrap();
+        assert!(!op.has_alpha);
+        assert!(op.rgba.chunks_exact(4).all(|px| px[3] == 255));
+
+        // 2. Transparent SDF badge (`a` with smoothstep edge)
+        let tr = render_canvas_with_labels(
+            "d=hypot(x,y); a=smoothstep(0.65,0.45,d); r=0.12; g=0.88; b=0.76",
+            128,
+            128,
+            &HashMap::new(),
+            &[CanvasLabel {
+                text: "CGRM".into(),
+                x: 0.0,
+                y: 0.0,
+                color: "#FFFFFF".into(),
+                scale: 1.0,
+            }],
+        )
+        .unwrap();
+        assert!(tr.has_alpha);
+        // Top-left corner (0,0) must be 100% transparent (a == 0)
+        assert_eq!(tr.rgba[3], 0);
+        // Center (64,64) must be 100% opaque (a == 255)
+        let center_idx = (64 * 128 + 64) * 4;
+        assert_eq!(tr.rgba[center_idx + 3], 255);
+        // Must have genuine anti-aliased semitransparent edge pixels (0 < a < 255)
+        let semi = tr.rgba.chunks_exact(4).filter(|px| px[3] > 0 && px[3] < 255).count();
+        assert!(semi > 100, "Expected smooth anti-aliased alpha edge, got {semi} pixels");
+
+        // Encoded PNG must be valid RGBA (IHDR color type 6)
+        let png = encode_png_rgba(tr.width, tr.height, &tr.rgba).unwrap();
+        assert_eq!(png[25], 6);
+    }
+
+    #[test]
+    fn test_an_engine_value_named_a_is_not_the_transparency() {
+        let vars = HashMap::from([("a".to_string(), 0.5)]);
+        let read = render_canvas_code("r=a; g=a; b=0", 8, 8, &vars).unwrap();
+        assert!(!read.has_alpha);
+        assert_eq!(read.rgba[..4], [128, 128, 0, 255]);
+        let set = render_canvas_code("r=1; g=1; b=0; a=0.5", 8, 8, &vars).unwrap();
+        assert!(set.has_alpha);
+        assert_eq!(set.rgba[..4], [255, 255, 0, 128]);
     }
 }
