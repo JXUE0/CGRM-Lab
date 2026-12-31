@@ -154,7 +154,9 @@ export function turnView(turn, sheet, actions) {
 
   // The verdicts that the explanation speaks of. One written again speaks of the sheet as it was opened.
   const verdicts = (results) => results.map((r) => r.verdict).filter(Boolean).join();
-  const explained = verdicts(turn.first_reply ? sheet.results : (turn.trace || []).flatMap((step) => step.results).filter((r) => r.ok));
+  const first = new Map(); // a model that corrects itself repeats the commands that were right
+  for (const { commands: asked = [], results } of turn.trace || []) results.forEach((r, i) => r.ok && first.set(JSON.stringify(asked[i]), r));
+  const explained = verdicts(turn.first_reply ? sheet.results : [...first.values()]);
 
   let timer;
   let latest = 0;
