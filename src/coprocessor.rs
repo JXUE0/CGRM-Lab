@@ -228,6 +228,7 @@ pub fn asks_for_plot(prompt: &str) -> bool {
     const WORDS: &[&str] = &[
         "plot", "graph", "chart", "curve", "histogram", "scatter", "best fit", "gráfica", "grafica", "gráfico",
         "grafico", "curva", "ajuste", "dispersión", "dispersion",
+        "la función", "la funcion", "the function",
     ];
     let low = prompt.to_lowercase();
     WORDS.iter().any(|w| low.contains(w)) || needs_data_tools(prompt)

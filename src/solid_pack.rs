@@ -94,8 +94,16 @@ impl Backpack for SolidPack {
             fields.insert("resolution".into(), json!(FINEST_ASSEMBLY));
             warnings.push(Warning { key: "solid_grid", text: format!("The grid was lowered to {FINEST_ASSEMBLY}, the finest for several parts.") });
         }
-        let spec: Scene3DSpec = serde_json::from_value(Value::Object(fields)).map_err(|e| refuse(e.to_string()))?;
-        let built = build_scene(&spec, true).map_err(refuse)?;
+        let mut spec: Scene3DSpec = serde_json::from_value(Value::Object(fields)).map_err(|e| refuse(e.to_string()))?;
+        let built = build_scene(&spec, true).or_else(|error| match finer(&error).filter(|r| *r > spec.resolution) {
+            // The engine knows the grid that a thin plate needs, and a model only gets lost with it.
+            Some(resolution) if spec.parts.is_empty() || resolution as u64 <= FINEST_ASSEMBLY => {
+                spec.resolution = resolution;
+                build_scene(&spec, true)
+            }
+            _ => Err(error),
+        });
+        let built = built.map_err(refuse)?;
         let d = &built.mesh.diagnostics;
         for text in &d.warnings {
             if warnings.iter().all(|w| w.text != *text) {
@@ -151,6 +159,12 @@ impl Backpack for SolidPack {
         };
         Ok(Answer { result, view })
     }
+}
+
+/// The grid that the engine asks for: "... Use resolution 92."
+fn finer(error: &str) -> Option<usize> {
+    let (_, after) = error.split_once("Use resolution ")?;
+    after.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
 }
 
 const TEXTS: &[&str] = &["op", "title", "name", "material", "axis", "color"];
@@ -391,6 +405,15 @@ mod tests {
         assert!((got / mass - 1.0).abs() < 0.03, "{got}, expected {mass}");
         assert_eq!(plate.view.fields[3].path, "/root/children/1/diameter");
         assert_eq!(built(PIN).view.verdict, "solid");
+    }
+
+    #[test]
+    fn a_thin_frame_gets_the_grid_that_it_needs() {
+        let frame = json!({"op": "solid", "material": "aluminio", "root": {"op": "subtract", "children": [
+            {"op": "box", "size": [100, 5, 80]}, {"op": "box", "size": [80, 5, 60]}]}});
+        let a = SolidPack.run(&frame).unwrap_or_else(|r| panic!("{}", r.error));
+        let got = a.result["volume"]["value"].as_f64().unwrap();
+        assert!((got / 16.0 - 1.0).abs() < 0.05, "{got}");
     }
 
     #[test]

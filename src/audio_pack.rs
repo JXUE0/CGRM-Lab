@@ -180,6 +180,10 @@ fn long_form(track: &mut Map<String, Value>) {
     if let Some(engine) = engine {
         synth.entry("engine").or_insert(engine);
     }
+    // A formula is its own instrument. With another one, the engine looks for notes and finds none.
+    if track.contains_key("math_code") && !track.contains_key("pattern") {
+        synth.insert("engine".into(), json!("math"));
+    }
     if !synth.contains_key("engine") {
         synth.insert("engine".into(), json!(if track.contains_key("math_code") { "math" } else { "subtractive" }));
     }
@@ -290,7 +294,7 @@ mod tests {
         assert_eq!(together("C4,E4,G4:2@0.8 A3:1, B3:1 [C4,E4]:1"), "[C4,E4,G4]:2@0.8 A3:1, B3:1 [C4,E4]:1");
         let a = run(json!({"op": "audio", "bpm": "60", "engine": "karplus", "pattern": "La3:1 Si3:1"}));
         assert_eq!(a.view.fields[0].value, "La3:1 Si3:1", "the sheet keeps what was written");
-        run(json!({"op": "audio", "duration_s": "1", "math_code": "s = 0.5*sin(tau*440*t); l = s; r = s"}));
+        run(json!({"op": "audio", "duration_s": "1", "engine": "fm", "math_code": "s = 0.5*sin(tau*440*t); l = s; r = s"}));
     }
 
     #[test]
