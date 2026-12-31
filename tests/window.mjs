@@ -241,7 +241,11 @@ try {
   await look("4-argument");
   await type(".step textarea, .step input", "rains <-> wet");
   await until("the new verdict", "document.querySelector('.result').innerText.includes('It follows')");
+  assert.match(await sheet(), /out of date/, "the explanation speaks of the other verdict");
   await shot("5-argument-changed");
+  await click(".tools button", "original");
+  await until("the first verdict", "document.querySelector('.result').innerText.includes(\"It doesn't follow\")");
+  assert.doesNotMatch(await sheet(), /out of date/);
 
   // A puzzle
   await click("#new", "New sheet");

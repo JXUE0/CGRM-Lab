@@ -75,11 +75,11 @@ export function explanation(reply, marks, before) {
 }
 
 /** Which numbers of the text are of the engine. It says nothing of the reasoning. */
-export function numberCheck(check, before, onRewrite) {
+export function numberCheck(check, before, onRewrite, otherVerdict = false) {
   if (!check) return h("p.check", { hidden: true });
   const good = check.from_engine + check.from_question;
   const total = good + check.unmatched.length;
-  const stale = (check.marks || []).some(([, s], i) => s === "model" && before?.[i]?.[1] === "engine");
+  const stale = otherVerdict || (check.marks || []).some(([, s], i) => s === "model" && before?.[i]?.[1] === "engine");
   const el = h("div.check");
   if (stale) {
     el.append(h("p", h("b", t("checkStale")), " ", t("checkStaleWhy")));
@@ -151,6 +151,10 @@ export function turnView(turn, sheet, actions) {
   const outputs = []; // functions that show a new sheet in the parts that hold inputs
   const compared = turn.compare_off_reply !== null && turn.compare_off_reply !== undefined;
   const packs = sheet.commands.map((_, i) => i).filter((i) => sheet.views[i]);
+
+  // The verdicts that the explanation speaks of. One written again speaks of the sheet as it was opened.
+  const verdicts = (results) => results.map((r) => r.verdict).filter(Boolean).join();
+  const explained = verdicts(turn.first_reply ? sheet.results : (turn.trace || []).flatMap((step) => step.results).filter((r) => r.ok));
 
   let timer;
   let latest = 0;
@@ -394,7 +398,7 @@ export function turnView(turn, sheet, actions) {
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
       slots.text.replaceChildren(reply ? explanation(reply, s.check?.marks, before) : h("p.note", t("noExplanation")));
-      slots.check.replaceChildren(numberCheck(s.check, before, () => actions.rewrite()));
+      slots.check.replaceChildren(numberCheck(s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained));
     }
     if (packs.length) slots.logic.replaceChildren(...logicResult(s));
     outputs.forEach((f) => f(s));
