@@ -484,7 +484,7 @@ fn truth_table(op: &str, r: &cgrm_logic::prop::PropResult) -> Option<Table> {
         let sides = if two_sides { vec![row.lhs, row.rhs] } else { vec![Some(row.result)] };
         row.assignment.values().copied().chain(sides.into_iter().flatten()).map(|b| b.to_string()).collect()
     });
-    Some(Table { label: "truth_table", head, rows: rows.collect(), total: r.total_rows })
+    Some(Table { label: "truth_table", head, rows: rows.collect(), total: r.total_rows.unwrap_or(r.truth_table_preview.len()) })
 }
 
 fn solutions(found: &[BTreeMap<String, i64>], total: usize) -> Option<Table> {
