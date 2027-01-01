@@ -128,14 +128,17 @@ fn mended(code: &str, error: &str) -> Option<String> {
 fn upside_down<'a>(command: &Value, result: &'a Value, question: &str) -> Option<&'a str> {
     const ABOUT: &[&str] = &["pendul", "péndul", "gravit", "graved", "free fall", "caída", "caida", "falls", "cae "];
     let (name, _) = command["code"].as_str()?.rsplit(';').next()?.split_once('=')?;
-    let is_g = GRAVITY.contains(&name.trim());
+    let is_g = is_gravity(name.trim());
     let low = question.to_lowercase();
     let unit = result["unit"].as_str()?;
     (is_g && unit != "m/s^2" && ABOUT.iter().any(|w| low.contains(w))).then_some(unit)
 }
 
-/// The names that a model gives to the gravity of a question.
-const GRAVITY: &[&str] = &["g", "g_calc", "g_exp", "g_est", "g_fit", "gravity", "gravedad"];
+/// The names that a model gives to the gravity of a question, and not to its margin: g, g_calc, g_0_exp, gravity.
+fn is_gravity(name: &str) -> bool {
+    let margin = ["err", "unc", "inc", "sig", "delta", "std"].iter().any(|w| name.contains(w));
+    matches!(name, "g" | "gravity" | "gravedad") || (name.starts_with("g_") && !margin)
+}
 
 /// A g that the line of its own data contradicts, with the law that says so. The law holds on any planet, so the data
 /// say which g is theirs. A copied or misremembered formula has the right unit and the wrong constant, and nobody else
@@ -155,7 +158,7 @@ fn off_the_line(results: &[Value], question: &str) -> Option<(String, f64, bool)
     }
     let size = |q: &Value, unit: &str| q["value"].as_f64().filter(|v| q["unit"] == unit && *v > 0.0);
     let bound = |r: &Value| r["bound_vars"].as_object().cloned().unwrap_or_default();
-    let (name, g) = bound(results.last()?).iter().find_map(|(k, q)| Some((k.clone(), size(q, "m/s^2")?)).filter(|_| GRAVITY.contains(&k.as_str())))?;
+    let (name, g) = bound(results.last()?).iter().find_map(|(k, q)| Some((k.clone(), size(q, "m/s^2")?)).filter(|_| is_gravity(k)))?;
     // g times this is a number that only the law says.
     let (times, straight) = results.iter().rev().filter(|r| r["ok"] == true).find_map(|r| {
         bound(r).iter().filter(|(k, _)| k.ends_with("_slope")).find_map(|(_, q)| {
@@ -340,6 +343,8 @@ mod tests {
         assert_eq!(doubt("g = 4*pi**2/f_slope", "m/s^2", asked), None);
         assert_eq!(doubt("g = 2*m", "kg", "How many grams are two of them?"), None);
         assert_eq!(doubt("h = 4*f_slope", "s^2/m", asked), None);
+        assert_eq!(doubt("g_0_calc = 4*pi**2*f_slope", "s^2/m", asked), Some("doubt_gravity"));
+        assert_eq!(doubt("g_err = 2*f_slope", "s^2/m", asked), None);
     }
 
     #[test]
