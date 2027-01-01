@@ -1,6 +1,9 @@
 //! Asks a real model the questions of `tests/live.json`, with the same words and engines as the app, and says where it
 //! fails to use a backpack. It needs a model, so it only runs when it is asked for:
 //!
+//! `tests/unseen.json` is apart: things that no guide or example names, with answers written before any model was asked.
+//! Its score is told by itself, and a guide is never changed because of it. CGRM_LIVE_SET=unseen asks those.
+//!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
 use std::sync::atomic::AtomicBool;
@@ -38,11 +41,25 @@ fn is_right(q: &Value, command: &Value, result: &Value) -> bool {
     if q["op"] == "canvas" && !result["warnings"].is_null() {
         return false;
     }
+    // A result with many numbers, such as a fit, where the question doesn't say how to call the one that it asks for.
+    if q["where"] == "*" {
+        let (want, within) = (q["near"].as_f64().unwrap_or(f64::NAN), q["within"].as_f64().unwrap_or(0.01));
+        return numbers_in(result).iter().any(|n| (n / want - 1.0).abs() <= within);
+    }
     let Some(got) = q["where"].as_str().and_then(|p| result.pointer(p)) else { return false };
     match (q["near"].as_f64(), got.as_f64()) {
         (Some(want), Some(got)) => (got / want - 1.0).abs() <= q["within"].as_f64().unwrap_or(0.01),
         (Some(_), None) => false,
         _ => *got == q["is"] || got.to_string() == q["is"].as_str().unwrap_or(""),
+    }
+}
+
+fn numbers_in(value: &Value) -> Vec<f64> {
+    match value {
+        Value::Number(n) => n.as_f64().into_iter().collect(),
+        Value::Array(items) => items.iter().flat_map(numbers_in).collect(),
+        Value::Object(fields) => fields.values().flat_map(numbers_in).collect(),
+        _ => Vec::new(),
     }
 }
 
@@ -91,7 +108,7 @@ fn real_model() {
     let cfg = EndpointConfig { base_url: get("CGRM_LIVE_URL", "http://127.0.0.1:8080/v1"), model: get("CGRM_LIVE_MODEL", "local"), ..Default::default() };
     let part: usize = get("CGRM_LIVE_PART", "0").parse().unwrap();
     let parts: usize = get("CGRM_LIVE_PARTS", "1").parse().unwrap();
-    let questions: Vec<Value> = serde_json::from_str(include_str!("../tests/live.json")).unwrap();
+    let questions: Vec<Value> = serde_json::from_str(if get("CGRM_LIVE_SET", "") == "unseen" { include_str!("../tests/unseen.json") } else { include_str!("../tests/live.json") }).unwrap();
     let registry = ModuleRegistry::default_scientific();
     let toggles = ModuleToggles::default();
 

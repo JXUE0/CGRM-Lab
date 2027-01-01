@@ -39,7 +39,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
 use crate::coprocessor::ModuleRegistry;
 use crate::llm_client::EndpointConfig;
-use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEvent};
+use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEvent, TurnStatus};
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
 use crate::storage::{
@@ -349,7 +349,13 @@ fn toggle_compare_context_cmd(
 async fn open_turn_cmd(state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<Sheet, String> {
     let session = session_copy(&state, &session_id)?;
     let registry = Arc::clone(&state.registry);
-    tauri::async_runtime::spawn_blocking(move || sheet::open(&registry, &session, turn_index))
+    let toggles = state.config.lock().unwrap().toggles.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sheet = sheet::open(&registry, &session, turn_index)?;
+        let turn = &session.turns[turn_index];
+        sheet.could_use = turn.status == TurnStatus::PassiveBypassed && !registry.active_ids_for_prompt(&turn.user_prompt, &toggles).is_empty();
+        Ok(sheet)
+    })
         .await
         .map_err(|e| format!("The sheet could not be calculated: {e}"))?
 }

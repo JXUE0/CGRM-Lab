@@ -171,6 +171,7 @@ const WORDS = {
   askAgain: ["Ask again", "Preguntar otra vez"],
   status_off: ["CGRM was off for this question.", "CGRM estaba apagado en esta pregunta."],
   status_none: ["The question needed no backpack, so the model answered alone.", "La pregunta no necesitó ninguna mochila, así que el modelo contestó solo."],
+  status_before: ["This answer is from before Lab could help with this question. Press \"Ask again\" and it will use a backpack.", "Esta respuesta es de antes de que Lab supiera ayudar con esta pregunta. Pulsa «Preguntar otra vez» y usará una mochila."],
   status_unused: ["The model answered without the backpacks, so CGRM calculated nothing.", "El modelo contestó sin usar las mochilas, así que CGRM no calculó nada."],
   status_thought: ["CGRM calculated nothing, because the model didn't ask for it.", "CGRM no calculó nada, porque el modelo no llegó a pedírselo."],
   status_cut: ["The commands of the model could not be read, so CGRM calculated nothing.", "No se pudieron leer las órdenes del modelo, así que CGRM no calculó nada."],

@@ -248,6 +248,8 @@ summary { cursor: pointer; min-height: 32px; font-size: 15px; font-weight: 500; 
 
 /* The sheet takes the room that it has: one column, two, the question beside the drawing, and the tables in a third. */
 @container main (min-width: 760px) {
+  /* Beside a question with a drawing, one of only words keeps the same left edge. */
+  #main:has(.sheet:not(.plain)) > .plain { max-width: 1240px; }
   .sheet:not(.plain) { grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); }
   .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -260,10 +262,16 @@ summary { cursor: pointer; min-height: 32px; font-size: 15px; font-weight: 500; 
   .sheet:not(.plain) > .side { grid-area: 1 / 2 / span 2; }
   .sheet:not(.plain) h1 { font-size: 36px; }
   .sheet:not(.plain) h1.long { font-size: 24px; }
+  #main:has(.sheet:not(.plain)) > .plain { max-width: 1600px; grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr); column-gap: 56px; }
+  #main:has(.sheet:not(.plain)) > .plain > header { grid-column: 1; }
+  #main:has(.sheet:not(.plain)) > .plain > :not(header) { grid-column: 2; }
+  #main:has(.sheet:not(.plain)) > .plain h1 { font-size: 36px; }
+  #main:has(.sheet:not(.plain)) > .plain h1.long { font-size: 24px; }
 }
-@container main (min-width: 1900px) {
-  .sheet.three { max-width: 2160px; grid-template-columns: minmax(0, 1fr) minmax(0, 2.3fr); }
-  .three > .side { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: 56px; align-items: start; }
+@container main (min-width: 1640px) {
+  .sheet.three, #main:has(.sheet.three) > .sheet.sheet { max-width: 2160px; grid-template-columns: minmax(0, 1fr) minmax(0, 2.25fr); column-gap: clamp(36px, 2.6cqw, 56px); }
+  #main:has(.three) > .sheet:not(.three) > .side { max-width: 910px; }
+  .three > .side { display: grid; grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); gap: clamp(36px, 2.6cqw, 56px); align-items: start; }
   .three > .side > .col { margin-top: 0; }
 }
 @media (max-width: 820px) {

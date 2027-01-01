@@ -448,7 +448,7 @@ export function turnView(turn, sheet, actions) {
     // Sheets of before kept one word for three different things.
     if (s === "OnlyThought" || (s === "PassiveBypassed" && !turn.assistant_reply?.trim() && turn.thinking?.trim())) return "status_thought";
     if (s === "NotUsed" || (s === "PassiveBypassed" && turn.process_log?.some((l) => l.startsWith("Backpacks for this question")))) return "status_unused";
-    return s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? "status_none" : s?.CompilerTruncated ? "status_cut" : null;
+    return s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? (sheet.could_use ? "status_before" : "status_none") : s?.CompilerTruncated ? "status_cut" : null;
   }
 
   /** The whole question as text, for a note or a message. */

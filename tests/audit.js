@@ -23,6 +23,8 @@
   if (main.scrollWidth > main.clientWidth + 1) problems.push(`the sheet is ${main.scrollWidth} px wide in ${main.clientWidth}`);
 
   const frame = main.getBoundingClientRect();
+  const edges = new Set([...main.querySelectorAll(":scope > .sheet")].map((e) => Math.round(e.getBoundingClientRect().left)));
+  if (edges.size > 1) problems.push(`the questions of the sheet start at ${[...edges].join(" and ")} px`);
   for (const sheet of document.querySelectorAll(".sheet, .start")) {
     const r = sheet.getBoundingClientRect();
     const [left, right] = [r.left - frame.left, frame.left + main.clientWidth - r.right].map(Math.round);

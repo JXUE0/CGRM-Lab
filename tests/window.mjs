@@ -80,6 +80,7 @@ SCRIPT.push(
     ],
     reply: "The slope gives the gravity of the sheet.",
   },
+  { about: "Huygens", commands: [], reply: "He was a Dutch scientist who made the first good clock with a pendulum, in 1656." },
   {
     about: "forks",
     commands: [{ op: "audio", title: "Two forks", duration_s: 4, math_code: "s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s" }],
@@ -317,6 +318,12 @@ try {
   const told = await evaluate("document.querySelector('.picture img').alt");
   console.log("RECORD plot", told);
   assert.doesNotMatch(told, /9\.80?[67]/);
+
+  // A question of only words in the same sheet keeps its left edge
+  await type("#question", "And who was Huygens?");
+  await click("#ask", "Ask");
+  await until("the answer in words", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
+  await look("16-mixed");
 
   // With and without CGRM
   await click("#new", "New sheet");

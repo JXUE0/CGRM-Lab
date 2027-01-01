@@ -38,6 +38,8 @@ pub struct Sheet {
     /// Why some command may not be what the question asks for: its place, and a key that the window translates.
     pub doubts: Vec<(usize, &'static str)>,
     pub edited: bool,
+    /// The model answered alone, and Lab would now offer it a backpack for the same question.
+    pub could_use: bool,
 }
 
 /// Runs the commands in a new engine and compares `reply` with what comes out.
@@ -75,6 +77,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         check,
         doubts,
         edited: false,
+        could_use: false,
     }
 }
 

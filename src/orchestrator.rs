@@ -1118,7 +1118,7 @@ mod tests {
         assert_eq!(out.status, TurnStatus::PassiveBypassed);
         assert_eq!(out.usage.total_tokens, 26);
         let captured = reqs.lock().unwrap();
-        assert!(!captured[0].contains("<cgrm>"));
+        assert!(!captured[0].contains("assert"), "no commands to learn");
         assert!(captured[0].contains("- audio: makes a sound"), "it knows what there is");
         let (base, reqs) = spawn_scripted_server(vec![(true, "Entropy measures disorder.".into(), 20, 6)]);
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
