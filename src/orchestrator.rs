@@ -206,19 +206,18 @@ fn may_ask(closed: &[(&str, &str)]) -> Option<String> {
     ))
 }
 
-/// The same for a question that has some backpacks already.
-fn others(closed: &[(&str, &str)]) -> String {
-    let list: String = closed.iter().map(|(id, does)| format!("\n- {id}: {does}")).collect();
-    if list.is_empty() {
-        return list;
-    }
-    format!("\n\nThere are other backpacks, and my question doesn't seem to need them:{list}\nOnly if what I ask can't be done without one, write <cgrm>need NAME</cgrm> and STOP, and you will get its guide.")
+fn is_bare_need(content: &str) -> bool {
+    content.trim_start().starts_with("need ") && content.split_whitespace().count() <= 4
 }
 
 /// The backpacks that a model asks for, by their name or by writing one of their commands.
 fn wanted(content: &str, registry: &ModuleRegistry, closed: &[(&'static str, &str)]) -> Vec<&'static str> {
-    let Some((_, asked)) = content.split_once("<cgrm>") else { return Vec::new() };
-    let asked = asked.split("</cgrm>").next().unwrap_or_default();
+    // Coder 7B writes "need solid" and nothing else, with no tags.
+    let asked = match content.split_once("<cgrm>") {
+        Some((_, asked)) => asked.split("</cgrm>").next().unwrap_or_default(),
+        None if is_bare_need(content) => content,
+        None => return Vec::new(),
+    };
     let ops: Vec<&str> = match commands::read(asked, true) {
         Ok(written) if !written.commands.is_empty() => written.commands.iter().filter_map(|c| registry.owner(c["op"].as_str()?)).collect(),
         _ => asked.split(|c: char| !c.is_alphanumeric()).collect(),
@@ -491,7 +490,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 ProgressEvent::StreamDelta(text) if !shows => {
                     held.push_str(&text);
                     let start = held.trim_start();
-                    shows = !start.starts_with("<cgrm>") && !"<cgrm>".starts_with(start);
+                    shows = !start.starts_with("<cgrm>") && !"<cgrm>".starts_with(start) && !"need ".starts_with(start) && !is_bare_need(start);
                     if shows {
                         on_event(ProgressEvent::StreamDelta(std::mem::take(&mut held)));
                     }
@@ -529,7 +528,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let question = conversation(history, prompt);
 
     // Active backpack loop
-    let guide = |open: &[&'static str]| format!("{}{}", registry.build_system_prompt(open, &routed), others(&closed(registry, toggles, open)));
+    // The list of the others isn't here: with it, Coder 7B had the guide of a sound and asked for the drawings.
+    let guide = |open: &[&'static str]| registry.build_system_prompt(open, &routed);
     let mut conv = Vec::with_capacity(history.len() + 6);
     conv.push(ChatMsg {
         role: "system".into(),
@@ -1164,7 +1164,7 @@ mod tests {
         let tone = r#"<cgrm>[{"op":"audio","duration_s":1,"math_code":"s = 0.5*exp(-5*t)*sin(tau*900*t); l = s; r = s"}]</cgrm>"#;
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        for first in ["<cgrm>need audio</cgrm>", tone] {
+        for first in ["<cgrm>need audio</cgrm>", "need audio", tone] {
             let (base, reqs) = spawn_scripted_server(vec![(true, first.into(), 90, 6), (false, tone.into(), 400, 60), (true, "A short high note that fades.".into(), 500, 12)]);
             let cfg = EndpointConfig { base_url: base, ..Default::default() };
             let mut shown = String::new();
