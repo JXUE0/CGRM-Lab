@@ -104,6 +104,12 @@ fn split_at_commas(code: &str) -> String {
         .collect()
 }
 
+/// The two lists of the first `fit_line(a, b)`.
+fn fitted(code: &str) -> Option<(&str, &str)> {
+    let args = code.split_once("fit_line(")?.1.split_once(')')?.0;
+    args.split_once(',').map(|(a, b)| (a.trim(), b.trim()))
+}
+
 /// A formula that the engine refused, as it surely was meant.
 fn mended(code: &str, error: &str) -> Option<String> {
     let mut better = whole_lists(code);
@@ -199,6 +205,10 @@ impl Coprocessor for CgrmSciModule {
                 res["written"] = json!(code);
             }
         }
+        // A fit takes the list without uncertainty as x, and the model may have them the other way round.
+        if let (Some(true), Some((a, b))) = (res["error"].as_str().map(|e| e.contains("the x values have err")), cmd["code"].as_str().and_then(fitted)) {
+            res["hint"] = json!(format!("The exact list goes first: write fit_line({b}, {a})."));
+        }
         // Small models calculate the uncertainty by hand from a name that the fit doesn't have.
         if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("_err") && e.contains("is not defined")) {
             res["hint"] = json!("CGRM adds the uncertainty to every result by itself, and to what you calculate with it: leave this command out, and what uses its name.");
@@ -290,6 +300,8 @@ mod tests {
         // What Qwen3.5 9B wrote for the first example of the window
         assert_eq!(run(json!({"op": "eval", "code": "T2 = [x*x for x in T]"}))["written"], "T2 = (T*T)");
         assert_eq!(run(json!({"op": "eval", "code": "f = fit_line(L, T2)"}))["ok"], true);
+        let swapped = run(json!({"op": "eval", "code": "h = fit_line(T2, L)"}));
+        assert!(swapped["hint"].as_str().unwrap().contains("fit_line(L, T2)"), "{swapped}");
         let g = run(json!({"op": "eval", "code": "g_calc = 4*pi**2 / f_slope"}));
         assert!((g["value"].as_f64().unwrap() - 9.79).abs() < 0.1 && g["err_rss"].as_f64().unwrap() > 0.0, "{g}");
         let by_hand = run(json!({"op": "eval", "code": "g_err = (4*pi**2 / f_slope**2) * f_err"}));

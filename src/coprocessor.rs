@@ -216,6 +216,27 @@ fn powers_in_words(code: &str) -> String {
     out
 }
 
+fn with_code(cmd: &Value, code: String) -> Value {
+    let mut better = cmd.clone();
+    better["code"] = json!(code);
+    better
+}
+
+/// The code of a figure without the results of `show` that use a name, or nothing when the name isn't there.
+fn without_shown(code: &str, name: &str) -> Option<String> {
+    let start = code.find("show(")?;
+    let end = start + code[start..].find(')')?;
+    let uses = |arg: &&str| arg.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == name);
+    let args: Vec<&str> = code[start + 5..end].split(',').map(str::trim).collect();
+    let left: Vec<&str> = args.iter().copied().filter(|a| !uses(a)).collect();
+    if left.len() == args.len() {
+        return None;
+    }
+    let shown = if left.is_empty() { String::new() } else { format!("show({})", left.join(", ")) };
+    let code = format!("{}{shown}{}", &code[..start], &code[end + 1..]);
+    Some(code.split(';').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; "))
+}
+
 /// `show(g, "m/s^2")` as `show(g in m/s^2)`, if there is one.
 fn units_in_show(code: &str) -> Option<String> {
     let start = code.find("show(")? + 5;
@@ -242,32 +263,38 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
     let cmd = &cmd;
     let payload = |from: usize| Value::Array(ctx.commands[from..].iter().chain([cmd]).cloned().collect());
     let round = payload(ctx.round_start);
-    let first = figure::render(&round, figure::CARD_WIDTH);
-    // show(g, "m/s^2") has one meaning only, and the engine writes it show(g in m/s^2).
-    if let Some(code) = first.as_ref().err().filter(|e| e.to_json()["error"].as_str().is_some_and(|e| e.starts_with("show takes"))).and_then(|_| units_in_show(cmd["code"].as_str()?)) {
-        let mut better = cmd.clone();
-        better["code"] = json!(code);
-        return draw_figure(ctx, &better);
-    }
-    let drawn = first.map(|f| (round, f)).or_else(|error| {
+    let drawn = figure::render(&round, figure::CARD_WIDTH).map(|f| (round, f)).or_else(|first| {
         let turn = payload(0);
-        figure::render(&turn, figure::CARD_WIDTH).map(|f| (turn, f)).map_err(|_| error)
+        figure::render(&turn, figure::CARD_WIDTH).map(|f| (turn, f)).map_err(|last| (first, last))
     });
-    match drawn {
+    let (first, last) = match drawn {
         Ok((payload, figure)) => {
             let mut summary = figure.summary();
             summary["kind"] = json!("figure");
             ctx.latest_figure = Some((payload, figure));
-            summary
+            return summary;
         }
-        Err(error) => {
-            let mut refused = error.to_json();
-            if refused["hint"].is_null() && cmd["code"].as_str().is_some_and(|c| c.contains('\'')) {
-                refused["hint"] = json!("Write formulas and names without quotes: curve(x*exp(-x), x, 0, 8). Only words go between double quotes.");
-            }
-            refused
-        }
+        Err((first, last)) => (first.to_json(), last.to_json()),
+    };
+    let (code, error) = (cmd["code"].as_str().unwrap_or_default(), last["error"].as_str().unwrap_or_default());
+    // show(g, "m/s^2") has one meaning only, and the engine writes it show(g in m/s^2).
+    if let Some(better) = units_in_show(code).filter(|_| error.starts_with("show takes")) {
+        return draw_figure(ctx, &with_code(cmd, better));
     }
+    // A plot with one result less is still the plot, if it says so.
+    let unknown = error.strip_prefix("Variable '").and_then(|e| e.split_once("' is not defined")).map(|(name, _)| name);
+    if let Some((name, better)) = unknown.and_then(|name| Some((name, without_shown(code, name)?))) {
+        let mut drawn = draw_figure(ctx, &with_code(cmd, better));
+        if let Some(notes) = drawn["notes"].as_array_mut() {
+            notes.push(json!(format!("The plot leaves out {name}, because nothing calculated it.")));
+        }
+        return drawn;
+    }
+    let mut refused = first;
+    if refused["hint"].is_null() && code.contains('\'') {
+        refused["hint"] = json!("Write formulas and names without quotes: curve(x*exp(-x), x, 0, 8). Only words go between double quotes.");
+    }
+    refused
 }
 
 /// Plots as a model should write them, for data and for a formula.
@@ -519,6 +546,8 @@ mod tests {
         assert_eq!(powers_in_words(r#"title("T^2 in s**2 and x^12"); plot(L, T**2)"#), r#"title("T² in s² and x^12"); plot(L, T**2)"#);
         assert_eq!(units_in_show("plot(x); show(a, g, m/s²)").as_deref(), Some("plot(x); show(a, g in m/s^2)"));
         assert_eq!(units_in_show("show(a, b)"), None);
+        assert_eq!(without_shown("plot(x); show(y_max, a); mark(1)", "y_max").as_deref(), Some("plot(x); show(a); mark(1)"));
+        assert_eq!(without_shown("plot(y_max); show(a)", "y_max"), None);
         let reg = ModuleRegistry::default_scientific();
         let mut ctx = TurnContext::new();
         for c in [
@@ -532,6 +561,17 @@ mod tests {
             let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);
             assert_eq!(r["ok"], true, "{r}");
         }
+    }
+
+    #[test]
+    fn a_plot_is_drawn_without_what_nobody_calculated() {
+        let reg = ModuleRegistry::default_scientific();
+        let mut ctx = TurnContext::new();
+        let mut run = |code: &str| reg.dispatch_command(&mut ctx, &["sci", "canvas"], &json!({"op":"figure","code":code}));
+        let drawn = run("title(\"A curve\"); curve(x*exp(-x), x, 0, 8); show(y_max, x_max)");
+        assert_eq!(drawn["ok"], true, "{drawn}");
+        assert!(drawn["notes"].to_string().contains("leaves out y_max") && drawn["notes"].to_string().contains("leaves out x_max"), "{drawn}");
+        assert_eq!(run("curve(k*x, x, 0, 8); show(y_max)")["ok"], false);
     }
 
     #[test]

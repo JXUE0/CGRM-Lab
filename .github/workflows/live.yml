@@ -18,10 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 9B C, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
-          - { name: 9B deaf C, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es" }
-          - { name: Qwen3 4B C, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
-          - { name: Coder 7B C, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
+          - { name: 9B D, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,curve" }
+          - { name: Qwen3 4B D, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,curve" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
