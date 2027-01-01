@@ -224,7 +224,7 @@ try {
     assert.ok(steps.length >= 3 && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
     assert.match(steps.join("\n"), /se quedó sin espacio mientras pensaba/);
     assert.doesNotMatch(await page(), /no necesitó ninguna mochila/);
-    assert.match(await copied("Copiar el razonamiento"), /^The user says that it rains\.[^]*the command entails\./);
+    assert.match(await copied("Copiar el razonamiento"), /^See what each statement says\.\nThe user says that it rains\.[^]*the command entails\./);
     const whole = await copied("Copiar la hoja");
     assert.ok(whole.startsWith(rain), whole);
     if (times === 1) {
