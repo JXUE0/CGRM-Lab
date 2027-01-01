@@ -724,7 +724,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}",
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}{}",
+                    // Small models speak of the question of an example.
+                    if prompt.chars().count() < 200 { format!(" My question was: {prompt}") } else { String::new() },
                     still_doubtful(doubt.as_deref())
                 ),
             });

@@ -65,10 +65,11 @@ const CALLS: (&str, &str) = (
 );
 
 const OF_A_THING: &str = r#"
-I want to hear it, so make the sound, as close as a formula gets, and then say what I hear. Choose the numbers for THIS thing. u is the time since the last start, as in mod(t, 0.9).
-- A hit or a drop is one short tone that fades fast: exp(-k*u)*sin(tau*f*u), with k from 5 (long) to 60 (dry). Big things are low (60 to 200 Hz) and small ones high (600 to 3000 Hz).
-- A pitch that rises is sin(tau*(f*u + a*u*u)), and with a negative a it falls.
-- Wind, rain, sea or breath is noise(f*t, 0), louder and softer with a slow sin.
+I want to hear it, so make the sound of MY thing, as close as a formula gets, and then say what I hear. The bird of the example is only an example: take its form, and never its numbers, its title or its words.
+- Something that is hit, falls or calls is one short tone that fades, u being the time since it started: s = 0.5*exp(-k*u)*sin(tau*(f*u + a*u*u)). With a = 0 the pitch stays, with a > 0 it rises, and with a < 0 it falls.
+  A drop of water: f = 900, a = 5000, k = 25. A knock on wood: f = 180, a = 0, k = 30. A glass: f = 2400, a = 0, k = 6. A big bell: f = 200, a = 0, k = 1. A step: f = 90, a = -200, k = 35. Anything else goes between them: big things are low and slow, small ones high and quick.
+- To repeat it, u = mod(t, seconds between two). For once, u = t.
+- Wind, rain, sea or breath never stops, so it has no u: s = 0.5*(0.6 + 0.4*sin(tau*0.2*t))*noise(900*t, 0). Lower than 900 is deeper.
 - "reverb" is the echo of the room, from 0 (outside or a treated room) to 0.65 (a cave or a church)."#;
 
 const DOPPLER: &str = "\nFor something that passes by, take the formula of the example whole and change f0, v, d and the middle of ts. Never multiply a changing frequency by t.";

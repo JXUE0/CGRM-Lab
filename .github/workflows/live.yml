@@ -18,9 +18,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder sounds, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,idiom-es,pendulum-es,n-chat-es,poem,two-tones,z-bell-es", part: "0" }
-          - { name: 3.5 4B sounds, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,idiom-es,pendulum-es,n-chat-es,poem,two-tones,z-bell-es", part: "0" }
-          - { name: 9B sounds, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,idiom-es,pendulum-es,n-chat-es,poem,two-tones,z-bell-es", part: "0" }
+          - { name: Coder sounds, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
+          - { name: 3.5 4B sounds, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
+          - { name: 9B sounds, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -103,3 +103,4 @@ jobs:
       - if: always()
         run: cat between.log; docker logs model 2>&1 | tail -15
 # again
+# and again

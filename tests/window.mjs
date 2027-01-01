@@ -330,7 +330,7 @@ try {
   await look("7-comparison");
 
   // The list, a sheet of before, and the settings
-  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 9);
+  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 10);
   await click("#sheets .open", "I timed one swing");
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");
