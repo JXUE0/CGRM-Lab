@@ -18,9 +18,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder disc3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
-          - { name: 9B disc3, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
-          - { name: 4B disc3, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+          - { name: Qwen3.5 4B part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0" }
+          - { name: Qwen3.5 4B part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1" }
+          - { name: Qwen3.5 4B part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2" }
+          - { name: Qwen3.5 4B part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3" }
+          - { name: Qwen3.5 4B part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4" }
+          - { name: Coder 7B part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0" }
+          - { name: Coder 7B part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1" }
+          - { name: Coder 7B part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2" }
+          - { name: Coder 7B part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3" }
+          - { name: Coder 7B part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -68,6 +75,8 @@ jobs:
           CAP: ${{ matrix.cap }}
           CGRM_LIVE_URL: http://127.0.0.1:8080/v1
           CGRM_LIVE_ONLY: ${{ matrix.only }}
+          CGRM_LIVE_PART: ${{ matrix.part }}
+          CGRM_LIVE_PARTS: "5"
         run: |
           cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
           import http from "node:http";
