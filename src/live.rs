@@ -123,7 +123,8 @@ fn real_model() {
     if get("CGRM_LIVE_BACKPACKS", "") == "off" {
         toggles.mode = RoutingMode::Off;
     }
-    toggles.plan = get("CGRM_LIVE_PLAN", "") != "off";
+    toggles.plan = get("CGRM_LIVE_PLAN", "") == "on" || get("CGRM_LIVE_PLAN", "").is_empty();
+    toggles.first = get("CGRM_LIVE_PLAN", "") == "check";
 
     // Operations or questions, joined by commas. Nothing means all.
     let only = get("CGRM_LIVE_ONLY", "");

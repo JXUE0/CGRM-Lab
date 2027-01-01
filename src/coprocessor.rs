@@ -40,6 +40,9 @@ pub struct ModuleToggles {
     /// The model says how it would solve the question before it writes commands.
     #[serde(default = "yes")]
     pub plan: bool,
+    /// The model answers alone first, and CGRM only checks that answer. It takes the place of the plan.
+    #[serde(default)]
+    pub first: bool,
 }
 
 fn yes() -> bool {
@@ -54,6 +57,7 @@ impl Default for ModuleToggles {
             mode: RoutingMode::Auto,
             packs: BTreeMap::new(),
             plan: true,
+            first: false,
         }
     }
 }

@@ -555,7 +555,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let question = conversation(history, prompt);
 
     let mut asked = asked;
-    if toggles.plan && given.is_empty() {
+    if toggles.plan && !toggles.first && given.is_empty() {
         on_event(ProgressEvent::Stage("planning"));
         let mut msgs = history.to_vec();
         let programs = closed(registry, toggles, &[]);
@@ -580,6 +580,21 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         }
     }
 
+    // What the model says with nothing of Lab in front. It is the answer unless CGRM gives a reason to change it.
+    let mut before: Option<String> = None;
+    if toggles.first && given.is_empty() {
+        on_event(ProgressEvent::Stage("planning"));
+        let mut msgs = history.to_vec();
+        msgs.push(said("user", prompt));
+        let alone = ask(cfg, &msgs, ALONE, None, cancel, &mut |event| match event {
+            ProgressEvent::StreamDelta(text) => on_event(ProgressEvent::ThinkingDelta(text)),
+            event => on_event(event),
+        })?;
+        turn.add_completion(&alone);
+        turn.process_log.push("The model answered alone first".into());
+        before = Some(sanitize_visible_reply(&alone.content)).filter(|answer| !answer.is_empty());
+    }
+
     // Active backpack loop
     // The list of the others isn't here: with it, Coder 7B had the guide of a sound and asked for the drawings.
     let guide = |open: &[&'static str]| registry.build_system_prompt(open, &routed);
@@ -593,6 +608,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         role: "user".into(),
         content: asked,
     });
+    if let Some(answer) = &before {
+        conv.push(said("assistant", answer.as_str()));
+        conv.push(said("user", "Nobody has checked that answer. Write the commands that work out its numbers and verdicts again from the data of my question, and that make the drawing, sound or piece if I asked for one, in <cgrm>[...]</cgrm>, and STOP."));
+    }
 
     let route_step = format!("Backpacks for this question: {}", active_ids.join(", "));
     turn.process_log.push(route_step.clone());
@@ -653,6 +672,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 }
                 break;
             }
+            if silent && before.is_some() {
+                return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
+            }
             if silent {
                 turn.process_log.push("The model wrote no commands and no answer".into());
                 return Ok(turn.finish(String::new(), TurnStatus::OnlyThought, &question));
@@ -675,6 +697,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 continue;
             }
             turn.process_log.push("The model answered without writing commands".into());
+            let clean = before.take().filter(|_| turn.used.is_empty()).unwrap_or(clean);
             on_event(ProgressEvent::StreamDelta(clean.clone()));
             let status = turn.used_status();
             return Ok(turn.finish(clean, status, &question));
@@ -696,7 +719,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                     continue;
                 }
                 if turn.made_nothing() {
-                    return answer_alone(cfg, history, prompt, turn, cancel, &mut on_event);
+                    return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
                 }
                 conv.push(said("assistant", comp.content));
                 conv.push(said("user", "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands."));
@@ -710,6 +733,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         }
         let mut all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
 
+        if all_cmds.is_empty() && before.is_some() && turn.made_nothing() {
+            return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
+        }
         if all_cmds.is_empty() {
             let s = "The model needs no more commands".to_string();
             turn.process_log.push(s.clone());
@@ -847,7 +873,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             }
             continue;
         } else if round == MAX_TOOL_ROUNDS && turn.made_nothing() {
-            return answer_alone(cfg, history, prompt, turn, cancel, &mut on_event);
+            return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
         } else if had_error {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -879,6 +905,13 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 "<res>{res_json}</res>\nIf my question also asks for a {thing}, no command has made it yet: send it now in <cgrm>[...]</cgrm> and STOP. If it doesn't, write only <cgrm>[]</cgrm>."
             )));
             sound = conv.len();
+        } else if before.is_some() {
+            conv.push(said("user", format!(
+                "Results of the CGRM engine:\n<res>{res_json}</res>\nCompare them with the answer that you gave before. CGRM calculates well, but only what your commands say. If both agree, give me your answer again. If they don't, find which of the two reads my question right, and correct what was wrong. Answer me in the SAME language as my question, starting with the answer itself, and say if a part of it was not checked. Do NOT emit <cgrm> or <res> tags.{}{}",
+                if prompt.chars().count() < 200 { format!(" My question was: {prompt}") } else { String::new() },
+                still_doubtful(doubt.as_deref())
+            )));
+            break;
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -912,10 +945,12 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
 
 /// When no command gave a result, the person still has a question. The model answers it as it would with no backpack,
 /// without the guides and the errors in front, and the sheet says that nobody checked it.
+#[allow(clippy::too_many_arguments)]
 fn answer_alone(
     cfg: &EndpointConfig,
     history: &[ChatMsg],
     prompt: &str,
+    before: Option<String>,
     mut turn: Turn,
     cancel: &Arc<AtomicBool>,
     on_event: &mut dyn FnMut(ProgressEvent),
@@ -924,11 +959,19 @@ fn answer_alone(
     turn.process_log.push(note.clone());
     on_event(ProgressEvent::Stage("writing"));
     on_event(ProgressEvent::ProcessStep(note));
-    let mut msgs = history.to_vec();
-    msgs.push(said("user", prompt));
-    let comp = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
-    turn.add_completion(&comp);
-    let reply = sanitize_visible_reply(&comp.content);
+    let reply = match before {
+        Some(answer) => {
+            on_event(ProgressEvent::StreamDelta(answer.clone()));
+            answer
+        }
+        None => {
+            let mut msgs = history.to_vec();
+            msgs.push(said("user", prompt));
+            let comp = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+            turn.add_completion(&comp);
+            sanitize_visible_reply(&comp.content)
+        }
+    };
     // Values that the engine only took are no use of it.
     turn.used.clear();
     let status = if reply.is_empty() { TurnStatus::OnlyThought } else { turn.used_status() };
@@ -1453,6 +1496,21 @@ mod tests {
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
         assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
+    }
+
+    #[test]
+    fn a_model_that_answers_first_keeps_its_answer_unless_cgrm_gives_a_result() {
+        let works = r#"<cgrm>[{"op":"eval","code":"E = 0.5*47*uF*(12*V)**2"}]</cgrm>"#;
+        for (commands, reply) in [(works, "3.384 mJ, checked."), ("<cgrm>[]</cgrm>", "It is 3.4 mJ."), ("I can't.", "It is 3.4 mJ.")] {
+            let (base, reqs) = spawn_scripted_server(vec![(true, "It is 3.4 mJ.".into(), 20, 10), (false, commands.into(), 60, 40), (true, "3.384 mJ, checked.".into(), 90, 12)]);
+            let cfg = EndpointConfig { base_url: base, ..Default::default() };
+            let toggles = ModuleToggles { first: true, ..Default::default() };
+            let prompt = "A capacitor of 47 uF is charged to 12 V. How much energy does it store?";
+            let out = run_turn(&cfg, &[], prompt, &toggles, &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("first");
+            assert_eq!(out.reply, reply, "{commands}");
+            let reqs = reqs.lock().unwrap();
+            assert!(!reqs[0].contains("cgrm") && reqs[1].contains("It is 3.4 mJ."), "alone, and then with its answer in front");
+        }
     }
 
     #[test]
