@@ -314,9 +314,9 @@ try {
   await answered("the named gravity");
   await until("its plot", "document.querySelector('.picture img')?.naturalWidth > 0");
   assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*\bg, calculated by CGRM/);
-  const shown = await evaluate("document.querySelector('.picture img').alt");
-  console.log("RECORD plot", shown);
-  assert.doesNotMatch(shown, /9\.80?[67]/);
+  const told = await evaluate("document.querySelector('.picture img').alt");
+  console.log("RECORD plot", told);
+  assert.doesNotMatch(told, /9\.80?[67]/);
 
   // With and without CGRM
   await click("#new", "New sheet");
