@@ -57,8 +57,9 @@ const catalogue = createServer((req, res) => {
   req.on("end", () => {
     if (req.url !== "/v1/chat/completions") return res.writeHead(404).end("{}");
     const { model, messages, stream, max_tokens } = JSON.parse(body);
+    const plans = messages.at(-1).content.includes("Only plan it, and don't answer yet");
     sent.push(model);
-    room.push(max_tokens);
+    if (!plans) room.push(max_tokens);
     if (model !== running) {
       const error = { code: "model_not_found", message: `No running session found for model '${model}'`, param: "model", type: "invalid_request_error" };
       return res.writeHead(404).end(JSON.stringify({ error }));
@@ -66,6 +67,10 @@ const catalogue = createServer((req, res) => {
     if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
     res.setHeader("Content-Type", "text/event-stream");
     const line = (choice) => res.write(`data: ${JSON.stringify({ choices: [choice] })}\n\n`);
+    if (plans) {
+      line({ delta: { content: "See what each statement says." }, finish_reason: "stop" });
+      return res.end("data: [DONE]\n\n");
+    }
     if (thinks) {
       thinks--;
       line({ delta: { reasoning_content: "The user says that it rains. ".repeat(40) + "So I need the command entails." } });

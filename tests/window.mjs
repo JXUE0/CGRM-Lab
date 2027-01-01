@@ -137,12 +137,15 @@ const model = createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     const { messages } = JSON.parse(body);
-    requests.push(messages);
+    const plans = messages.at(-1).content.includes("Only plan it, and don't answer yet");
+    if (!plans) requests.push(messages);
     const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>") && !m.content.startsWith("CGRM ran nothing"))?.content || "";
     const script = SCRIPT.find((s) => asked.includes(s.about));
     const last = messages.at(-1).content;
     const alone = messages[0].role !== "system" && !last.includes("<res>") && !last.includes("<picture>");
-    const text = last.includes("I changed the data")
+    const text = plans
+      ? "Given: the values of the question. Put them in the formula."
+      : last.includes("I changed the data")
       ? "With the new data the slope is different, so g changes too."
       : alone
         ? "I think it is about 0.5 s."
@@ -155,7 +158,7 @@ const model = createServer((req, res) => {
     const say = (content) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
     const usage = { prompt_tokens: 700, completion_tokens: 200, total_tokens: 900 };
     const end = () => res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`);
-    if (!script.slow) return say(text), end();
+    if (plans || !script.slow) return say(text), end();
     const words = text.split(/(?<= )/);
     const more = setInterval(() => (words.length ? say(words.splice(0, 4).join("")) : (clearInterval(more), end())), 60);
   });

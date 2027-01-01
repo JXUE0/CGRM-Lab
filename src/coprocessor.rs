@@ -37,6 +37,13 @@ pub struct ModuleToggles {
     /// The other backpacks, by id. One that isn't here is on, as in the settings saved before it existed.
     #[serde(default)]
     pub packs: BTreeMap<String, bool>,
+    /// The model says how it would solve the question before it writes commands.
+    #[serde(default = "yes")]
+    pub plan: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 impl Default for ModuleToggles {
@@ -46,6 +53,7 @@ impl Default for ModuleToggles {
             canvas: true,
             mode: RoutingMode::Auto,
             packs: BTreeMap::new(),
+            plan: true,
         }
     }
 }

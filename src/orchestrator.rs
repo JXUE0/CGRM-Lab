@@ -24,6 +24,8 @@ const MAX_TOOL_ROUNDS: usize = 3;
 // The thinking of a model counts in its tokens. Half of these were not enough for one that can't stop thinking.
 /// Commands are short, so they need no thinking, and a long text is a model that repeats itself.
 const COMMANDS: Limits = Limits { max_tokens: 6144, max_visible: 8000, no_thinking: true };
+/// A few lines on how to solve it, before any command.
+const PLAN: Limits = Limits { max_tokens: 1200, max_visible: 3000, no_thinking: true };
 /// The engine already did the work.
 const EXPLANATION: Limits = Limits { max_tokens: 6144, max_visible: 12000, no_thinking: true };
 /// With no engine behind it. Qwen3.5 thought for minutes before it told who wrote a symphony.
@@ -181,6 +183,10 @@ fn said(role: &str, content: impl Into<String>) -> ChatMsg {
     ChatMsg { role: role.into(), content: content.into() }
 }
 
+/// Asked alone, with no guide in front. On questions that Lab had never seen, Qwen3.5 4B was right in 10 of 11 when it
+/// reasoned in its answer, and in 5 of 11 when it had to start with the commands: a bowl was built as a whole ball.
+const PLAN_ONLY: &str = "(Only plan it, and don't answer yet: a program does the arithmetic, draws, builds or makes the sound for you. In ten short lines at most, say what is given and what is asked; which formula, rules, shapes or notes solve it, with the numbers of my question put in; and what is easy to get wrong in it. If it is a real thing and I give no sizes or values, take the usual ones and say which.)";
+
 const INVENTED: &str = "The model told a result that CGRM never gave, so Lab asked it again";
 
 /// For an answer that speaks of results when nothing ran.
@@ -289,6 +295,11 @@ impl Turn {
         if !self.used.contains(&id) {
             self.used.push(id);
         }
+    }
+
+    /// Whether no command gave a result. A value that the engine only took is none.
+    fn made_nothing(&self) -> bool {
+        self.trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)).all(|(c, r)| r["ok"] != true || c["op"] == "assert" || c["op"] == "explain")
     }
 
     fn used_status(&self) -> TurnStatus {
@@ -530,6 +541,25 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // Numbers from earlier in the conversation are not the model's invention.
     let question = conversation(history, prompt);
 
+    let mut asked = asked;
+    if toggles.plan && given.is_empty() {
+        on_event(ProgressEvent::Stage("planning"));
+        let mut msgs = history.to_vec();
+        msgs.push(said("user", format!("{prompt}\n\n{PLAN_ONLY}")));
+        let plan = ask(cfg, &msgs, PLAN, None, cancel, &mut |event| match event {
+            ProgressEvent::StreamDelta(text) => on_event(ProgressEvent::ThinkingDelta(text)),
+            event => on_event(event),
+        })?;
+        turn.usage.add(&plan.usage);
+        turn.llm_ms += plan.latency_ms;
+        let notes = sanitize_visible_reply(&plan.content);
+        if !notes.is_empty() {
+            turn.process_log.push("The model planned how to solve it".into());
+            turn.thinking.push_str(&notes);
+            asked.push_str(&format!("\n\n(Your plan for it, which nobody has checked:\n{notes}\n)\nNow write the commands that do it."));
+        }
+    }
+
     // Active backpack loop
     // The list of the others isn't here: with it, Coder 7B had the guide of a sound and asked for the drawings.
     let guide = |open: &[&'static str]| registry.build_system_prompt(open, &routed);
@@ -645,12 +675,11 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                     again.temperature = again.temperature.max(RETRY_TEMPERATURE);
                     continue;
                 }
+                if turn.made_nothing() {
+                    return answer_alone(cfg, history, prompt, turn, cancel, &mut on_event);
+                }
                 conv.push(said("assistant", comp.content));
-                conv.push(said("user", if turn.used.is_empty() {
-                    "I couldn't read that either, so CGRM calculated nothing. Answer my question yourself, briefly and in its SAME language. Do NOT emit tags or commands, and do NOT say that CGRM checked anything."
-                } else {
-                    "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands."
-                }));
+                conv.push(said("user", "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands."));
                 break;
             }
         };
@@ -797,11 +826,13 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 again.temperature = again.temperature.max(RETRY_TEMPERATURE);
             }
             continue;
+        } else if round == MAX_TOOL_ROUNDS && turn.made_nothing() {
+            return answer_alone(cfg, history, prompt, turn, cancel, &mut on_event);
         } else if had_error {
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). In the SAME language as my question, say in plain words what CGRM could not do and why. Do NOT invent the missing results, and do NOT emit tags or commands.{}",
+                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). In the SAME language as my question, answer with the results that you have, and say in plain words what CGRM could not do. What is missing you can work out yourself, step by step, if you say that CGRM didn't check it. Do NOT emit tags or commands.{}",
                     still_doubtful(doubt.as_deref())
                 ),
             });
@@ -832,7 +863,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}{}{}",
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if they left out a part of my question, work that part out yourself and say that CGRM didn't check it. Do NOT emit <cgrm> or <res> tags.{}{}{}",
                     // Small models speak of the letters of their own formula, and of the question of an example.
                     if turn.used.contains(&"audio") { " For the sound, tell me in everyday words what I hear and why it sounds like that, with no names of fields and no letters of your formula." } else { "" },
                     if prompt.chars().count() < 200 { format!(" My question was: {prompt}") } else { String::new() },
@@ -857,6 +888,31 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         status => status,
     };
     Ok(turn.finish(reply, status, &question))
+}
+
+/// When no command gave a result, the person still has a question. The model answers it as it would with no backpack,
+/// without the guides and the errors in front, and the sheet says that nobody checked it.
+fn answer_alone(
+    cfg: &EndpointConfig,
+    history: &[ChatMsg],
+    prompt: &str,
+    mut turn: Turn,
+    cancel: &Arc<AtomicBool>,
+    on_event: &mut dyn FnMut(ProgressEvent),
+) -> Result<TurnOutcome, String> {
+    let note = "CGRM gave no result for it, so the model answers alone".to_string();
+    turn.process_log.push(note.clone());
+    on_event(ProgressEvent::Stage("writing"));
+    on_event(ProgressEvent::ProcessStep(note));
+    let mut msgs = history.to_vec();
+    msgs.push(said("user", prompt));
+    let comp = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+    turn.add_completion(&comp);
+    let reply = sanitize_visible_reply(&comp.content);
+    // Values that the engine only took are no use of it.
+    turn.used.clear();
+    let status = if reply.is_empty() { TurnStatus::OnlyThought } else { turn.used_status() };
+    Ok(turn.finish(reply, status, &conversation(history, prompt)))
 }
 
 fn pct_delta(baseline: u64, with_cgrm: u64) -> Option<f64> {
@@ -1036,8 +1092,13 @@ mod tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw).to_string();
-                reqs_c.lock().unwrap().push(req);
-                let next = {
+                let plans = req.contains("Only plan it, and don't answer yet");
+                if !plans {
+                    reqs_c.lock().unwrap().push(req);
+                }
+                let next = if plans {
+                    (true, "Put the numbers in the formula.".to_string(), 0, 0)
+                } else {
                     let mut q = queue.lock().unwrap();
                     if q.is_empty() {
                         (false, "done".to_string(), 10, 5)
@@ -1097,8 +1158,11 @@ mod tests {
                         break Value::Null;
                     }
                 };
-                asked_c.lock().unwrap().push(body);
-                let (thinks, says, ends) = answers.next().unwrap_or(("", "done", "stop"));
+                let plans = body.to_string().contains("Only plan it, and don't answer yet");
+                let (thinks, says, ends) = if plans { ("", "Put the numbers in the formula.", "stop") } else { answers.next().unwrap_or(("", "done", "stop")) };
+                if !plans {
+                    asked_c.lock().unwrap().push(body);
+                }
                 let sse = format!(
                     "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
                     json!({"choices": [{"delta": {"reasoning_content": thinks}}]}),
@@ -1169,6 +1233,20 @@ mod tests {
         let off = ModuleToggles { mode: RoutingMode::Off, ..Default::default() };
         run_turn(&cfg, &[], "What is entropy in one sentence?", &off, &reg, &cancel, |_| {}).expect("off");
         assert!(!reqs.lock().unwrap()[0].contains("CGRM"), "alone is alone");
+    }
+
+    #[test]
+    fn a_question_that_no_command_solves_still_gets_an_answer() {
+        let bad = r#"<cgrm>[{"op":"assert","s":"x","r":"v","o":3},{"op":"eval","code":"wobble(x)"}]</cgrm>"#;
+        let (base, reqs) = spawn_scripted_server(vec![
+            (false, bad.into(), 400, 60), (false, bad.replace("wobble", "wibble"), 400, 60), (false, bad.into(), 400, 60), (true, "Step by step, it is 12.".into(), 30, 20),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let out = run_turn(&cfg, &[], "Calculate the wobble of 3.", &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("an answer");
+        assert_eq!((out.reply.as_str(), &out.status), ("Step by step, it is 12.", &TurnStatus::NotUsed), "{:?}", out.process_log);
+        assert!(out.number_check.is_none() && out.thinking.contains("Put the numbers in the formula."));
+        let asked = reqs.lock().unwrap();
+        assert!(asked[0].contains("Your plan for it") && !asked[3].contains("<cgrm>") && !asked[3].contains("wobble(x)"), "the last one goes with no guide and no errors");
     }
 
     #[test]

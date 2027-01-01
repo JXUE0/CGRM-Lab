@@ -86,6 +86,7 @@ const WORDS = {
   pictureReady: ["CGRM will measure this picture and tell the model what it finds. The model doesn't see it.", "CGRM medirá esta imagen y le dirá al modelo lo que encuentre. El modelo no la ve."],
   compare: ["Compare", "Comparar"],
 
+  stage_planning: ["The model plans how to solve it", "El modelo piensa cómo resolverlo"],
   stage_asking: ["The model is reading the question", "El modelo lee la pregunta"],
   stage_correcting: ["The model is correcting a command", "El modelo corrige una orden"],
   stage_calculating: ["Calculating", "Calculando"],
@@ -592,6 +593,8 @@ const STEPS = [
   [/^CGRM is off, so the model answers alone$/, "CGRM está apagado, así que el modelo contesta solo"],
   [/^The model told a result that CGRM never gave, so Lab asked it again$/, "El modelo contó un resultado que CGRM nunca dio, así que Lab le preguntó otra vez"],
   [/^The model had its backpack and didn't use it, so Lab asked it again$/, "El modelo tenía su mochila y no la usó, así que Lab le preguntó otra vez"],
+  [/^The model planned how to solve it$/, "El modelo pensó cómo resolverlo"],
+  [/^CGRM gave no result for it, so the model answers alone$/, "CGRM no dio ningún resultado, así que el modelo contesta solo"],
   [/^The model asked for a backpack: (.+)$/, (_, ids) => `El modelo pidió una mochila: ${ids.split(", ").map(packName).join(", ")}`],
   [/^The question needs no backpack, so the model answers alone$/, "La pregunta no necesita ninguna mochila, así que el modelo contesta solo"],
   [/^The commands could not be read: The commands were cut.+$/, "Las órdenes se cortaron porque eran demasiado largas"],
