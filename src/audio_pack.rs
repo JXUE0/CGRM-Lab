@@ -547,7 +547,7 @@ mod tests {
         ] {
             assert!(!AudioPack.matches(other), "{other}");
         }
-        assert!(AudioPack.examples("an ambulance and its Doppler effect")[0].1.contains("sqrt") && AudioPack.examples("a chord").len() == 2);
+        assert!(AudioPack.examples("an ambulance and its Doppler effect")[0].1.contains("sqrt") && AudioPack.examples("a chord").len() == 3);
     }
 
     #[test]
