@@ -200,7 +200,7 @@ impl Coprocessor for CgrmSciModule {
     fn doubt(&self, command: &Value, results: &[Value], question: &str) -> Option<Doubt> {
         let result = results.last()?;
         if let Some(unit) = upside_down(command, result, question) {
-            let text = format!("g is an acceleration, in m/s^2, and this formula gives {unit}, so it is upside down. The slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, solve what multiplies x for g, and use that formula.");
+            let text = format!("g is an acceleration, in m/s^2, and this formula gives {unit}, so it is not right. The slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, solve what multiplies x for g, and use that formula.");
             return Some(Doubt { key: "doubt_gravity", text });
         }
         if let Some((name, g)) = off_the_line(results, question) {
