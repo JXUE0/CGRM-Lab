@@ -311,8 +311,8 @@ const PLOT_DATA: (&str, &str) = (
 /// multiply by the slope where they should divide. They also copy the formula, so its result is nothing that they are
 /// often asked for: with a fall here, one gave the g of a pendulum as 2/slope, with the right unit.
 const PLOT_LAW: (&str, &str) = (
-    "Discs cut from a sheet h = 2 mm thick have r = 1, 2, 3, 4 cm and m = 4.9, 19.8, 44.3, 79.0 g, each +/- 0.2 g. Fit a line to m against r**2, find the density rho, and plot it with its residuals.",
-    r#"[{"op":"explain","text":"m against r**2: m = (rho*pi*h)*r**2, so slope = rho*pi*h, and rho = slope/(pi*h)"},{"op":"assert","s":"h","r":"v","o":2,"unit":"mm"},{"op":"assert","s":"r","r":"v","o":[1,2,3,4],"unit":"cm"},{"op":"assert","s":"m","r":"v","o":[4.9,19.8,44.3,79.0],"unit":"g","err":0.2},{"op":"eval","code":"r2 = r**2; f = fit_line(r2, m)"},{"op":"eval","code":"rho = f_slope/(pi*h)"},{"op":"figure","code":"title(\"Mass and radius\"); plot(r2, m, f); residuals(f); show(rho in kg/m^3)"}]"#,
+    "A string d = 0.6 m long sounds at nu = 83, 118, 144, 167 Hz, each +/- 1 Hz, when a force F = 20, 40, 60, 80 N stretches it. Fit a line to nu**2 against F, find its linear density mu, and plot it with its residuals.",
+    r#"[{"op":"explain","text":"nu**2 against F: nu**2 = (1/(4*d**2*mu))*F, so slope = 1/(4*d**2*mu), and mu = 1/(4*d**2*slope)"},{"op":"assert","s":"d","r":"v","o":0.6,"unit":"m"},{"op":"assert","s":"F","r":"v","o":[20,40,60,80],"unit":"N"},{"op":"assert","s":"nu","r":"v","o":[83,118,144,167],"unit":"Hz","err":1},{"op":"eval","code":"nu2 = nu**2; f = fit_line(F, nu2)"},{"op":"eval","code":"mu = 1/(4*d**2*f_slope)"},{"op":"figure","code":"title(\"Force and frequency\"); plot(F, nu2, f); residuals(f); show(mu in g/m)"}]"#,
 );
 const OWN_LAW: &str = "- A line to y against x, in Spanish \"y frente a x\", is fit_line(x, y).\n- What a slope is equal to depends on the law. Before the fit, write in an explain step the law of MY question as y = (...)*x, with the y and the x of the fit and all its constants. What multiplies x is the slope: solve it for what I ask. The formula of an example is only for its own law.";
 const PLOT_CURVE: (&str, &str) = (
@@ -554,7 +554,7 @@ mod tests {
             }
             assert!(ctx.latest_figure.is_some());
             if question == PLOT_LAW.0 {
-                assert!((ctx.scalars["rho"] / 7850.0 - 1.0).abs() < 0.01, "{}", ctx.scalars["rho"]);
+                assert!((ctx.scalars["mu"] / 0.002 - 1.0).abs() < 0.02, "{}", ctx.scalars["mu"]);
             }
         }
     }
