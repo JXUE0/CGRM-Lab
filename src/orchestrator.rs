@@ -170,6 +170,10 @@ fn still_doubtful(why: Option<&str>) -> String {
     why.map_or(String::new(), |why| format!(" One doubt is left: {why} Unless it is mistaken, start by telling me that the result may not be what I asked for, and why."))
 }
 
+fn said(role: &str, content: impl Into<String>) -> ChatMsg {
+    ChatMsg { role: role.into(), content: content.into() }
+}
+
 /// What a model that answers alone has to know of where it is. Without it, one said that it can't make sounds, in a
 /// window that makes them.
 fn can_do(registry: &ModuleRegistry, toggles: &ModuleToggles) -> Option<String> {
@@ -485,7 +489,6 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         let comp = ask(&again, &conv, COMMANDS, Some("</cgrm>"), cancel, &mut on_event)?;
         turn.add_completion(&comp);
 
-        let said = |role: &str, content: String| ChatMsg { role: role.into(), content };
         let blocks = extract_cgrm_blocks(&comp.content);
         let tagged = comp.content.contains("<cgrm>");
         let whole = !comp.cut;
@@ -536,9 +539,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 }
                 conv.push(said("assistant", comp.content));
                 conv.push(said("user", if turn.used.is_empty() {
-                    "I couldn't read that either, so CGRM calculated nothing. Answer my question yourself, briefly and in its SAME language. Do NOT emit tags or commands, and do NOT say that CGRM checked anything.".into()
+                    "I couldn't read that either, so CGRM calculated nothing. Answer my question yourself, briefly and in its SAME language. Do NOT emit tags or commands, and do NOT say that CGRM checked anything."
                 } else {
-                    "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands.".into()
+                    "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands."
                 }));
                 break;
             }

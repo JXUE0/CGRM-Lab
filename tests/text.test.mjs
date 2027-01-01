@@ -152,7 +152,7 @@ test("the steps of a sheet are told in Spanish", () => {
   for (const [step, words] of Object.entries(steps)) if (words) assert.equal(stepText(step), words);
   // Every step that Lab writes, as it is in the source
   const source = ["orchestrator", "check"].map((f) => readFileSync(new URL(`../src/${f}.rs`, import.meta.url), "utf8").split("#[cfg(test)]\nmod tests")[0]).join("\n");
-  const starts = ["Backpacks for", "Round {", "The model ", "CGRM is off", "The question needs", "The commands could not", "Lab corrected", "Lab doubts", "No command made", "The engine refused", "CGRM-Canvas drew", "CGRM-Sci calc", "CGRM {id}", "CGRM read"];
+  const starts = ["Backpacks for", "Round {", "The model ", "CGRM is off", "The question needs", "The commands could not", "Lab corrected", "Lab mended", "Lab doubts", "No command made", "The engine refused", "CGRM-Canvas drew", "CGRM-Sci calc", "CGRM {id}", "CGRM read"];
   const code = source.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
   const written = [...code.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replaceAll('\\"', '"')).filter((x) => starts.some((s) => x.startsWith(s)) && !["The model wrote no explanation.", "The model wrote this command again."].includes(x));
   assert.ok(written.length >= 17, `${written.length} steps`);

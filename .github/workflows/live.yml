@@ -102,3 +102,4 @@ jobs:
           cargo test --release --locked -- --ignored --nocapture real_model
       - if: always()
         run: cat between.log; docker logs model 2>&1 | tail -15
+# again
