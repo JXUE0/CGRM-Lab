@@ -146,6 +146,13 @@ fn for_the_model(results: &[Value]) -> String {
         for key in ["sha256", "bytes", "width", "height", "render_ms", "latency_ms", "labels"] {
             fields.remove(key);
         }
+        // A sound or a solid has no verdict, and a model told that "the sound is a sound (verdict)".
+        if fields.get("kind").is_some_and(|k| k == "audio") || fields.get("verdict").is_some_and(|v| v == "solid") {
+            fields.remove("verdict");
+        }
+        if let Some(level) = fields.remove("peak_dbfs") {
+            fields.insert("loudest_level".into(), json!({"value": level, "unit": "dB, where 0 is the maximum"}));
+        }
     }
     // The word that commands use. A model that reads "rss" explains it as the error of the residuals.
     json!(results).to_string().replace("err_rss comes", "the err of a result comes").replace("err_rss", "err")
@@ -789,8 +796,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}{}",
-                    // Small models speak of the question of an example.
+                    "Results of the CGRM engine:\n<res>{res_json}</res>\nNow answer me in the SAME language as my question. Start with the answer itself, without repeating my question, and then add what helps to understand it (theory, equations or steps if I asked for them). Use ONLY the numbers, units and verdicts above, and don't list the ones that I didn't ask for. The results are only about the commands as you wrote them: if a command left out something of my question, say so. Do NOT emit <cgrm> or <res> tags.{}{}{}",
+                    // Small models speak of the letters of their own formula, and of the question of an example.
+                    if turn.used.contains(&"audio") { " For the sound, tell me in everyday words what I hear and why it sounds like that, with no names of fields and no letters of your formula." } else { "" },
                     if prompt.chars().count() < 200 { format!(" My question was: {prompt}") } else { String::new() },
                     still_doubtful(doubt.as_deref())
                 ),

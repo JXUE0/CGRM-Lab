@@ -106,3 +106,4 @@ jobs:
         run: cat between.log; docker logs model 2>&1 | tail -15
 # again
 # and again
+# the general rule

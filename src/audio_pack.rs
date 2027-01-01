@@ -65,12 +65,14 @@ const CALLS: (&str, &str) = (
 );
 
 const OF_A_THING: &str = r#"
-I want to hear it, so make the sound of MY thing, as close as a formula gets, and then say what I hear. The bird of the example is only an example: take its form, and never its numbers, its title or its words.
-- Something that is hit, falls or calls is one short tone that fades, u being the time since it started: s = 0.5*exp(-k*u)*sin(tau*(f*u + a*u*u)). With a = 0 the pitch stays, with a > 0 it rises, and with a < 0 it falls.
-  A drop of water: f = 900, a = 5000, k = 25. A knock on wood: f = 180, a = 0, k = 30. A glass: f = 2400, a = 0, k = 6. A big bell: f = 200, a = 0, k = 1. A step: f = 90, a = -200, k = 35. Anything else goes between them: big things are low and slow, small ones high and quick.
-- To repeat it, u = mod(t, seconds between two). For once, u = t.
-- Wind, rain, sea or breath never stops, so it has no u: s = 0.5*(0.6 + 0.4*sin(tau*0.2*t))*noise(900*t, 0). Lower than 900 is deeper.
-- "reverb" is the echo of the room, from 0 (outside or a treated room) to 0.65 (a cave or a church)."#;
+I want to hear it, so make the sound of MY thing, as close as a formula gets. The bird is only an example: take its form, and never its numbers, its title or its words. Before the command, think how MY thing makes its sound, and choose:
+- Once, again and again, or all the time? Once: u = t. Again: u = mod(t, seconds between two). All the time, and it has no u.
+- A note or a noise? What is hit, rings, turns or calls has a note: sin(tau*(f*u + a*u*u)). Air, water or sand that runs has none: noise(f*t, 0).
+- How high is f? The smaller the thing, the higher: an insect or a coin, 2000 to 5000 Hz; what fits in a hand, 500 to 2000; a person or a door, 100 to 500; a machine, a big drum or an engine, 40 to 120.
+- Does the pitch move? a > 0 when it rises, as in a hole that closes; a < 0 when it falls, as in what slows down or goes away; 0 when it stays. At the time u the pitch is f + 2*a*u.
+- How does it end? Multiply by exp(-k*u): metal and glass ring, k from 1 to 6; wood and plastic, 15 to 30; what is soft or wet, 20 to 60. What sounds all the time gets louder and softer: (0.7 + 0.3*sin(tau*0.3*t)).
+- Where is it? "reverb" goes from 0 (outside or a treated room) to 0.65 (a cave or a church).
+Most things are two of these added, each one at 0.1 to 0.5."#;
 
 const DOPPLER: &str = "\nFor something that passes by, take the formula of the example whole and change f0, v, d and the middle of ts. Never multiply a changing frequency by t.";
 
@@ -133,6 +135,9 @@ impl Backpack for AudioPack {
             "peak_dbfs": d.peak_db,
             "warnings": warnings.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(),
         });
+        if let Some(echo) = command["reverb"].as_f64().filter(|r| *r > 0.0) {
+            result["echo_of_the_room"] = json!({"value": echo, "from": 0, "to": 0.65});
+        }
         let mut items = vec![("duration".to_string(), format!("{} s", d.duration_s))];
         // The file goes on with the echo of the last note, and a melody of 2 s seemed to last 3.5.
         if let Some(end) = d.score_end_s {
