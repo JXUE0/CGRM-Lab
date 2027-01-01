@@ -1,4 +1,4 @@
-# Temporary: asks real models for the sound of a thing.
+# Temporary: the exam of tests/fresh.json, with Lab as it is, as it was, and with no backpack.
 name: Real models
 
 on:
@@ -18,22 +18,28 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder unseen part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0", parts: "2", set: unseen }
-          - { name: Coder unseen part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1", parts: "2", set: unseen }
-          - { name: Coder part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0", parts: "6", set: "" }
-          - { name: Coder part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1", parts: "6", set: "" }
-          - { name: Coder part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2", parts: "6", set: "" }
-          - { name: Coder part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3", parts: "6", set: "" }
-          - { name: Coder part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4", parts: "6", set: "" }
-          - { name: Coder part 5, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "5", parts: "6", set: "" }
-          - { name: Qwen3.5 4B unseen part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0", parts: "2", set: unseen }
-          - { name: Qwen3.5 4B unseen part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1", parts: "2", set: unseen }
-          - { name: Qwen3.5 4B part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0", parts: "6", set: "" }
-          - { name: Qwen3.5 4B part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1", parts: "6", set: "" }
-          - { name: Qwen3.5 4B part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2", parts: "6", set: "" }
-          - { name: Qwen3.5 4B part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3", parts: "6", set: "" }
-          - { name: Qwen3.5 4B part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4", parts: "6", set: "" }
-          - { name: Qwen3.5 4B part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "5", parts: "6", set: "" }
+          - { name: Coder new part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "0", parts: "3" }
+          - { name: Coder new part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "1", parts: "3" }
+          - { name: Coder new part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "2", parts: "3" }
+          - { name: Coder old part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "0", parts: "3" }
+          - { name: Coder old part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "1", parts: "3" }
+          - { name: Coder old part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "2", parts: "3" }
+          - { name: Coder off part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "0", parts: "3" }
+          - { name: Coder off part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "1", parts: "3" }
+          - { name: Coder off part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B new part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B new part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B new part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B old part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B old part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B old part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B off part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B off part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B off part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B thinks part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "0", parts: "4" }
+          - { name: Qwen3.5 4B thinks part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "1", parts: "4" }
+          - { name: Qwen3.5 4B thinks part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "2", parts: "4" }
+          - { name: Qwen3.5 4B thinks part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "3", parts: "4" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -45,45 +51,25 @@ jobs:
             ~/.cargo/git
             target
           key: live-${{ hashFiles('Cargo.lock') }}
-      - name: Choose the example
-        env:
-          EXAMPLE: ${{ matrix.example }}
+      # The Lab of before the list of backpacks and the general guides, with the same questions
+      - if: matrix.arm == 'old'
         run: |
-          cat > "$RUNNER_TEMP/example.py" <<'EOF'
-          import os
-          p = "src/coprocessor.rs"
-          s = open(p).read()
-          which = os.environ["EXAMPLE"]
-          a = s.index("const PLOT_LAW"); b = s.index("const OWN_LAW")
-          fall = r"""const PLOT_LAW: (&str, &str) = (
-              "A ball falls h = 1, 2, 3, 4 m in t = 0.45, 0.64, 0.78, 0.90 s, each +/- 0.01 s. Fit a line to t**2 against h, find g, and plot it with its residuals.",
-              r#"[{"op":"explain","text":"h = g*t**2/2, so t**2 = (2/g)*h: the slope is 2/g, and g = 2/slope"},{"op":"assert","s":"h","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"t","r":"v","o":[0.45,0.64,0.78,0.90],"unit":"s","err":0.01},{"op":"eval","code":"t2 = t**2; f = fit_line(h, t2)"},{"op":"eval","code":"g = 2/f_slope"},{"op":"figure","code":"title(\"Time and height\"); plot(h, t2, f); residuals(f); show(g in m/s^2)"}]"#,
-          );
-          """
-          ohm = r"""const PLOT_LAW: (&str, &str) = (
-              "A heater gets V = 4, 6, 8, 10 V and gives P = 1.62, 3.57, 6.45, 9.95 W, each +/- 0.05 W. Fit a line to P against V**2, find its resistance R, and plot it with its residuals.",
-              r#"[{"op":"explain","text":"P = V**2/R, so the slope is 1/R, and R = 1/slope"},{"op":"assert","s":"V","r":"v","o":[4,6,8,10],"unit":"V"},{"op":"assert","s":"P","r":"v","o":[1.62,3.57,6.45,9.95],"unit":"W","err":0.05},{"op":"eval","code":"V2 = V**2; f = fit_line(V2, P)"},{"op":"eval","code":"R = 1/f_slope"},{"op":"figure","code":"title(\"Power and voltage\"); plot(V2, P, f); residuals(f); show(R in ohm)"}]"#,
-          );
-          """
-          if which != "disc":
-              s = s[:a] + (fall if which == "old" else ohm) + s[b:]
-          if which == "old":
-              s = s.replace("specs.push(OWN_LAW.to_string());", "let _ = OWN_LAW;")
-          open(p, "w").write(s)
-          EOF
-          python3 "$RUNNER_TEMP/example.py"
+          git fetch --depth 1 origin 688c9a2b6edb66ec2ce12ce1e2a1d4c42a09f0fc
+          git checkout FETCH_HEAD -- src
+          git checkout "$GITHUB_SHA" -- src/live.rs
       - name: Start the model
         run: docker run -d --name model -p 127.0.0.1:8081:8080 ghcr.io/ggml-org/llama.cpp:server -hf ${{ matrix.model }} --no-mmproj -c 16384 -np 1 --host 0.0.0.0
       - run: cargo test --release --locked --no-run
       - name: Ask
         env:
           DEAF: ${{ matrix.deaf }}
-          CAP: ${{ matrix.cap }}
+          CAP: "99999"
           CGRM_LIVE_URL: http://127.0.0.1:8080/v1
-          CGRM_LIVE_ONLY: ${{ matrix.only }}
+          CGRM_LIVE_ONLY: ""
           CGRM_LIVE_PART: ${{ matrix.part }}
           CGRM_LIVE_PARTS: ${{ matrix.parts }}
-          CGRM_LIVE_SET: ${{ matrix.set }}
+          CGRM_LIVE_SET: fresh
+          CGRM_LIVE_BACKPACKS: ${{ matrix.arm }}
         run: |
           cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
           import http from "node:http";

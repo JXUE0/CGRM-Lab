@@ -3,6 +3,8 @@
 //!
 //! `tests/unseen.json` is apart: things that no guide or example names, with answers written before any model was asked.
 //! Its score is told by itself, and a guide is never changed because of it. CGRM_LIVE_SET=unseen asks those.
+//! `tests/fresh.json` is the exam. Each question has one answer that the model can give with backpacks or without them
+//! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies, and nothing in Lab is changed to pass it.
 //!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
@@ -12,7 +14,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::canvas_dsl::encode_png_rgba;
-use crate::coprocessor::{ModuleRegistry, ModuleToggles};
+use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode};
 use crate::llm_client::EndpointConfig;
 use crate::orchestrator::run_turn_with;
 use crate::picture_pack;
@@ -108,9 +110,17 @@ fn real_model() {
     let cfg = EndpointConfig { base_url: get("CGRM_LIVE_URL", "http://127.0.0.1:8080/v1"), model: get("CGRM_LIVE_MODEL", "local"), ..Default::default() };
     let part: usize = get("CGRM_LIVE_PART", "0").parse().unwrap();
     let parts: usize = get("CGRM_LIVE_PARTS", "1").parse().unwrap();
-    let questions: Vec<Value> = serde_json::from_str(if get("CGRM_LIVE_SET", "") == "unseen" { include_str!("../tests/unseen.json") } else { include_str!("../tests/live.json") }).unwrap();
+    let questions: Vec<Value> = serde_json::from_str(match get("CGRM_LIVE_SET", "").as_str() {
+        "unseen" => include_str!("../tests/unseen.json"),
+        "fresh" => include_str!("../tests/fresh.json"),
+        _ => include_str!("../tests/live.json"),
+    })
+    .unwrap();
     let registry = ModuleRegistry::default_scientific();
-    let toggles = ModuleToggles::default();
+    let mut toggles = ModuleToggles::default();
+    if get("CGRM_LIVE_BACKPACKS", "") == "off" {
+        toggles.mode = RoutingMode::Off;
+    }
 
     // Operations or questions, joined by commas. Nothing means all.
     let only = get("CGRM_LIVE_ONLY", "");
