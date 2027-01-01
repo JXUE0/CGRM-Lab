@@ -121,7 +121,7 @@ const model = createServer((req, res) => {
         ? "I think it is about 0.5 s."
         : script.again && last.includes("Send all the commands again")
           ? `<cgrm>${JSON.stringify(script.again)}</cgrm>`
-        : last.includes("<res>") || !script.commands.length
+        : last.includes("<res>") || last.includes("write the answer now") || !script.commands.length
           ? script.reply
           : `<cgrm>${JSON.stringify(script.commands)}</cgrm>`;
     res.setHeader("Content-Type", "text/event-stream");
