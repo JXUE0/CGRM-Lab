@@ -3,7 +3,7 @@
 use cgrm_audio::{render_audio, render_audio_viz_png, AudioSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{with_numbers, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
+use crate::backpack::{with_numbers, Answer, Backpack, Doubt, Field, Refusal, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
@@ -31,6 +31,15 @@ const NOT_HEARD: &[&str] = &[
 /// A name or a sentence sounds well or badly, and has no sound to make.
 const WRITTEN: &[&str] = &["frase", "nombre", "título", "titulo", "palabra", "sentence", " name", " title", " word", "phrase"];
 
+/// Pieces that someone may ask to play, or only ask about.
+const PIECES: &[&str] = &["sinfonía", "sinfonia", "symphony", "canción", "cancion", "song", "sonata", "himno", "anthem", "nana", "lullaby"];
+const PLAY: &[&str] = &["simul", "toca", "tócame", "play", "haz", "make", "crea", "genera", "reproduc", "compón", "compon una", "compose a", "interpreta"];
+
+fn plays_a_piece(low: &str) -> bool {
+    let words = || low.split(|c: char| !c.is_alphanumeric());
+    PIECES.iter().any(|p| words().any(|w| w.trim_end_matches('s') == *p)) && PLAY.iter().any(|p| words().any(|w| w.starts_with(p.split(' ').next().unwrap_or(p))) && low.contains(p))
+}
+
 /// Whether the question is about the sound of a thing of the world, and not of notes or hertz.
 fn sounds_like(prompt: &str) -> bool {
     let low = prompt.to_lowercase();
@@ -39,15 +48,21 @@ fn sounds_like(prompt: &str) -> bool {
 }
 
 const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of these forms:
+- a tone that stays, glides or pulses: "duration_s":4,"tone":{"from_hz":200,"to_hz":500,"pulses_per_s":2,"fade":0}. Lab writes its formula, so never write a changing pitch yourself (with "sin(tau*f*t)" it ends where nobody asked). Without to_hz it stays, pulses_per_s is how many times a second it gets loud and soft, and fade is how fast it dies out (0 it doesn't, 3 in a second, 20 at once). Several at once: "tone":[{...},{...}]
 - a formula of t in seconds, for left l and right r, with duration_s: "math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"
 - notes as NOTE:BEATS@VOLUME, one after the other, with the names of the question (A3 or La3): "bpm":96,"engine":"karplus","pattern":"A3:1 C4:1 ~:1 E4:2@0.7". ~ is a rest. ONLY notes that sound at the same time go in brackets, as a chord: [A3,C4,E4]:2. A beat lasts 60/bpm seconds.
 - several at once: "tracks":[{"name":"bass","engine":"fm","pattern":"A2:4"},{"name":"wind","math_code":"s = 0.2*noise(300*t,0); l = s; r = s"}]
 engine: karplus (plucked string), fm (bell, piano), subtractive (strings, bass), percussion (kick snare hihat clap tom timpani, and no notes).
+A whole symphony or song is too long, and you can't copy one that exists: make a short part of 5 to 15 s in its style, and tell me that it is only that.
 Keep the sum below 1, or all of it is turned down. A formula has only t: give every other name its value first, and end with l = ...; r = ..."#;
 
 const CHORD: (&str, &str) = (
     "Play on a piano, at 120 bpm, F4 and then E4, half a second each, and an A minor chord of 1 second at the end.",
     r#"{"op":"audio","title":"Two notes and a chord","bpm":120,"engine":"fm","pattern":"F4:1 E4:1 [A3,C4,E4]:2"}"#,
+);
+const GLIDE: (&str, &str) = (
+    "Make a 4 s sound that rises from 200 to 500 Hz.",
+    r#"{"op":"audio","title":"Rising tone","duration_s":4,"tone":{"from_hz":200,"to_hz":500}}"#,
 );
 const SWELL: (&str, &str) = (
     "Make a 3 s sound of a 200 Hz tone that grows from nothing.",
@@ -101,7 +116,7 @@ impl Backpack for AudioPack {
     fn matches(&self, prompt: &str) -> bool {
         let low = NOT_HEARD.iter().fold(prompt.to_lowercase(), |low, w| low.replace(w, " "));
         let written = ["sound like", "sounds like"].iter().any(|w| low.contains(w)) && WRITTEN.iter().any(|w| low.contains(w));
-        sounds_like(&low) || (!written && WORDS.iter().any(|w| low.contains(w)))
+        sounds_like(&low) || plays_a_piece(&low) || (!written && WORDS.iter().any(|w| low.contains(w)))
     }
 
     fn guide(&self, prompt: &str) -> String {
@@ -109,7 +124,19 @@ impl Backpack for AudioPack {
     }
 
     fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
-        if passes_by(prompt) { vec![PASSES] } else if sounds_like(prompt) { vec![CALLS] } else { vec![CHORD, SWELL] }
+        if passes_by(prompt) { vec![PASSES] } else if sounds_like(prompt) { vec![CALLS] } else { vec![CHORD, GLIDE, SWELL] }
+    }
+
+    fn doubt(&self, _: &Value, result: &Value, question: &str) -> Option<Doubt> {
+        let (from, to) = asked_glide(question)?;
+        let (starts, ends) = (result["starts_at"]["value"].as_f64()?, result["ends_at"]["value"].as_f64()?);
+        let far = |a: f64, b: f64| (a - b).abs() > 0.15 * b;
+        (far(starts, from) || far(ends, to)).then(|| Doubt {
+            key: "doubt_glide",
+            text: format!(
+                "The question asks for a sound from {from} to {to} Hz, and this one goes from about {starts} to {ends} Hz. Use \"tone\":{{\"from_hz\":{from},\"to_hz\":{to}}} with its \"duration_s\", in place of \"math_code\"."
+            ),
+        })
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -161,6 +188,12 @@ impl Backpack for AudioPack {
                 items.push(("wavelength_in_air".into(), format!("{} {}", wave.value, wave.unit)));
             }
         }
+        if let Some((starts, ends)) = glide(&sound.left, sound.sample_rate as f64).filter(|_| formulas) {
+            for (name, f) in [("starts_at", starts), ("ends_at", ends)] {
+                result[name] = json!({"value": f, "unit": "Hz"});
+                items.push((name.into(), format!("{f} Hz")));
+            }
+        }
         items.push(("peak".into(), format!("{} dBFS", d.peak_db)));
 
         let says = "The sound was made, and these numbers were measured in it.";
@@ -207,6 +240,10 @@ fn request(command: &Value) -> Result<AudioSpec, String> {
     let command = with_numbers(command, TEXTS);
     let mut spec = command.as_object().ok_or("The command is not an object.")?.clone();
     spec.remove("op");
+    if let Some(tone) = spec.remove("tone") {
+        let seconds = spec.get("duration_s").and_then(Value::as_f64).filter(|s| *s > 0.0).ok_or("A tone needs its \"duration_s\".")?;
+        spec.insert("math_code".into(), json!(formula_of(&tone, seconds)?));
+    }
     if !spec.contains_key("tracks") {
         let mut only = Map::new();
         for key in OF_TRACK {
@@ -223,6 +260,72 @@ fn request(command: &Value) -> Result<AudioSpec, String> {
         long_form(track.as_object_mut().ok_or("Each track has to be an object.")?);
     }
     serde_json::from_value(Value::Object(spec)).map_err(|e| e.to_string())
+}
+
+/// The formula of one tone or several. A model that writes it multiplies a changing frequency by t, and then the pitch
+/// moves twice as fast: what counts is the phase, which is the sum of the frequency over time.
+fn formula_of(tone: &Value, seconds: f64) -> Result<String, String> {
+    let one;
+    let tones = match tone.as_array() {
+        Some(list) => list.as_slice(),
+        None => {
+            one = [tone.clone()];
+            &one[..]
+        }
+    };
+    let loud = 0.5 / tones.len().max(1) as f64;
+    let mut parts = Vec::new();
+    for t in tones {
+        let number = |names: &[&str]| names.iter().find_map(|n| t[*n].as_f64());
+        let from = number(&["from_hz", "hz", "frequency"]).filter(|f| (1.0..=20_000.0).contains(f)).ok_or("A tone needs its \"from_hz\", from 1 to 20000.")?;
+        let to = number(&["to_hz"]).filter(|f| (1.0..=20_000.0).contains(f)).unwrap_or(from);
+        let (pulses, fade) = (number(&["pulses_per_s"]).unwrap_or(0.0), number(&["fade"]).unwrap_or(0.0));
+        let mut part = format!("{loud}*sin(tau*({from}*t + ({})*t*t))", (to - from) / (2.0 * seconds));
+        if pulses > 0.0 {
+            part.push_str(&format!("*(0.5 + 0.5*sin(tau*{pulses}*t))"));
+        }
+        if fade > 0.0 {
+            part.push_str(&format!("*exp(-{fade}*t)"));
+        }
+        parts.push(part);
+    }
+    if parts.is_empty() {
+        return Err("\"tone\" is empty.".into());
+    }
+    Ok(format!("s = {}; l = s; r = s", parts.join(" + ")))
+}
+
+/// The pitch near the start and near the end of a sound that has only one, when it moves: how often the wave goes up
+/// through zero. None for a chord, a noise or a tone that stays.
+fn glide(wave: &[f64], rate: f64) -> Option<(f64, f64)> {
+    let pitch = |part: &[f64]| {
+        let ups: Vec<f64> = part.windows(2).enumerate().filter(|(_, w)| w[0] < 0.0 && w[1] >= 0.0).map(|(i, w)| i as f64 - w[0] / (w[1] - w[0])).collect();
+        let mut gaps: Vec<f64> = ups.windows(2).map(|u| u[1] - u[0]).collect();
+        if gaps.len() < 3 {
+            return None;
+        }
+        gaps.sort_by(f64::total_cmp);
+        let at = |q: f64| gaps[((gaps.len() - 1) as f64 * q) as usize];
+        Some((rate / at(0.5), at(0.9) / at(0.1)))
+    };
+    let n = wave.len() / 12;
+    let ((starts, uneven), (ends, _)) = (pitch(wave.get(..n)?)?, pitch(&wave[wave.len() - n..])?);
+    (uneven < 1.3 && (starts - ends).abs() > 0.05 * starts).then_some((starts.round(), ends.round()))
+}
+
+/// The frequencies between which the question wants the sound to move: "de 200 a 900 Hz", "from 900 Hz to 400 Hz".
+fn asked_glide(question: &str) -> Option<(f64, f64)> {
+    let low = question.to_lowercase().replace("hz", " hz ");
+    let words: Vec<&str> = low.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();
+    let number = |w: &&str| w.trim_end_matches('.').parse::<f64>().ok();
+    (0..words.len()).find_map(|i| {
+        let from = number(words.get(i)?)?;
+        let mut rest = words[i + 1..].iter().filter(|w| **w != "hz");
+        let joined = ["a", "to", "hasta"].contains(rest.next()?);
+        let to = number(rest.next()?)?;
+        let hertz = words[i..].iter().take(6).any(|w| *w == "hz");
+        (joined && hertz && from != to).then_some((from, to))
+    })
 }
 
 /// Puts the engine inside `synth` and the formula outside it, which is where models get them wrong.
@@ -316,6 +419,11 @@ fn fields_of(command: &Value) -> Vec<Field> {
         }
         None => track("", ""),
     }
+    for at in ["/tone".to_string(), "/tone/0".into(), "/tone/1".into(), "/tone/2".into()] {
+        for (key, label) in [("from_hz", "from_hz"), ("hz", "from_hz"), ("to_hz", "to_hz"), ("pulses_per_s", "pulses"), ("fade", "fade")] {
+            add(format!("{at}/{key}"), label, at.strip_prefix("/tone/").and_then(|n| n.parse::<usize>().ok()).map_or(String::new(), |n| (n + 1).to_string()).as_str());
+        }
+    }
     add("/bpm".into(), "bpm", "");
     add("/duration_s".into(), "duration", "");
     add("/reverb".into(), "reverb", "");
@@ -342,6 +450,43 @@ mod tests {
     }
 
     #[test]
+    fn a_tone_goes_where_it_is_told() {
+        let tone = json!({"from_hz": 800, "to_hz": 600, "pulses_per_s": 3});
+        assert_eq!(formula_of(&tone, 2.0).unwrap(), "s = 0.5*sin(tau*(800*t + (-50)*t*t))*(0.5 + 0.5*sin(tau*3*t)); l = s; r = s");
+        let a = run(json!({"op": "audio", "duration_s": 2, "tone": tone}));
+        let at = |name: &str| a.result[name]["value"].as_f64().unwrap();
+        assert!((at("starts_at") - 800.0).abs() < 20.0 && (at("ends_at") - 600.0).abs() < 20.0, "{}", a.result);
+        assert_eq!(a.view.fields.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["/tone/from_hz", "/tone/to_hz", "/tone/pulses_per_s", "/duration_s"]);
+        let two = run(json!({"op": "audio", "duration_s": 2, "tone": [{"hz": 500}, {"hz": 700, "fade": 2}]}));
+        assert!((two.result["strongest_frequency"]["value"].as_f64().unwrap() - 500.0).abs() < 1.0);
+        assert!(AudioPack.run(&json!({"op": "audio", "tone": {"from_hz": 700}})).is_err_and(|r| r.error.contains("duration_s")));
+    }
+
+    #[test]
+    fn a_piece_is_played_only_when_asked() {
+        for yes in ["Puedes simular la sinfonía de Mozart", "Toca una canción de cuna", "Play a short song"] {
+            assert!(AudioPack.matches(yes), "{yes}");
+        }
+        for no in ["¿Quién escribió la sinfonía 40?", "Who wrote this song?", "¿Cuántas sonatas hay de Mozart?"] {
+            assert!(!AudioPack.matches(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn a_glide_that_leaves_its_range_is_doubted() {
+        assert_eq!(asked_glide("Un sonido que sube de 200 a 900 Hz en 2 s"), Some((200.0, 900.0)));
+        assert_eq!(asked_glide("It falls from 900 Hz to 400 Hz."), Some((900.0, 400.0)));
+        assert_eq!(asked_glide("Play 440 Hz for 3 s, and come back to 5"), None);
+        let asked = "Make a 3 s sound that falls from 900 Hz to 400 Hz";
+        let doubt = |code: &str| {
+            let command = json!({"op": "audio", "duration_s": 3, "math_code": code});
+            AudioPack.doubt(&command, &run(command.clone()).result, asked).map(|d| d.key)
+        };
+        assert_eq!(doubt("f = 900 - 500*t/3; s = 0.5*sin(tau*f*t); l = s; r = s"), Some("doubt_glide"));
+        assert_eq!(doubt("s = 0.5*sin(tau*(900*t - 83.333*t*t)); l = s; r = s"), None);
+    }
+
+    #[test]
     fn the_formula_can_be_inside_the_synth() {
         let a = run(json!({"op": "audio", "duration_s": 1, "tracks": [{"synth": {"engine": "math", "math_code": "l = 0.3*sin(tau*220*t); r = l"}}]}));
         assert_eq!(a.view.fields[0].path, "/tracks/0/synth/math_code");
@@ -360,7 +505,7 @@ mod tests {
     #[test]
     fn the_examples_make_the_sound_that_their_question_asks_for() {
         let heard = |(_, command): (&str, &str)| run(serde_json::from_str(command).unwrap());
-        for (example, hertz, within) in [(SWELL, 200.0, 0.01), (PASSES, 400.0, 0.1), (CALLS, 2300.0, 0.15)] {
+        for (example, hertz, within) in [(SWELL, 200.0, 0.01), (GLIDE, 350.0, 0.45), (PASSES, 400.0, 0.1), (CALLS, 2300.0, 0.15)] {
             let a = heard(example);
             let f = a.result["strongest_frequency"]["value"].as_f64().unwrap();
             assert!((f / hertz - 1.0).abs() < within && a.view.warnings.is_empty(), "{f} {:?}", a.view.warnings);
