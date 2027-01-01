@@ -137,28 +137,43 @@ fn upside_down<'a>(command: &Value, result: &'a Value, question: &str) -> Option
 /// The names that a model gives to the gravity of a question.
 const GRAVITY: &[&str] = &["g", "g_calc", "g_exp", "g_est", "g_fit", "gravity", "gravedad"];
 
-/// The name and the value of a g that the line of its own pendulum contradicts. The law holds on any planet, so the
-/// data say which g is theirs. A copied formula has the right unit and the wrong constant, and nobody else would tell.
-fn off_the_line(results: &[Value], question: &str) -> Option<(String, f64)> {
+/// A g that the line of its own data contradicts, with the law that says so. The law holds on any planet, so the data
+/// say which g is theirs. A copied or misremembered formula has the right unit and the wrong constant, and nobody else
+/// would tell.
+fn off_the_line(results: &[Value], question: &str) -> Option<(String, f64, bool)> {
+    const FALLS: &[&str] = &["free fall", "caída libre", "caida libre", "falls", "dropped", "cae ", "dejo caer", "se suelta", "se deja caer"];
+    // A body that swings whole has another law, and so does one that slides or meets the air.
+    const OTHER: &[&str] = &[
+        "físico", "fisico", "physical", "compound", "rod", "bar", "varilla", "barra", "regla", "ruler", "disco", "disk", "hoop", "aro", "torsion", "torsión", "incline", "inclined", "inclinado",
+        "ramp", "rampa", "air", "aire", "drag", "parachute", "paracaídas", "thrown", "lanzada", "lanzado",
+    ];
     let low = question.to_lowercase();
     let words: Vec<&str> = low.split(|c: char| !(c.is_alphanumeric() || c == '.')).filter(|w| !w.is_empty()).collect();
-    // A body that swings whole has another law.
-    const OTHER: &[&str] = &["físico", "fisico", "physical", "compound", "rod", "bar", "varilla", "barra", "regla", "ruler", "disco", "disk", "hoop", "aro", "torsion", "torsión"];
-    if !(low.contains("pendul") || low.contains("péndul")) || words.iter().any(|w| OTHER.contains(w)) {
+    let pendulum = low.contains("pendul") || low.contains("péndul");
+    if !(pendulum || FALLS.iter().any(|w| low.contains(w))) || words.iter().any(|w| OTHER.contains(w)) {
         return None;
     }
     let size = |q: &Value, unit: &str| q["value"].as_f64().filter(|v| q["unit"] == unit && *v > 0.0);
     let bound = |r: &Value| r["bound_vars"].as_object().cloned().unwrap_or_default();
     let (name, g) = bound(results.last()?).iter().find_map(|(k, q)| Some((k.clone(), size(q, "m/s^2")?)).filter(|_| GRAVITY.contains(&k.as_str())))?;
-    let inverse = results.iter().rev().filter(|r| r["ok"] == true).find_map(|r| {
-        bound(r).iter().filter(|(k, _)| k.ends_with("_slope")).find_map(|(_, q)| size(q, "s^2/m").or_else(|| Some(1.0 / size(q, "m/s^2")?)))
+    // g times this is a number that only the law says.
+    let (times, straight) = results.iter().rev().filter(|r| r["ok"] == true).find_map(|r| {
+        bound(r).iter().filter(|(k, _)| k.ends_with("_slope")).find_map(|(_, q)| {
+            let over = size(q, "m/s^2").map(|v| (1.0 / v, true));
+            size(q, "s^2/m").map(|v| (v, false)).or(over)
+        })
     })?;
-    // One swing, or the time of several that the question counts.
-    const COUNTS: &[(&str, f64)] = &[("five", 5.0), ("cinco", 5.0), ("ten", 10.0), ("diez", 10.0), ("twenty", 20.0), ("veinte", 20.0), ("thirty", 30.0), ("treinta", 30.0), ("fifty", 50.0), ("cincuenta", 50.0)];
-    let count = |w: &&str| COUNTS.iter().find(|(name, _)| name == w).map(|(_, n)| *n).or_else(|| w.parse::<u32>().ok().filter(|n| *n >= 5).map(f64::from));
-    let swings = (g * inverse).sqrt() / (2.0 * std::f64::consts::PI);
-    let fits = std::iter::once(1.0).chain(words.iter().filter_map(count)).any(|n| (swings / n - 1.0).abs() < 0.08);
-    (!fits).then_some((name, g))
+    let near = |got: f64, law: f64| (got / law - 1.0).abs() < 0.16;
+    let fits = if pendulum {
+        // One swing, or the time of several that the question counts.
+        const COUNTS: &[(&str, f64)] = &[("five", 5.0), ("cinco", 5.0), ("ten", 10.0), ("diez", 10.0), ("twenty", 20.0), ("veinte", 20.0), ("thirty", 30.0), ("treinta", 30.0), ("fifty", 50.0), ("cincuenta", 50.0)];
+        let count = |w: &&str| COUNTS.iter().find(|(name, _)| name == w).map(|(_, n)| *n).or_else(|| w.parse::<u32>().ok().filter(|n| *n >= 5).map(f64::from));
+        std::iter::once(1.0).chain(words.iter().filter_map(count)).any(|n| near(g * times, 4.0 * std::f64::consts::PI.powi(2) * n * n))
+    } else {
+        // The height against the time squared, or the speed against the time
+        near(g * times, 2.0) || (straight && near(g * times, 1.0))
+    };
+    (!fits).then_some((name, g, pendulum))
 }
 
 pub struct CgrmSciModule;
@@ -203,9 +218,10 @@ impl Coprocessor for CgrmSciModule {
             let text = format!("g is an acceleration, in m/s^2, and this formula gives {unit}, so it is not right. The slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, solve what multiplies x for g, and use that formula.");
             return Some(Doubt { key: "doubt_gravity", text });
         }
-        if let Some((name, g)) = off_the_line(results, question) {
-            let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and the law of a pendulum, T = 2*pi*sqrt(L/g). The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
-            return Some(Doubt { key: "doubt_pendulum", text });
+        if let Some((name, g, pendulum)) = off_the_line(results, question) {
+            let (key, law) = if pendulum { ("doubt_pendulum", "the law of a pendulum, T = 2*pi*sqrt(L/g)") } else { ("doubt_fall", "the law of a fall from rest, h = g*t**2/2") };
+            let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
+            return Some(Doubt { key, text });
         }
         const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000"];
         let code = command["code"].as_str().filter(|_| result["unit"].is_string())?;
@@ -346,7 +362,12 @@ mod tests {
         assert_eq!(with(10.0, line, "g = 4*pi**2*100/f_slope", &ten), None);
         assert_eq!(with(10.0, line, "g = 4*pi**2/f_slope", asked), None);
         assert_eq!(with(1.0, line, "g = 2/f_slope", &asked.replace("péndulo", "péndulo físico")), None);
-        assert_eq!(with(1.0, line, "g = 2/f_slope", "Una bola cae. Ajusta una recta a t**2 frente a h y calcula g."), None);
+        // The same numbers as if they were of a fall, which has another constant
+        let fall = "Una bola cae desde el reposo. Ajusta una recta a T**2 frente a L y calcula g.";
+        assert_eq!(with(1.0, line, "g = 2/f_slope", fall), None);
+        assert_eq!(with(1.0, line, "g = 1/f_slope", fall), Some("doubt_fall"));
+        assert_eq!(with(1.0, "f = fit_line(T**2, L)", "g = 2*f_slope", fall), None);
+        assert_eq!(with(1.0, line, "g = 1/f_slope", &fall.replace("cae", "cae por una rampa")), None);
     }
 
     #[test]

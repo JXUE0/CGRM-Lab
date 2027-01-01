@@ -147,7 +147,7 @@ fn for_the_model(results: &[Value]) -> String {
         }
     }
     // The word that commands use. A model that reads "rss" explains it as the error of the residuals.
-    json!(results).to_string().replace("\"err_rss\":", "\"err\":")
+    json!(results).to_string().replace("err_rss comes", "the err of a result comes").replace("err_rss", "err")
 }
 
 /// The doubts about the last commands, which can use what the ones before them calculated.

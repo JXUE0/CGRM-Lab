@@ -285,6 +285,7 @@ const WORDS = {
   doubt_unseen: ["Something of the drawing can't be seen, because no color uses it.", "Falta algo en el dibujo, porque el modelo no le dio color."],
   doubt_gravity: ["What the model calls g doesn't have the unit of an acceleration, so its formula is wrong.", "Lo que el modelo llama g no tiene unidad de aceleración, así que su fórmula está mal."],
   doubt_pendulum: ["With the slope of your line, the law of a pendulum, T = 2π√(L/g), gives another value. The model's formula may lack a constant.", "Con la pendiente de tu recta, la ley del péndulo, T = 2π√(L/g), da otro valor. A la fórmula del modelo puede faltarle una constante."],
+  doubt_fall: ["With the slope of your line, the law of a fall from rest, h = g·t²/2, gives another value. The model's formula may have another constant.", "Con la pendiente de tu recta, la ley de la caída desde el reposo, h = g·t²/2, da otro valor. La fórmula del modelo puede tener otra constante."],
   inDoubt: ["{0} is in doubt.", "{0} está en duda."],
   theResult: ["The result", "El resultado"],
   doubt_factor: ["The formula converts units by hand, and CGRM already does it. Check the result.", "La fórmula convierte unidades a mano, y CGRM ya lo hace. Comprueba el resultado."],
