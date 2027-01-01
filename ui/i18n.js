@@ -595,6 +595,7 @@ const STEPS = [
   [/^The model told a result that CGRM never gave, so Lab asked it again$/, "El modelo contó un resultado que CGRM nunca dio, así que Lab le preguntó otra vez"],
   [/^The model had its backpack and didn't use it, so Lab asked it again$/, "El modelo tenía su mochila y no la usó, así que Lab le preguntó otra vez"],
   [/^The model planned how to solve it$/, "El modelo pensó cómo resolverlo"],
+  [/^The model answered alone first$/, "El modelo contestó solo primero"],
   [/^CGRM gave no result for it, so the model answers alone$/, "CGRM no dio ningún resultado, así que el modelo contesta solo"],
   [/^The model asked for a backpack: (.+)$/, (_, ids) => `El modelo pidió una mochila: ${ids.split(", ").map(packName).join(", ")}`],
   [/^The question needs no backpack, so the model answers alone$/, "La pregunta no necesita ninguna mochila, así que el modelo contesta solo"],
