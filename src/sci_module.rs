@@ -117,6 +117,17 @@ fn mended(code: &str, error: &str) -> Option<String> {
     (better != code).then_some(better)
 }
 
+/// The unit of a g that is not one of an acceleration, in a question about gravity. Small models multiply by the slope
+/// of a pendulum's line, where they should divide.
+fn upside_down<'a>(command: &Value, result: &'a Value, question: &str) -> Option<&'a str> {
+    const ABOUT: &[&str] = &["pendul", "péndul", "gravit", "graved", "free fall", "caída", "caida", "falls", "cae "];
+    let (name, _) = command["code"].as_str()?.rsplit(';').next()?.split_once('=')?;
+    let is_g = matches!(name.trim(), "g" | "g_calc" | "g_exp" | "g_est" | "g_fit" | "gravity" | "gravedad");
+    let low = question.to_lowercase();
+    let unit = result["unit"].as_str()?;
+    (is_g && unit != "m/s^2" && ABOUT.iter().any(|w| low.contains(w))).then_some(unit)
+}
+
 pub struct CgrmSciModule;
 
 impl CgrmSciModule {
@@ -152,8 +163,12 @@ impl Coprocessor for CgrmSciModule {
         }
     }
 
-    /// "distance/time*1000/3600", when the engine has converted the units already.
+    /// "distance/time*1000/3600", when the engine has converted the units already, or a g that isn't an acceleration.
     fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
+        if let Some(unit) = upside_down(command, result, question) {
+            let text = format!("g is an acceleration, in m/s^2, and this formula gives {unit}, so it is not right. Write what the slope is equal to, solve it for g, and use that formula.");
+            return Some(Doubt { key: "doubt_gravity", text });
+        }
         const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000"];
         let code = command["code"].as_str().filter(|_| result["unit"].is_string())?;
         let factor = code
@@ -248,6 +263,16 @@ mod tests {
             assert!(!CgrmSciModule.matches_prompt(not), "{not}");
         }
         assert!(asks_to_calculate("Compute the mass of a 3D part") && !asks_to_calculate("A 3D steel cylinder of 20 mm. What is its mass?"));
+    }
+
+    #[test]
+    fn a_gravity_with_the_wrong_unit_is_doubted() {
+        let asked = "Ajusta una recta a T**2 frente a L y calcula g. Es un péndulo.";
+        let doubt = |code: &str, unit: &str, question: &str| CgrmSciModule.doubt(&json!({"op": "eval", "code": code}), &json!({"ok": true, "unit": unit}), question).map(|d| d.key);
+        assert_eq!(doubt("g = 4*pi**2*f_slope", "s^2/m", asked), Some("doubt_gravity"));
+        assert_eq!(doubt("g = 4*pi**2/f_slope", "m/s^2", asked), None);
+        assert_eq!(doubt("g = 2*m", "kg", "How many grams are two of them?"), None);
+        assert_eq!(doubt("h = 4*f_slope", "s^2/m", asked), None);
     }
 
     #[test]

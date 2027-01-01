@@ -216,6 +216,22 @@ fn powers_in_words(code: &str) -> String {
     out
 }
 
+/// `show(g, "m/s^2")` as `show(g in m/s^2)`, if there is one.
+fn units_in_show(code: &str) -> Option<String> {
+    let start = code.find("show(")? + 5;
+    let end = start + code[start..].find(')')?;
+    let mut args: Vec<String> = Vec::new();
+    for arg in code[start..end].split(',').map(str::trim) {
+        let unit = arg.trim_matches('"').replace('²', "^2").replace('³', "^3");
+        match args.last_mut().filter(|last| (arg.starts_with('"') || arg.contains('/')) && !arg.contains(" in ") && !last.contains(" in ")) {
+            Some(last) => *last = format!("{last} in {unit}"),
+            None => args.push(arg.to_string()),
+        }
+    }
+    let better = format!("{}{}{}", &code[..start], args.join(", "), &code[end..]);
+    (better != code).then_some(better)
+}
+
 /// A model that corrects itself sends all its commands again, so the round comes first. If it sent only the
 /// figure, the whole turn has what it needs.
 fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
@@ -226,7 +242,14 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
     let cmd = &cmd;
     let payload = |from: usize| Value::Array(ctx.commands[from..].iter().chain([cmd]).cloned().collect());
     let round = payload(ctx.round_start);
-    let drawn = figure::render(&round, figure::CARD_WIDTH).map(|f| (round, f)).or_else(|error| {
+    let first = figure::render(&round, figure::CARD_WIDTH);
+    // show(g, "m/s^2") has one meaning only, and the engine writes it show(g in m/s^2).
+    if let Some(code) = first.as_ref().err().filter(|e| e.to_json()["error"].as_str().is_some_and(|e| e.starts_with("show takes"))).and_then(|_| units_in_show(cmd["code"].as_str()?)) {
+        let mut better = cmd.clone();
+        better["code"] = json!(code);
+        return draw_figure(ctx, &better);
+    }
+    let drawn = first.map(|f| (round, f)).or_else(|error| {
         let turn = payload(0);
         figure::render(&turn, figure::CARD_WIDTH).map(|f| (turn, f)).map_err(|_| error)
     });
@@ -252,10 +275,11 @@ const PLOT_DATA: (&str, &str) = (
     "Draw these points with their best line: t = 0, 1, 2, 3 s and h = 5.1, 7, 8.8, 11.2 cm.",
     r#"[{"op":"assert","s":"t","r":"v","o":[0,1,2,3],"unit":"s"},{"op":"assert","s":"h","r":"v","o":[5.1,7,8.8,11.2],"unit":"cm"},{"op":"eval","code":"f = fit_line(t, h)"},{"op":"figure","code":"title(\"Height\"); plot(t, h, f); show(f_slope)"}]"#,
 );
-/// For a line through a power of the data, which is how a law becomes a line.
+/// For a line through a power of the data, which is how a law becomes a line. Without the step in words, small models
+/// multiply by the slope where they should divide.
 const PLOT_LAW: (&str, &str) = (
-    "x = 1, 2, 3, 4 m and v = 4.4, 6.3, 7.6, 8.9 m/s, each +/- 0.1 m/s. Fit a line to v**2 against x, find the acceleration a, and plot it with its residuals.",
-    r#"[{"op":"assert","s":"x","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"v","r":"v","o":[4.4,6.3,7.6,8.9],"unit":"m/s","err":0.1},{"op":"eval","code":"v2 = v**2; f = fit_line(x, v2)"},{"op":"eval","code":"a = f_slope/2"},{"op":"figure","code":"title(\"Speed and distance\"); plot(x, v2, f); residuals(f); show(a)"}]"#,
+    "A ball falls h = 1, 2, 3, 4 m in t = 0.45, 0.64, 0.78, 0.90 s, each +/- 0.01 s. Fit a line to t**2 against h, find g, and plot it with its residuals.",
+    r#"[{"op":"explain","text":"h = g*t**2/2, so t**2 = (2/g)*h: the slope is 2/g, and g = 2/slope"},{"op":"assert","s":"h","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"t","r":"v","o":[0.45,0.64,0.78,0.90],"unit":"s","err":0.01},{"op":"eval","code":"t2 = t**2; f = fit_line(h, t2)"},{"op":"eval","code":"g = 2/f_slope"},{"op":"figure","code":"title(\"Time and height\"); plot(h, t2, f); residuals(f); show(g in m/s^2)"}]"#,
 );
 const PLOT_CURVE: (&str, &str) = (
     "Plot y = 3 sin(2x) for x from 0 to 5.",
@@ -493,6 +517,8 @@ mod tests {
     #[test]
     fn a_power_in_the_words_of_a_figure_is_not_a_typed_number() {
         assert_eq!(powers_in_words(r#"title("T^2 in s**2 and x^12"); plot(L, T**2)"#), r#"title("T² in s² and x^12"); plot(L, T**2)"#);
+        assert_eq!(units_in_show("plot(x); show(a, g, m/s²)").as_deref(), Some("plot(x); show(a, g in m/s^2)"));
+        assert_eq!(units_in_show("show(a, b)"), None);
         let reg = ModuleRegistry::default_scientific();
         let mut ctx = TurnContext::new();
         for c in [
@@ -500,6 +526,8 @@ mod tests {
             json!({"op":"assert","s":"T","r":"v","o":[2.0,2.8,3.5],"unit":"s"}),
             json!({"op":"eval","code":"T_sq = T**2; f = fit_line(L, T_sq)"}),
             json!({"op":"figure","code":"title(\"T^2 vs L\"); plot(L, T_sq, f); label(T_sq, \"T^2\")"}),
+            json!({"op":"eval","code":"g = 4*pi**2/f_slope"}),
+            json!({"op":"figure","code":"plot(L, T_sq, f); residuals(f); show(f_slope, g, \"m/s^2\")"}),
         ] {
             let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);
             assert_eq!(r["ok"], true, "{r}");

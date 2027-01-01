@@ -1,0 +1,76 @@
+# Temporary: asks the question of the pendulum to real models that think, through a server that ignores the order not to.
+name: Real models
+
+on:
+  push:
+    branches: [claude/lab-engine-and-redesign-ym2mto]
+    paths: [.github/workflows/live.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: 9B C, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
+          - { name: 9B deaf C, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es" }
+          - { name: Qwen3 4B C, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
+          - { name: Coder 7B C, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,points-es,curve" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: live-${{ hashFiles('Cargo.lock') }}
+      - name: Start the model
+        run: docker run -d --name model -p 127.0.0.1:8081:8080 ghcr.io/ggml-org/llama.cpp:server -hf ${{ matrix.model }} --no-mmproj -c 16384 -np 1 --host 0.0.0.0
+      - run: cargo test --release --locked --no-run
+      - name: Ask
+        env:
+          DEAF: ${{ matrix.deaf }}
+          CAP: ${{ matrix.cap }}
+          CGRM_LIVE_URL: http://127.0.0.1:8080/v1
+          CGRM_LIVE_ONLY: ${{ matrix.only }}
+        run: |
+          cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
+          import http from "node:http";
+          http.createServer((req, res) => {
+            let body = "";
+            req.on("data", (d) => (body += d));
+            req.on("end", () => {
+              if (body) {
+                const asked = JSON.parse(body);
+                console.log(`ASKED ${asked.max_tokens} ${JSON.stringify(asked.chat_template_kwargs)} ${asked.messages.at(-1).content.slice(-160).replaceAll("\n", " ")}`);
+                if (process.env.DEAF) {
+                  delete asked.reasoning_effort;
+                  asked.chat_template_kwargs = { enable_thinking: true };
+                }
+                asked.max_tokens = Math.min(asked.max_tokens, Number(process.env.CAP));
+                body = JSON.stringify(asked);
+              }
+              const on = http.request({ host: "127.0.0.1", port: 8081, path: req.url, method: req.method, headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, (r) => {
+                res.writeHead(r.statusCode, { "Content-Type": r.headers["content-type"] || "text/plain" });
+                r.on("data", (d) => String(d).match(/"finish_reason":"\w+"/g)?.forEach((m) => console.log(m)));
+                r.pipe(res);
+              });
+              on.on("error", (e) => res.writeHead(502).end(String(e)));
+              on.end(body);
+            });
+          }).listen(8080, "127.0.0.1");
+          EOF
+          node "$RUNNER_TEMP/between.mjs" > between.log &
+          for i in $(seq 240); do curl -sf localhost:8080/health && break; sleep 5; done
+          cargo test --release --locked -- --ignored --nocapture real_model
+      - if: always()
+        run: cat between.log; docker logs model 2>&1 | tail -15

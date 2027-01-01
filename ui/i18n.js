@@ -282,6 +282,7 @@ const WORDS = {
   doubt_halfway: ["A hole stops inside the piece and doesn't go through.", "Un agujero se queda dentro de la pieza y no la atraviesa."],
   doubt_names: ["A rule uses something that no fact gives, so nothing can follow from it.", "Una regla usa algo que ningún hecho da, así que de ella no puede salir nada."],
   doubt_unseen: ["Something of the drawing can't be seen, because no color uses it.", "Falta algo en el dibujo, porque el modelo no le dio color."],
+  doubt_gravity: ["What the model calls g doesn't have the unit of an acceleration, so its formula is wrong.", "Lo que el modelo llama g no tiene unidad de aceleración, así que su fórmula está mal."],
   doubt_factor: ["The formula converts units by hand, and CGRM already does it. Check the result.", "La fórmula convierte unidades a mano, y CGRM ya lo hace. Comprueba el resultado."],
   files: ["Files", "Archivos"],
   title_audio: ["Notes and formulas", "Notas y fórmulas"],
