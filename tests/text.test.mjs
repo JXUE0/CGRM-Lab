@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { engineText, modelError, setLanguage, stepText } from "../ui/i18n.js";
-import { blocks, inline, isCloud, markNumbers, orderModels, originOf, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
+import { askedMeasure, blocks, inline, isCloud, markNumbers, orderModels, originOf, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
 
 const sources = (text) => inline(text).filter((t) => t.number).map((t) => [t.number, t.source]);
 
@@ -152,7 +152,7 @@ test("the steps of a sheet are told in Spanish", () => {
   for (const [step, words] of Object.entries(steps)) if (words) assert.equal(stepText(step), words);
   // Every step that Lab writes, as it is in the source
   const source = ["orchestrator", "check"].map((f) => readFileSync(new URL(`../src/${f}.rs`, import.meta.url), "utf8").split("#[cfg(test)]\nmod tests")[0]).join("\n");
-  const starts = ["Backpacks for", "Round {", "The model ", "CGRM is off", "The question needs", "The commands could not", "Lab mended", "Lab doubts", "No command made", "The engine refused", "CGRM-Canvas drew", "CGRM-Sci calc", "CGRM {id}", "CGRM read"];
+  const starts = ["Backpacks for", "Round {", "The model ", "CGRM is off", "The question needs", "The commands could not", "Lab corrected", "Lab doubts", "No command made", "The engine refused", "CGRM-Canvas drew", "CGRM-Sci calc", "CGRM {id}", "CGRM read"];
   const code = source.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
   const written = [...code.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replaceAll('\\"', '"')).filter((x) => starts.some((s) => x.startsWith(s)) && !["The model wrote no explanation.", "The model wrote this command again."].includes(x));
   assert.ok(written.length >= 17, `${written.length} steps`);
@@ -162,4 +162,18 @@ test("the steps of a sheet are told in Spanish", () => {
   }
   setLanguage("en");
   assert.equal(stepText("CGRM logic answered: follows"), "CGRM logic answered: follows");
+});
+
+test("the large number is the one that the question asks for", () => {
+  const forks = [["duration", "4 s"], ["strongest_frequency", "440 Hz"], ["other_frequencies", "444 Hz"], ["wavelength_in_air", "0.7795 m"]];
+  assert.deepEqual(askedMeasure("Dos diapasones de 440 Hz y 444 Hz. ¿Cuántas pulsaciones por segundo oiré?", "audio", forks), ["beats", "4", ""]);
+  assert.deepEqual(askedMeasure("¿Cuál es la frecuencia más fuerte?", "audio", forks), ["strongest_frequency", "440", "Hz"]);
+  assert.equal(askedMeasure("Haz el sonido de dos diapasones de 440 Hz y 444 Hz", "audio", forks), null);
+  assert.equal(askedMeasure("How many beats per second do I hear?", "audio", forks.slice(0, 2)), null, "with one frequency there are none");
+  assert.equal(askedMeasure("Play it at 90 beats per minute", "audio", forks), null);
+  assert.equal(askedMeasure("An ambulance passes by. What frequency do I hear?", "audio", forks), null);
+  const plate = [["mass", "186.2 g"], ["volume", "50.29 cm³"], ["size_xyz", "44 × 48 × 44 mm"]];
+  assert.deepEqual(askedMeasure("How much does it weigh?", "solid", plate), ["mass", "186.2", "g"]);
+  assert.deepEqual(askedMeasure("¿Qué volumen tiene?", "solid", plate), ["volume", "50.29", "cm³"]);
+  assert.equal(askedMeasure("Haz una taza en 3D", "solid", plate), null);
 });

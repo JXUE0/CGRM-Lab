@@ -13,6 +13,7 @@ use crate::audio_pack::AudioPack;
 use crate::backpack::{Doubt, PackModule, View};
 use crate::canvas_dsl::{render_canvas_with_labels, CanvasLabel, CanvasRender};
 use crate::figure;
+use crate::llm_client::ChatMsg;
 use crate::logic_pack::LogicPack;
 use crate::picture_pack::PicturePack;
 use crate::sci_module::{asks_to_calculate, CgrmSciModule, WORKED};
@@ -61,6 +62,8 @@ pub struct TurnContext {
     pub latest_figure: Option<(Value, Figure)>,
     /// What the sheet shows for the last command of a backpack.
     pub view: Option<View>,
+    /// The names that the model gave to the gravity that it calculates, which here is g.
+    pub own_gravity: Vec<String>,
 }
 
 impl TurnContext {
@@ -73,6 +76,7 @@ impl TurnContext {
             round_start: 0,
             latest_figure: None,
             view: None,
+            own_gravity: Vec::new(),
         }
     }
 
@@ -238,6 +242,69 @@ fn without_shown(code: &str, name: &str) -> Option<String> {
     Some(code.split(';').map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join("; "))
 }
 
+/// What a formula gives a name to: `f` and `g` in `f = fit_line(x, y); g = 2*f_slope`.
+fn named(code: &str) -> impl Iterator<Item = &str> {
+    code.split(';').filter_map(|s| s.split_once('=')).map(|(name, _)| name.trim())
+}
+
+fn has_word(code: &str, word: &str) -> bool {
+    code.split(|c: char| !(c.is_alphanumeric() || c == '_')).any(|w| w == word)
+}
+
+fn with_word(code: &str, word: &str, other: &str) -> String {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(code.len());
+    let mut rest = code;
+    while let Some(at) = rest.find(word) {
+        let end = at + word.len();
+        let whole = !rest[..at].ends_with(in_word) && !rest[end..].starts_with(in_word);
+        out.push_str(&rest[..at]);
+        out.push_str(if whole { other } else { word });
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
+/// g_0, g_calc, g_0_exp and the like.
+fn is_own_gravity(name: &str) -> bool {
+    const ENDS: &[&str] = &["calc", "calculated", "calculada", "exp", "experimental", "est", "fit", "measured", "medida", "result", "value", "val"];
+    let rest = ["g_0", "g0", "g"].iter().find_map(|start| name.strip_prefix(start));
+    name != "g" && rest.is_some_and(|r| r.is_empty() || r.strip_prefix('_').is_some_and(|end| ENDS.contains(&end)))
+}
+
+/// A command with its calculated gravity called g. Small models call it g_0, which is a constant of CGRM: the
+/// calculation was refused, the plot showed 9.81, and after the correction the sheet had two values of g.
+fn own_names(ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {
+    let code = cmd["code"].as_str().filter(|_| cmd["op"] == "eval" || cmd["op"] == "figure")?;
+    let gives_g = |from: usize| ctx.commands[from..].iter().any(|c| c["op"] == "eval" && c["code"].as_str().is_some_and(|c| named(c).any(|n| n == "g")));
+    // A g that the question gives, or that the model already has, is another one.
+    let taken = has_word(code, "g")
+        || ctx.commands.iter().any(|c| c["op"] == "assert" && c["s"] == "g")
+        || gives_g(if ctx.own_gravity.is_empty() { 0 } else { ctx.round_start });
+    let new = named(code).find(|n| is_own_gravity(n)).filter(|n| cmd["op"] == "eval" && !taken && !ctx.own_gravity.iter().any(|o| o == n));
+    if let Some(name) = new {
+        ctx.own_gravity.push(name.to_string());
+    }
+    let better = ctx.own_gravity.iter().fold(code.to_string(), |code, name| with_word(&code, name, "g"));
+    (better != code).then(|| with_code(cmd, better))
+}
+
+/// A plot of a fit that shows CGRM's constant g_0 where the gravity of those data should be.
+fn shows_a_constant(ctx: &TurnContext, cmd: &Value) -> Option<Value> {
+    let code = cmd["code"].as_str().filter(|_| cmd["op"] == "figure")?;
+    let shown = code.split_once("show(")?.1.split(')').next()?;
+    let calculated = |c: &Value| c["op"] == "eval" && c["code"].as_str().is_some_and(|c| c.contains("fit_line("));
+    if !has_word(shown, "g_0") || has_word(shown, "g") || !ctx.commands.iter().any(calculated) {
+        return None;
+    }
+    Some(json!({
+        "ok": false,
+        "code": "ERR_FIGURE_DATA",
+        "error": "g_0 is a constant of CGRM, 9.80665 m/s^2, so the plot would not show the gravity of these data.",
+        "hint": "Show the name of the gravity that you calculated from the fit, as in show(g in m/s^2)."
+    }))
+}
+
 /// `show(g, "m/s^2")` as `show(g in m/s^2)`, if there is one.
 fn units_in_show(code: &str) -> Option<String> {
     let start = code.find("show(")? + 5;
@@ -372,6 +439,22 @@ impl ModuleRegistry {
         self.modules.iter().find(|m| m.ops().contains(&op)).map(|m| m.id())
     }
 
+    /// The text that says which backpacks a question needs. "And with 450 Hz?" needs the ones of the question before.
+    pub fn routed(&self, history: &[ChatMsg], prompt: &str, toggles: &ModuleToggles) -> String {
+        const STARTS: &[&str] = &["y ", "¿y ", "ahora ", "con ", "pero ", "más ", "mas ", "and ", "now ", "with ", "but ", "what if ", "¿qué pasa si ", "que pasa si ", "qué pasa si "];
+        const AGAIN: &[&str] = &["hazlo ", "hazla ", "cámbia", "cambia ", "otra vez", "make it ", "change it", "again"];
+        const TALKS: &[&str] = &["por qué", "por que", "porque", "why", "gracias", "thank"];
+        let low = prompt.trim().to_lowercase();
+        let changes = low.chars().count() < 160 && !TALKS.iter().any(|w| low.contains(w)) && (STARTS.iter().any(|w| low.starts_with(w)) || AGAIN.iter().any(|w| low.contains(w)));
+        if toggles.mode == RoutingMode::Auto && changes && self.active_ids_for_prompt(prompt, toggles).is_empty() {
+            let asked = |m: &&ChatMsg| m.role == "user" && !self.active_ids_for_prompt(&m.content, toggles).is_empty();
+            if let Some(before) = history.iter().rev().find(asked) {
+                return format!("{}\n{prompt}", before.content);
+            }
+        }
+        prompt.to_string()
+    }
+
     pub fn active_ids_for_prompt(&self, prompt: &str, toggles: &ModuleToggles) -> Vec<&'static str> {
         if toggles.mode == RoutingMode::Off {
             return Vec::new();
@@ -464,6 +547,17 @@ impl ModuleRegistry {
         enabled_ids: &[&'static str],
         cmd: &Value,
     ) -> Value {
+        let Some(own) = own_names(ctx, cmd) else {
+            return shows_a_constant(ctx, cmd).unwrap_or_else(|| self.run(ctx, enabled_ids, cmd));
+        };
+        let mut res = self.run(ctx, enabled_ids, &own);
+        if res["written"].is_null() {
+            res["written"] = own["code"].clone();
+        }
+        res
+    }
+
+    fn run(&self, ctx: &mut TurnContext, enabled_ids: &[&'static str], cmd: &Value) -> Value {
         let op = cmd.get("op").and_then(|v| v.as_str()).unwrap_or("");
         if op == "explain" {
             let txt = cmd.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -494,6 +588,47 @@ impl ModuleRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_to_the_question_before_keeps_its_backpack() {
+        let reg = ModuleRegistry::default_scientific();
+        let auto = ModuleToggles::default();
+        let said = |content: &str| [ChatMsg { role: "user".into(), content: content.into() }, ChatMsg { role: "assistant".into(), content: "Done.".into() }];
+        let ids = |before: &str, prompt: &str| reg.active_ids_for_prompt(&reg.routed(&said(before), prompt, &auto), &auto);
+        assert!(ids("Haz el sonido de un diapasón de 440 Hz", "¿Y más grave?").contains(&"audio"));
+        assert!(ids("Make in 3D a steel cylinder", "Make it twice as long").contains(&"solid"));
+        assert!(ids("Haz el sonido de un diapasón de 440 Hz", "¿Y por qué se oye así?").is_empty());
+        assert!(ids("Haz el sonido de un diapasón de 440 Hz", "¿Qué libro me recomiendas?").is_empty());
+        assert!(ids("¿Qué libro me recomiendas?", "¿Y otro más corto?").is_empty());
+    }
+
+    #[test]
+    fn a_calculated_gravity_is_g_whatever_the_model_calls_it() {
+        let reg = ModuleRegistry::default_scientific();
+        let data = [json!({"op":"assert","s":"L","r":"v","o":[0.4,0.7,1.0],"unit":"m"}), json!({"op":"assert","s":"T","r":"v","o":[1.27,1.68,2.01],"unit":"s"})];
+        let run = |ctx: &mut TurnContext, op: &str, code: &str| reg.dispatch_command(ctx, &["sci", "canvas"], &json!({"op": op, "code": code}));
+        let fresh = || {
+            let mut ctx = TurnContext::new();
+            data.iter().for_each(|d| assert_eq!(reg.dispatch_command(&mut ctx, &["sci"], d)["ok"], true));
+            assert_eq!(run(&mut ctx, "eval", "T2 = T**2; f = fit_line(L, T2)")["ok"], true);
+            ctx
+        };
+        for name in ["g_0", "g_0_calc", "g_calc", "g0"] {
+            let mut ctx = fresh();
+            let g = run(&mut ctx, "eval", &format!("{name} = 4*pi**2/f_slope"));
+            assert_eq!((g["ok"].as_bool(), g["written"].as_str()), (Some(true), Some("g = 4*pi**2/f_slope")), "{g}");
+            let plot = run(&mut ctx, "figure", &format!("plot(L, T2, f); show({name} in m/s^2)"));
+            assert_eq!((plot["ok"].as_bool(), plot["written"].as_str()), (Some(true), Some("plot(L, T2, f); show(g in m/s^2)")), "{plot}");
+        }
+        // With the constant as such, nothing changes.
+        let mut ctx = fresh();
+        assert!(run(&mut ctx, "eval", "T_1 = 2*pi*sqrt(L/g_0)")["written"].is_null());
+        let constant = run(&mut ctx, "figure", "plot(L, T2, f); show(g_0 in m/s^2)");
+        assert!(constant["error"].as_str().is_some_and(|e| e.contains("constant of CGRM")), "{constant}");
+        run(&mut ctx, "eval", "g = 4*pi**2/f_slope");
+        assert!(run(&mut ctx, "eval", "g_exp = 2*f_slope")["written"].is_null(), "two gravities stay two");
+        assert_eq!(run(&mut ctx, "figure", "plot(L, T2, f); show(g in m/s^2, g_0 in m/s^2)")["ok"], true, "a comparison");
+    }
 
     #[test]
     fn test_auto_router_passive_vs_math_vs_visual() {

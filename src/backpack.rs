@@ -83,8 +83,6 @@ pub struct View {
     /// Another key, and what it holds: `broken`, `clash`...
     pub detail: Option<(&'static str, String)>,
     pub tone: Tone,
-    /// The number that the person will look for first: what it is, its value and its unit.
-    pub main: Option<(&'static str, String, &'static str)>,
     pub fields: Vec<Field>,
     pub values: Vec<Values>,
     pub steps: Vec<Step>,

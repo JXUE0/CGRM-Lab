@@ -69,6 +69,18 @@ SCRIPT.unshift(
 );
 SCRIPT.push(
   {
+    // g_0 is a constant of CGRM, and the plot showed it beside the calculated gravity.
+    about: "three strings",
+    commands: [
+      { op: "assert", s: "L", r: "v", o: [0.4, 0.7, 1], unit: "m" },
+      { op: "assert", s: "T", r: "v", o: [1.27, 1.68, 2.01], unit: "s", err: 0.01 },
+      { op: "eval", code: "t2 = T**2; f = fit_line(L, t2)" },
+      { op: "eval", code: "g_0 = 4*pi**2/f_slope" },
+      { op: "figure", code: 'title("Period and length"); plot(L, t2, f); residuals(f); show(g_0 in m/s^2)' },
+    ],
+    reply: "The slope gives the gravity of the sheet.",
+  },
+  {
     about: "forks",
     commands: [{ op: "audio", title: "Two forks", duration_s: 4, math_code: "s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s" }],
     reply: "You will hear **4 beats per second**, the difference between 444 Hz and 440 Hz. The two waves add up when they go together and cancel when they don't.",
@@ -229,7 +241,7 @@ try {
   await answered("the sound");
   await until("the player", "document.querySelector('audio')?.duration > 3.9 && document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(text, /Strongest frequency\. CGRM made it/);
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^4\s+Beats per second\. It is the difference/, "what was asked, and not the strongest frequency");
   assert.match(text, /44[04][\d.]* Hz/);
   await look("10-sound");
   await type(".step input[inputmode=decimal]", "2");
@@ -293,6 +305,18 @@ try {
   assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /^0\.49\d* ± [^]*g is in doubt\. With the slope of your line/);
   assert.match(await evaluate("document.querySelector('.check').innerText"), /^The result above is in doubt/);
   await look("15-doubt");
+
+  // One gravity on the sheet, and not the constant too
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await type("#question", "I timed three strings of 0.4, 0.7 and 1 m: T = 1.27, 1.68, 2.01 s, each +/- 0.01 s. Fit T**2 against L and find g.");
+  await click("#ask", "Ask");
+  await answered("the named gravity");
+  await until("its plot", "document.querySelector('.picture img')?.naturalWidth > 0");
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*\bg, calculated by CGRM/);
+  const shown = await evaluate("document.querySelector('.picture img').alt");
+  console.log("RECORD plot", shown);
+  assert.doesNotMatch(shown, /9\.80?[67]/);
 
   // With and without CGRM
   await click("#new", "New sheet");

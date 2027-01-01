@@ -2,7 +2,7 @@
 // The text of a model never goes into innerHTML: only createElement and textContent, and KaTeX without trust.
 
 import { engineText, known, stepText, t } from "./i18n.js";
-import { blocks, inline, markNumbers, numberText, readNumber, resultLines, unitText } from "./text.js";
+import { askedMeasure, blocks, inline, markNumbers, numberText, readNumber, resultLines, unitText } from "./text.js";
 
 /** h("p.check", {title}, "text", node) */
 export function h(tag, ...rest) {
@@ -105,13 +105,19 @@ export function numberCheck(check, before, onRewrite, otherVerdict = false, inDo
 const stepOf = (step) =>
   step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block;
 
+const measureOf = (view, question) => askedMeasure(question, view.pack, view.values.find((v) => v.label === "measured")?.items || []);
+
 /** What a backpack answered, in a line. */
-function resultText(sheet, i) {
+function resultText(sheet, i, question) {
   const view = sheet.views[i];
   if (!view) return "";
   const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
-  return view.main ? `${t(`m_${view.main[0]}`)}: ${[view.main[1], view.main[2]].filter(Boolean).join(" ")}` : title;
+  const asked = measureOf(view, question);
+  return asked ? `${t(`m_${asked[0]}`)}: ${[asked[1], asked[2]].filter(Boolean).join(" ")}` : title;
 }
+
+/** A name without the ending that a model gives to what it calculates. */
+const shortName = (name) => name?.replace(/_(calc|calculated|calculada|result|value|val)$/, "");
 
 const isList = (c) => c.op === "assert" && Array.isArray(c.o);
 const isScalar = (c) => c.op === "assert" && typeof c.o === "number";
@@ -134,7 +140,7 @@ function resultBlock(tone, title, note, small) {
 const doubtOf = (sheet, i) => sheet.doubts?.find(([at]) => at === i)?.[1];
 
 /** The answer in one block: the last calculation, or the verdict of a backpack. */
-function headline(sheet) {
+function headline(sheet, question) {
   let at = -1;
   sheet.commands.forEach((c, i) => {
     if ((c.op === "eval" && sheet.results[i].ok) || sheet.views[i]) at = i;
@@ -147,9 +153,10 @@ function headline(sheet) {
     const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
     const why = known(`w_${view.verdict}`) ? t(`w_${view.verdict}`) : "";
     const detail = view.detail ? t(`d_${view.detail[0]}`, view.detail[1]) : "";
-    if (view.main && view.tone === "holds") {
-      const [label, value, unit] = view.main;
-      return resultBlock("holds", value, `${t(`m_${label}`)}. ${why}`, unit);
+    const asked = view.tone === "holds" && measureOf(view, question);
+    if (asked) {
+      const [label, value, unit] = asked;
+      return resultBlock("holds", value, `${t(`m_${label}`)}. ${label === "beats" ? t("w_beats") : why}`, unit);
     }
     return resultBlock(`${view.tone}.words`, title, [why, detail].filter(Boolean).join(" "));
   }
@@ -168,9 +175,9 @@ function headline(sheet) {
     return resultBlock(tone, t(line.text), [t("calculated"), ...warned].join(" "));
   }
   if (line.count || line.text.length > 24) return null;
-  const by = line.name ? t("calculatedBy", line.name) : t("calculated");
+  const by = line.name ? t("calculatedBy", shortName(line.name)) : t("calculated");
   const doubt = doubtOf(sheet, at);
-  if (doubt) return resultBlock("unknown", line.text, [h("b", t("inDoubt", line.name || t("theResult"))), " ", t(doubt)], line.unit);
+  if (doubt) return resultBlock("unknown", line.text, [h("b", t("inDoubt", shortName(line.name) || t("theResult"))), " ", t(doubt)], line.unit);
   return resultBlock(warned.length ? "unknown" : "holds", line.text, [by, line.bends && bendText(line), ...warned].filter(Boolean).join(" "), line.unit);
 }
 
@@ -208,14 +215,19 @@ export function turnView(turn, sheet, actions) {
   };
 
   const left = h("div.col", slot("headline"));
+  // The drawing, and the tables beside it: on a wide window they are two columns.
   const right = h("div.col", slot("figure"), slot("drawing"));
+  const tables = h("div.col");
   packs.filter((i) => sheet.views[i].fields.length).forEach((i) => left.append(packFields(i)));
   if (!compared) left.append(slot("text"), slot("check"));
   const calculations = commands.map((c, i) => i).filter((i) => commands[i].op === "eval");
   if (calculations.length) left.append(calculationList());
-  if (packs.length) right.append(slot("logic"));
-  if (commands.some(isList)) right.append(dataTable());
-  if (commands.some(isScalar)) right.append(scalarTable());
+  if (packs.length) {
+    right.append(slot("logic"));
+    tables.append(slot("measures"));
+  }
+  if (commands.some(isList)) tables.append(dataTable());
+  if (commands.some(isScalar)) tables.append(scalarTable());
 
   const plain = !commands.length;
   const original = h("button.link", { type: "button", hidden: !sheet.edited, onclick: () => actions.reset() }, t("original"));
@@ -226,7 +238,7 @@ export function turnView(turn, sheet, actions) {
         copyButton(() => sheetText(), "copySheet"),
         h("button.link", { type: "button", onclick: () => actions.askAgain() }, t("askAgain")),
         h("button.link", { type: "button", onclick: () => actions.remove() }, t("removeQuestion")))),
-    left, plain ? null : right,
+    left, plain ? null : h("div.side", right, tables),
     compared ? comparison() : null,
     howMade());
 
@@ -282,16 +294,26 @@ export function turnView(turn, sheet, actions) {
     ];
   }
 
+  const isChain = (g) => ["path", "order", "cycle", "found"].includes(g.label);
+
+  /** What goes beside a sound or a picture: its measures. The rest of a backpack's answer is the answer itself. */
+  const besides = (v, g) => v.media.length > 0 && !isChain(g);
+
+  const valuesOf = (v, where) => v.values.filter((g) => g.items.length && besides(v, g) === where).map((g) => section(t(`l_${g.label}`), null,
+    isChain(g)
+      ? h("p.chain", g.items.map(([, x], k) => [k && g.label !== "found" ? h("span.arrow", " → ") : k ? ", " : "", x]).flat())
+      : h(g.label === "measured" ? "table.pairs.measured" : "table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", word(k)) : null, h("td", x === "true" || x === "false" ? t(x) : engineText(x))))))));
+
+  const measures = (s) => packs.map((i) => s.views[i]).filter((v) => v?.media.length)
+    .flatMap((v) => [...valuesOf(v, true), v.table?.rows.length ? caseTable(v.table) : null]).filter(Boolean);
+
   function logicResult(s) {
     return packs.map((i) => s.views[i]).filter(Boolean).flatMap((v) => [
       v.warnings.length ? section(t("warnings"), null, h("ul.warnings", v.warnings.map((w) => h("li", known(w.key) ? t(w.key) : engineText(w.text))))) : null,
       ...mediaOf(v),
-      ...v.values.filter((g) => g.items.length).map((g) => section(t(`l_${g.label}`), null,
-        ["path", "order", "cycle", "found"].includes(g.label)
-          ? h("p.chain", g.items.map(([, x], k) => [k && g.label !== "found" ? h("span.arrow", " → ") : k ? ", " : "", x]).flat())
-          : h(g.label === "measured" ? "table.pairs.measured" : "table.pairs", h("tbody", g.items.map(([k, x]) => h("tr", k ? h("th", word(k)) : null, h("td", x === "true" || x === "false" ? t(x) : engineText(x)))))))),
+      ...valuesOf(v, false),
       v.steps.length ? section(t("l_steps"), null, h("ol.steps", v.steps.map((x) => h("li", x.text, x.from.length ? h("small", t("stepFrom", x.from.join(", "))) : null)))) : null,
-      v.table?.rows.length ? caseTable(v.table) : null,
+      v.table?.rows.length && !v.media.length ? caseTable(v.table) : null,
     ]).filter(Boolean);
   }
 
@@ -436,7 +458,7 @@ export function turnView(turn, sheet, actions) {
       const err = Array.isArray(c.err) ? ` ± (${c.err.join("; ")})` : c.err ? ` ± ${c.err}` : "";
       return `${c.s} = ${isList(c) ? c.o.join("; ") : c.o}${err}${c.unit ? ` ${unitText(c.unit)}` : ""}`;
     });
-    const verdict = packs.map((i) => resultText(now, i)).filter(Boolean);
+    const verdict = packs.map((i) => resultText(now, i, turn.user_prompt)).filter(Boolean);
     const part = (title, lines) => (lines.length ? `${title}\n${lines.join("\n")}` : "");
     return [turn.user_prompt, part(t("data"), lists), part(t("calculated"), [...verdict, ...results]),
       part(t("doubts"), (now.doubts || []).map(([, d]) => t(d))),
@@ -455,12 +477,26 @@ export function turnView(turn, sheet, actions) {
       turn.thinking?.trim() ? h("details", h("summary", t("thinking")), copyButton(turn.thinking.trim(), "copyThinking"), h("pre", turn.thinking)) : null));
   }
 
+  // A plot drawn for a small window has huge words in a large one.
+  const resized = new ResizeObserver(() => {
+    clearTimeout(resized.timer);
+    resized.timer = setTimeout(() => {
+      const { payload, drawnFor, clientWidth } = slots.figure;
+      if (payload && clientWidth && Math.abs(Math.min(900, clientWidth) - drawnFor) > 40) figure(payload);
+    }, 200);
+  });
+  resized.observe(slots.figure);
+
   async function figure(payload) {
-    if (!payload) return slots.figure.replaceChildren();
+    if (!payload) {
+      slots.figure.payload = null;
+      return slots.figure.replaceChildren();
+    }
     const img = slots.figure.querySelector("img") || h("img");
     const width = Math.round(slots.figure.clientWidth || 460);
     try {
-      const drawn = await actions.figure(payload, Math.min(900, Math.max(320, width)));
+      slots.figure.drawnFor = Math.min(900, Math.max(320, width));
+      const drawn = await actions.figure(payload, slots.figure.drawnFor);
       img.src = drawn.data_url;
       img.alt = drawn.description;
       if (!img.isConnected) {
@@ -485,7 +521,7 @@ export function turnView(turn, sheet, actions) {
 
   function show(s) {
     now = s;
-    const top = headline(s);
+    const top = headline(s, turn.user_prompt);
     const rest = (s.doubts || []).filter(([, d]) => !top?.textContent.includes(t(d)));
     slots.headline.replaceChildren(top || "", rest.length
       ? section(t("doubts"), null, h("ul.warnings", rest.map(([, d]) => h("li", t(d))))) : "");
@@ -496,14 +532,19 @@ export function turnView(turn, sheet, actions) {
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
       slots.check.replaceChildren(numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
     }
-    if (packs.length) slots.logic.replaceChildren(...logicResult(s));
+    if (packs.length) {
+      slots.logic.replaceChildren(...logicResult(s));
+      slots.measures.replaceChildren(...measures(s));
+    }
     outputs.forEach((f) => f(s));
     original.hidden = !s.edited;
-    Promise.all([figure(s.figure), drawing(s.drawing)]).then(() => {
-      const empty = !right.querySelector("section");
-      right.hidden = empty;
-      body.classList.toggle("plain", empty);
-    });
+    // The columns go first, so that the plot is drawn for the width that it gets.
+    right.hidden = !s.figure && !s.drawing && !slots.logic?.childElementCount;
+    tables.hidden = !tables.querySelector("section");
+    body.classList.toggle("plain", right.hidden && tables.hidden);
+    body.classList.toggle("three", !right.hidden && !tables.hidden);
+    figure(s.figure);
+    drawing(s.drawing);
   }
 
   requestAnimationFrame(() => show(sheet));

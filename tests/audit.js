@@ -22,6 +22,13 @@
   const main = document.querySelector("#main");
   if (main.scrollWidth > main.clientWidth + 1) problems.push(`the sheet is ${main.scrollWidth} px wide in ${main.clientWidth}`);
 
+  const frame = main.getBoundingClientRect();
+  for (const sheet of document.querySelectorAll(".sheet, .start")) {
+    const r = sheet.getBoundingClientRect();
+    const [left, right] = [r.left - frame.left, frame.left + main.clientWidth - r.right].map(Math.round);
+    if (Math.abs(left - right) > 2) problems.push(`not in the center: ${left} px on the left and ${right} on the right of ${name(sheet)}`);
+  }
+
   const groups = [...document.querySelectorAll(".examples > section")].map((e) => e.getBoundingClientRect());
   const different = (side) => new Set(groups.map((r) => Math.round(r[side]))).size;
   if (different("left") > 1 && different("top") > 1) problems.push("the columns of the start don't begin at the same height");

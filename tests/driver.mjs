@@ -77,12 +77,12 @@ export async function drive(shots, broken) {
     .filter((e) => e.checkVisibility()).map((e) => { const r = e.getBoundingClientRect(); return "  " + [r.x, r.y, r.width, r.height].map(Math.round).join(" ") + " " + e.tagName.toLowerCase() + "." + e.className + " " + e.innerText.slice(0, 40).replaceAll("\\n", " / "); }).join("\\n")`;
   // Looks at the window as it is, wide and narrow, light and dark.
   const look = async (name) => {
-    for (const [width, height, theme] of [[1380, 860, "light"], [1380, 860, "dark"], [900, 860, "light"], [500, 860, "light"]]) {
+    for (const [width, height, theme] of [[2560, 1380, "dark"], [1920, 1000, "light"], [1280, 720, "light"], [1380, 860, "light"], [1380, 860, "dark"], [900, 860, "light"], [500, 860, "light"]]) {
       await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
       await send("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: theme }] });
-      await pause(400);
+      await pause(width > 1900 ? 900 : 400);
       await shot(`${name}-${width}-${theme}`);
-      if (width === 1380 && theme === "light") console.log(`${name}\n${await evaluate(OUTLINE)}`);
+      if (width > 1900 || (width === 1380 && theme === "light")) console.log(`${name} ${width}\n${await evaluate(OUTLINE)}`);
       broken.push(...(await evaluate(audit)).map((p) => `${name}, ${width} ${theme}: ${p}`));
     }
     await send("Emulation.clearDeviceMetricsOverride");

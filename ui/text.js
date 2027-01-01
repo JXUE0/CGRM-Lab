@@ -231,3 +231,36 @@ export function readNumber(text) {
   const t = text.trim().replace(/−/g, "-").replace(/^([^.,]*),([^.,]*)$/, "$1.$2");
   return /^[-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?$/i.test(t) ? Number(t) : NaN;
 }
+
+// What a question asks of a sound or a solid, and the words that ask for it.
+const MEASURES = {
+  audio: [
+    ["strongest_frequency", /frecuencia|frequency|\bpitch\b/],
+    ["wavelength_in_air", /longitud de onda|wavelength/],
+  ],
+  solid: [
+    ["mass", /\bmasa\b|\bpesa|\bpeso\b|gramos|\bmass\b|weigh|\bgrams\b/],
+    ["volume", /volumen|volume|\bcm3\b|cm³/],
+    ["size_xyz", /tamaño|qué medidas|how big|what size/],
+  ],
+};
+const BEATS = /pulsaciones|batidos?\b|batimiento|\bbeats?\b/;
+const IN_NOTES = /por minuto|per minute|\bbpm\b/;
+// What passes by has a pitch that changes, so its strongest one answers nothing.
+const PASSES = /doppler|siren|ambulanc/;
+
+/** The measure that the question asks for: [name, value, unit]. Nothing, when it asks for another thing. */
+export function askedMeasure(question, pack, items) {
+  const low = question.toLowerCase();
+  const all = new Map(items);
+  const first = (x) => x.match(/^(.*\d\)?) (\D+)$/);
+  if (pack === "audio") {
+    const hertz = [all.get("strongest_frequency"), ...(all.get("other_frequencies")?.split(", ") || [])].map(parseFloat);
+    const beats = Math.round(Math.abs(hertz[0] - hertz[1]) * 10) / 10;
+    if (BEATS.test(low) && !IN_NOTES.test(low)) return hertz.length === 2 && beats > 0 && beats <= 30 ? ["beats", String(beats), ""] : null;
+    if (PASSES.test(low)) return null;
+  }
+  const name = MEASURES[pack]?.find(([key, words]) => all.has(key) && words.test(low))?.[0];
+  const found = name && first(all.get(name));
+  return found ? [name, found[1], found[2]] : null;
+}

@@ -170,6 +170,20 @@ fn still_doubtful(why: Option<&str>) -> String {
     why.map_or(String::new(), |why| format!(" One doubt is left: {why} Unless it is mistaken, start by telling me that the result may not be what I asked for, and why."))
 }
 
+/// What a model that answers alone has to know of where it is. Without it, one said that it can't make sounds, in a
+/// window that makes them.
+fn can_do(registry: &ModuleRegistry, toggles: &ModuleToggles) -> Option<String> {
+    const MAKES: &[(&str, &str)] = &[
+        ("sci", "calculate with units and fit data"), ("canvas", "draw plots and diagrams"), ("audio", "make sounds"), ("solid", "build 3D solids and weigh them"), ("logic", "check an argument"),
+    ];
+    let on = registry.ids().into_iter().filter(|id| ModuleRegistry::is_enabled(id, toggles));
+    let made: Vec<&str> = on.filter_map(|id| MAKES.iter().find(|(known, _)| *known == id)).map(|(_, does)| *does).collect();
+    (toggles.mode != RoutingMode::Off && !made.is_empty()).then(|| format!(
+        "You answer inside CGRM-Lab, a program that can {} when a question asks for it. It made nothing for this one, so answer it yourself, as you usually do. Never say that one of those things is impossible here. Only if I seem to want one, tell me how to ask for it, as in \"Make the sound of a bell\".",
+        made.join(", ")
+    ))
+}
+
 /// What a question asked to make and no command made. Small models calculate and forget the drawing.
 fn not_made(active: &[&'static str], used: &[&'static str], prompt: &str) -> Option<&'static str> {
     [("canvas", "drawing"), ("audio", "sound"), ("solid", "3D solid")]
@@ -398,20 +412,20 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     cancel: &Arc<AtomicBool>,
     mut on_event: F,
 ) -> Result<TurnOutcome, String> {
-    let active_ids = registry.active_ids_for_prompt(prompt, toggles);
+    let routed = registry.routed(history, prompt, toggles);
+    let active_ids = registry.active_ids_for_prompt(&routed, toggles);
     let mut turn = Turn::new();
     if !given.is_empty() {
         on_event(ProgressEvent::Stage("reading"));
     }
     let asked = format!("{prompt}{}", run_given(&mut turn, registry, given));
 
-    // Passive / Off fast-path: zero system injection, direct SSE streaming
+    // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
-        let mut msgs = history.to_vec();
-        msgs.push(ChatMsg {
-            role: "user".into(),
-            content: asked,
-        });
+        let mut msgs = Vec::with_capacity(history.len() + 2);
+        msgs.extend(can_do(registry, toggles).filter(|_| given.is_empty()).map(|text| said("system", text)));
+        msgs.extend_from_slice(history);
+        msgs.push(said("user", asked));
         let (status, step_msg) = if !given.is_empty() {
             (turn.used_status(), "The model answers with what CGRM read in the picture".to_string())
         } else if toggles.mode == RoutingMode::Off {
@@ -438,7 +452,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let question = conversation(history, prompt);
 
     // Active backpack loop
-    let sys_prompt = registry.build_system_prompt(&active_ids, prompt);
+    let sys_prompt = registry.build_system_prompt(&active_ids, &routed);
     let mut conv = Vec::with_capacity(history.len() + 6);
     conv.push(ChatMsg {
         role: "system".into(),
@@ -617,7 +631,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 res["note"] = json!("Built apart from the other solids, so whether they fit or collide was NOT checked. For that, send one command with \"parts\".");
             }
             if let Some(code) = better {
-                let note = "Lab mended a formula that the engine refused".to_string();
+                let note = "Lab corrected how a command was written".to_string();
                 turn.process_log.push(note.clone());
                 on_event(ProgressEvent::ProcessStep(note));
                 cmd["code"] = code;
@@ -693,7 +707,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             sound = conv.len();
             continue;
         }
-        let missing = not_made(&active_ids, &turn.used, prompt).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
+        let missing = not_made(&active_ids, &turn.used, &routed).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
         if let Some(thing) = missing {
             reminded = true;
             let note = format!("No command made the {thing}, so Lab asks the model for it");
@@ -1035,6 +1049,12 @@ mod tests {
         assert_eq!(out.usage.total_tokens, 26);
         let captured = reqs.lock().unwrap();
         assert!(!captured[0].contains("<cgrm>"));
+        assert!(captured[0].contains("make sounds"), "it knows where it is");
+        let (base, reqs) = spawn_scripted_server(vec![(true, "Entropy measures disorder.".into(), 20, 6)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let off = ModuleToggles { mode: RoutingMode::Off, ..Default::default() };
+        run_turn(&cfg, &[], "What is entropy in one sentence?", &off, &reg, &cancel, |_| {}).expect("off");
+        assert!(!reqs.lock().unwrap()[0].contains("CGRM"), "alone is alone");
     }
 
     #[test]

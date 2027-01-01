@@ -3,15 +3,40 @@
 use cgrm_audio::{render_audio, render_audio_viz_png, AudioSpec};
 use serde_json::{json, Map, Value};
 
-use crate::backpack::{four, with_numbers, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
+use crate::backpack::{with_numbers, Answer, Backpack, Field, Refusal, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
 
 const WORDS: &[&str] = &[
     "sound", "sonido", "audio", "melody", "melodía", "melodia", "chord", "acorde", "listen", "escuchar", "doppler",
     "beat frequency", "beats per second", "batido", "pulsaciones", "synth", "sintetiza", "musical", "música", "musica",
     "overtone", "armónico", "armonico", "tuning fork", "diapasón", "diapason", " tone ", " tono ", "440 hz", ".wav",
-    " sonar", "suene", "campana", "guitar", "piano", "violin", "violín",
+    " sonar", "suene", "campana", "guitar", "piano", "violin", "violín", "suenan juntos",
 ];
+
+/// How people ask for the sound of a thing, without the word.
+const SOUNDS_LIKE: &[&str] = &[
+    "cómo suena", "como suena", "cómo sonar", "como sonar", "a qué suena", "a que suena", "hazme oír", "hazme oir", "quiero oír", "quiero oir",
+    "déjame oír", "dejame oir", "qué ruido hace", "que ruido hace", "el ruido de", "sound like", "how does", "how do", "let me hear", "want to hear", "the noise of",
+];
+
+/// What sounds like a question about sounds and isn't.
+const NOT_HEARD: &[&str] = &[
+    // The speed of sound is a number for a calculation, and nobody wants to hear it.
+    "speed of sound", "velocidad del sonido",
+    "me suena", "te suena", "le suena", "nos suena", "suena bien", "suena mal", "suena raro", "suena lógico", "suena logico",
+    "sounds good", "sounds right", "sounds wrong", "sound argument", "argument sound", "sound reasoning", "reasoning sound", "logically sound",
+    "sound like a good", "sound like a bad", "sound like a plan",
+];
+
+/// A name or a sentence sounds well or badly, and has no sound to make.
+const WRITTEN: &[&str] = &["frase", "nombre", "título", "titulo", "palabra", "sentence", " name", " title", " word", "phrase"];
+
+/// Whether the question is about the sound of a thing of the world, and not of notes or hertz.
+fn sounds_like(prompt: &str) -> bool {
+    let low = prompt.to_lowercase();
+    let heard = |w: &str| low.contains(w) && (!w.starts_with("how do") || low.contains("sound"));
+    SOUNDS_LIKE.iter().any(|w| heard(w)) && !WRITTEN.iter().any(|w| low.contains(w)) && !low.contains("hz")
+}
 
 const GUIDE: &str = r#"Makes a sound and measures it. One command, with one of these forms:
 - a formula of t in seconds, for left l and right r, with duration_s: "math_code":"s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s"
@@ -32,6 +57,19 @@ const PASSES: (&str, &str) = (
     "A horn of 400 Hz passes at 20 m/s, 5 m from me. Let me hear 8 s of it.",
     r#"{"op":"audio","title":"Passing horn","duration_s":8,"math_code":"c = 343; v = 20; d = 5; ts = t - 4; te = (c*c*ts - sqrt(c*c*v*v*ts*ts + (c*c - v*v)*d*d))/(c*c - v*v); s = 0.6*d/sqrt(d*d + v*v*ts*ts)*sin(tau*400*te); l = s; r = s"}"#,
 );
+
+/// It has all that a small thing in a room needs: a pitch that moves, a fade, a repetition and the echo.
+const CALLS: (&str, &str) = (
+    "How does a small bird that calls twice sound in a cave?",
+    r#"{"op":"audio","title":"Bird in a cave","duration_s":3,"reverb":0.5,"math_code":"u = mod(t, 0.9); on = 1 - step(1.8, t); s = 0.5*on*exp(-9*u)*sin(tau*(2200*u + 1500*u*u)); l = s; r = s"}"#,
+);
+
+const OF_A_THING: &str = r#"
+I want to hear it, so make the sound, as close as a formula gets, and then say what I hear. Choose the numbers for THIS thing. u is the time since the last start, as in mod(t, 0.9).
+- A hit or a drop is one short tone that fades fast: exp(-k*u)*sin(tau*f*u), with k from 5 (long) to 60 (dry). Big things are low (60 to 200 Hz) and small ones high (600 to 3000 Hz).
+- A pitch that rises is sin(tau*(f*u + a*u*u)), and with a negative a it falls.
+- Wind, rain, sea or breath is noise(f*t, 0), louder and softer with a slow sin.
+- "reverb" is the echo of the room, from 0 (outside or a treated room) to 0.65 (a cave or a church)."#;
 
 const DOPPLER: &str = "\nFor something that passes by, take the formula of the example whole and change f0, v, d and the middle of ts. Never multiply a changing frequency by t.";
 
@@ -58,17 +96,17 @@ impl Backpack for AudioPack {
     }
 
     fn matches(&self, prompt: &str) -> bool {
-        // The speed of sound is a number for a calculation, and nobody wants to hear it.
-        let low = prompt.to_lowercase().replace("speed of sound", "").replace("velocidad del sonido", "");
-        WORDS.iter().any(|w| low.contains(w))
+        let low = NOT_HEARD.iter().fold(prompt.to_lowercase(), |low, w| low.replace(w, " "));
+        let written = ["sound like", "sounds like"].iter().any(|w| low.contains(w)) && WRITTEN.iter().any(|w| low.contains(w));
+        sounds_like(&low) || (!written && WORDS.iter().any(|w| low.contains(w)))
     }
 
     fn guide(&self, prompt: &str) -> String {
-        format!("{GUIDE}{}", if passes_by(prompt) { DOPPLER } else { "" })
+        format!("{GUIDE}{}", if passes_by(prompt) { DOPPLER } else if sounds_like(prompt) { OF_A_THING } else { "" })
     }
 
     fn examples(&self, prompt: &str) -> Vec<(&'static str, &'static str)> {
-        if passes_by(prompt) { vec![PASSES] } else { vec![CHORD, SWELL] }
+        if passes_by(prompt) { vec![PASSES] } else if sounds_like(prompt) { vec![CALLS] } else { vec![CHORD, SWELL] }
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -131,7 +169,6 @@ impl Backpack for AudioPack {
             detail: None,
             // Turned down, or shorter, it is still the sound that was asked for.
             tone: if warnings.iter().all(|w| w.key == "sound_as_asked") { Tone::Holds } else { Tone::Unknown },
-            main: (d.dominant_freq_hz > 1.0).then(|| ("strongest_frequency", four(d.dominant_freq_hz).to_string(), "Hz")),
             fields: fields_of(command),
             values: vec![Values { label: "measured", items }],
             steps: Vec::new(),
@@ -275,6 +312,7 @@ fn fields_of(command: &Value) -> Vec<Field> {
     }
     add("/bpm".into(), "bpm", "");
     add("/duration_s".into(), "duration", "");
+    add("/reverb".into(), "reverb", "");
     out
 }
 
@@ -316,7 +354,7 @@ mod tests {
     #[test]
     fn the_examples_make_the_sound_that_their_question_asks_for() {
         let heard = |(_, command): (&str, &str)| run(serde_json::from_str(command).unwrap());
-        for (example, hertz, within) in [(SWELL, 200.0, 0.01), (PASSES, 400.0, 0.1)] {
+        for (example, hertz, within) in [(SWELL, 200.0, 0.01), (PASSES, 400.0, 0.1), (CALLS, 2300.0, 0.15)] {
             let a = heard(example);
             let f = a.result["strongest_frequency"]["value"].as_f64().unwrap();
             assert!((f / hertz - 1.0).abs() < within && a.view.warnings.is_empty(), "{f} {:?}", a.view.warnings);
@@ -346,6 +384,18 @@ mod tests {
     fn only_a_question_about_sounds_needs_it() {
         assert!(AudioPack.matches("Let me hear the sound of two forks") && AudioPack.matches("Haz un sonido de 440 Hz"));
         assert!(!AudioPack.matches("What is the speed of sound at 20 degC?"));
+        for asked in [
+            "como suena una gota de agua al caer en un cuarto acustico?", "¿Cómo sonaría una campana en la Luna?", "hazme oír el viento", "¿Qué ruido hace una puerta vieja?",
+            "What does a drop of water sound like in a cave?", "How does a big drum sound?", "Let me hear the rain",
+        ] {
+            assert!(AudioPack.matches(asked) && AudioPack.examples(asked)[0] == CALLS, "{asked}");
+        }
+        for other in [
+            "Me suena que Cervantes murió en 1616, ¿es así?", "¿Cómo suena esta frase: llego tarde?", "Does this name sound like a brand?", "That sounds good, how do I start?",
+            "Is this argument sound?", "How does a car engine work?", "El teléfono suena cada 5 minutos. ¿Cuántas veces en una hora?",
+        ] {
+            assert!(!AudioPack.matches(other), "{other}");
+        }
         assert!(AudioPack.examples("an ambulance and its Doppler effect")[0].1.contains("sqrt") && AudioPack.examples("a chord").len() == 2);
     }
 

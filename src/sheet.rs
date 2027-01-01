@@ -46,18 +46,23 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
     let mut ctx = TurnContext::new();
     let mut results = Vec::with_capacity(commands.len());
     let mut views = Vec::with_capacity(commands.len());
-    for command in commands {
-        let result = registry.dispatch_command(&mut ctx, &ids, command);
+    let mut commands = commands.to_vec();
+    for command in &mut commands {
+        let mut result = registry.dispatch_command(&mut ctx, &ids, command);
+        // A sheet of before can have a name that Lab now writes in another way.
+        if let Some(code) = result.as_object_mut().and_then(|r| r.remove("written")) {
+            command["code"] = code;
+        }
         results.push(result);
         views.push(ctx.view.take());
     }
     let mut doubts: Vec<(usize, &'static str)> = Vec::new();
-    for (i, doubt) in registry.doubts(commands, &results, question) {
+    for (i, doubt) in registry.doubts(&commands, &results, question) {
         doubts.retain(|(_, key)| *key != doubt.key);
         doubts.push((i, doubt.key));
     }
     let calculated = commands.iter().any(|c| c["op"].as_str().and_then(|op| registry.owner(op)).is_some_and(|id| id != "canvas"));
-    let step = TraceStep { round: 1, raw_block: String::new(), commands: commands.to_vec(), results, kernel_ms: 0.0 };
+    let step = TraceStep { round: 1, raw_block: String::new(), commands, results, kernel_ms: 0.0 };
     let steps = [step];
     let check = calculated.then(|| check_reply(reply, &steps, question));
     let [step] = steps;

@@ -141,7 +141,6 @@ impl Backpack for SolidPack {
                 (_, true) => Tone::Holds,
                 _ => Tone::Unknown,
             },
-            main: Some(("mass", four(d.estimated_mass_g).to_string(), "g")),
             fields: fields_of(command),
             values: vec![measured(d)],
             steps: Vec::new(),
