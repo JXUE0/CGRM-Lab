@@ -110,6 +110,10 @@ function aloneCheck(check) {
   return h("div.check", h("p", h("b", t("checkAlone")), " ", t(own.length === 1 ? "checkAloneOne" : "checkAloneMany", shown)));
 }
 
+/** "hole 1 (hex prism)" in the language of the person. The name that the model gave to a part goes before, as it is. */
+const pieceName = (of) => of.replace(/(hole|box|sphere|cylinder|cone|torus|capsule|hex prism|strut|polar array|linear array|shell)( \d+)?(?: \((.+)\))?$/, (_, what, n = "", kind) =>
+  t(`shape_${what.replace(" ", "_")}`) + n + (kind ? ` (${known(`shape_${kind.replace(" ", "_")}`) ? t(`shape_${kind.replace(" ", "_")}`) : kind})` : ""));
+
 const stepOf = (step) =>
   step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block;
 
@@ -163,6 +167,14 @@ function headline(sheet, question) {
     const why = known(`w_${view.verdict}`) ? t(`w_${view.verdict}`) : "";
     const detail = view.detail ? t(`d_${view.detail[0]}`, view.detail[1]) : "";
     const asked = view.tone === "holds" && measureOf(view, question);
+    const guessed = (sheet.supposed || []).filter(([i]) => i === at).map(([, path]) => path);
+    const sizes = view.fields.filter((f) => guessed.includes(f.path)).map((f) => f.value);
+    if (view.tone === "holds" && sizes.length) {
+      const all = [...new Set(sizes)];
+      const list = all.slice(0, 6).join(", ") + (all.length > 6 ? ` ${t("andMore", all.length - 6)}` : "");
+      const told = t(guessed.includes("/material") ? "supposedAll" : "supposedSizes", list);
+      return asked ? resultBlock("unknown", asked[1], `${t(`m_${asked[0]}`)}. ${told}`, asked[2]) : resultBlock("unknown.words", t("supposedTitle"), told);
+    }
     if (asked) {
       const [label, value, unit] = asked;
       return resultBlock("holds", value, `${t(`m_${label}`)}. ${label === "beats" ? t("w_beats") : why}`, unit);
@@ -256,7 +268,7 @@ export function turnView(turn, sheet, actions) {
     const { pack, fields } = sheet.views[i];
     const box = section(t(known(`title_${pack}`) ? `title_${pack}` : "logicTitle"), null);
     for (const f of fields) {
-      const label = [f.of, t(`l_${f.label}`)].filter(Boolean).join(", ");
+      const label = [pieceName(f.of), t(`l_${f.label}`)].filter(Boolean).join(", ");
       const set = (value) => {
         const keys = f.path.split("/").slice(1);
         let at = commands[i];
@@ -273,6 +285,10 @@ export function turnView(turn, sheet, actions) {
         const tone = s.views[i]?.fields.find((x) => x.path === f.path)?.tone;
         chip.className = `state ${tone || ""}`;
         chip.textContent = tone ? t(`tone_${tone}`) : "";
+        if ((s.supposed || []).some(([c, path]) => c === i && path === f.path)) {
+          chip.className = "state unknown";
+          chip.textContent = t("supposed");
+        }
         chip.hidden = !tone;
       });
     }

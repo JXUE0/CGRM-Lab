@@ -8,6 +8,7 @@ use serde_json::{json, Map, Value};
 
 use crate::backpack::{four, with_numbers, Answer, Backpack, Doubt, Field, Refusal, Table, Tone, Values, View, Warning};
 use crate::media::{file_name, keep, Kind};
+use crate::numbers::{lengths_in_mm, scan};
 
 const WORDS: &[&str] = &[
     "3d", "stl", "glb", "bracket", "flange", "brida", "spur gear", "engranaje", "heatsink", "heat sink", "disipador",
@@ -129,6 +130,12 @@ impl Backpack for SolidPack {
         let mut result = result_of(d);
         result["verdict"] = json!(verdict);
         result["means"] = json!(says);
+        // A model that only got the measures of the whole said that its piece had no hole.
+        let fields = fields_of(command);
+        let holes: Vec<String> = fields.iter().filter(|f| f.of.contains("hole ")).map(|f| format!("{} {}: {}", f.of, f.label.replace('_', " "), f.value)).collect();
+        if !holes.is_empty() {
+            result["taken_out_in_mm"] = json!(holes);
+        }
         result["warnings"] = warnings.iter().map(|w| w.text.as_str()).collect();
         let view = View {
             pack: "solid",
@@ -141,7 +148,7 @@ impl Backpack for SolidPack {
                 (_, true) => Tone::Holds,
                 _ => Tone::Unknown,
             },
-            fields: fields_of(command),
+            fields,
             values: vec![measured(d)],
             steps: Vec::new(),
             table: d.assembly.as_ref().map(|a| Table {
@@ -323,30 +330,62 @@ fn measured(d: &GeometryDiagnostics) -> Values {
 }
 
 /// The measures of each shape, which the person can change to build the solid again.
+/// The measures and the material of a command that the question doesn't say, as paths in it. `before` has the solids of
+/// the questions before, whose measures a question such as "and in copper?" keeps.
+pub fn supposed(command: &Value, question: &str, earlier: &str, before: &[Value]) -> Vec<String> {
+    let said = lengths_in_mm(&scan(&question.replace("3D", " ").replace("3d", " ")));
+    let said_before = lengths_in_mm(&scan(earlier));
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+    let whole = with_numbers(command, TEXTS);
+    let kept = |path: &str| before.iter().any(|c| with_numbers(c, TEXTS).pointer(path).is_some_and(|v| Some(v) == whole.pointer(path)));
+    let given = |v: f64| {
+        let halves = || said.iter().flat_map(|a| [*a, a / 2.0, a * 2.0]);
+        halves().any(|a| same(a, v)) || said_before.iter().any(|a| same(*a, v)) || halves().any(|a| halves().any(|b| same(a + b, v) || same(a - b, v)))
+    };
+    let mut out: Vec<String> = fields_of(command)
+        .into_iter()
+        .filter(|f| f.number && !matches!(f.label, "count" | "array_radius"))
+        // How far a hole goes out of its piece is nobody's measure.
+        .filter(|f| said.is_empty() || !(f.of.contains("hole ") && matches!(f.label, "height" | "size_x" | "size_y" | "size_z")))
+        .filter(|f| f.value.parse().is_ok_and(|v: f64| !given(v)) && !kept(&f.path))
+        .map(|f| f.path)
+        .collect();
+    let names_one = |text: &str| {
+        let low = text.to_lowercase();
+        NAMES.iter().any(|(alias, _)| low.split(|c: char| !c.is_alphanumeric()).any(|w| w == *alias))
+    };
+    if !names_one(question) && (!out.is_empty() || !names_one(earlier)) {
+        out.push("/material".into());
+    }
+    out
+}
+
 fn fields_of(command: &Value) -> Vec<Field> {
     let mut out = Vec::new();
     match command["parts"].as_array() {
         Some(parts) => {
             for (i, part) in parts.iter().enumerate() {
-                shape(&part["root"], format!("/parts/{i}/root"), part["name"].as_str().unwrap_or(""), &mut HashMap::new(), &mut out);
+                shape(&part["root"], format!("/parts/{i}/root"), part["name"].as_str().unwrap_or(""), false, &mut HashMap::new(), &mut out);
             }
         }
-        None => shape(&command["root"], "/root".into(), "", &mut HashMap::new(), &mut out),
+        None => shape(&command["root"], "/root".into(), "", false, &mut HashMap::new(), &mut out),
     }
     out.truncate(MAX_FIELDS);
     out
 }
 
-fn shape(node: &Value, path: String, part: &str, seen: &mut HashMap<String, usize>, out: &mut Vec<Field>) {
+fn shape(node: &Value, path: String, part: &str, taken: bool, seen: &mut HashMap<String, usize>, out: &mut Vec<Field>) {
     const MEASURES: &[&str] = &[
         "diameter", "radius", "radius_bottom", "radius_top", "major_radius", "minor_radius", "height", "thickness", "count", "array_radius",
     ];
     let Some(op) = node["op"].as_str() else { return };
     let measures = || node.as_object().into_iter().flat_map(Map::keys).any(|k| k == "size" || MEASURES.contains(&k.as_str()));
     if measures() {
-        let n = seen.entry(op.to_string()).or_insert(0);
+        let name = if taken { "hole" } else { op };
+        let n = seen.entry(name.to_string()).or_insert(0);
         *n += 1;
-        let of = format!("{part} {} {n}", op.replace('_', " ")).trim().to_string();
+        let kind = op.replace('_', " ");
+        let of = if taken { format!("{part} hole {n} ({kind})") } else { format!("{part} {kind} {n}") }.trim().to_string();
         let mut add = |key: &str, label, v: &Value| {
             if let Some(n) = v.as_number() {
                 out.push(Field { path: format!("{path}/{key}"), label, of: of.clone(), value: n.to_string(), number: true, tone: None });
@@ -360,7 +399,7 @@ fn shape(node: &Value, path: String, part: &str, seen: &mut HashMap<String, usiz
         }
     }
     for (i, child) in node["children"].as_array().into_iter().flatten().enumerate() {
-        shape(child, format!("{path}/children/{i}"), part, seen, out);
+        shape(child, format!("{path}/children/{i}"), part, taken || (op == "subtract" && i > 0), seen, out);
     }
 }
 
@@ -384,8 +423,22 @@ mod tests {
         assert_eq!(a.view.media.iter().map(|m| m.label).collect::<Vec<_>>(), ["solid_views", "stl", "glb"]);
         let fields: Vec<_> = a.view.fields.iter().map(|f| (f.of.as_str(), f.path.as_str())).collect();
         assert_eq!(fields[0], ("box 1", "/root/children/0/size/0"));
-        assert_eq!(fields[3], ("cylinder 1", "/root/children/1/radius"));
+        assert_eq!(fields[3], ("hole 1 (cylinder)", "/root/children/1/radius"));
         assert!(a.view.fields.iter().all(|f| plate().pointer(&f.path).is_some()));
+    }
+
+    #[test]
+    fn a_measure_that_nobody_gave_is_told() {
+        let of = |command: &Value, question: &str| supposed(command, question, "", &[]);
+        assert_eq!(of(&plate(), "A PLA plate of 60 x 40 mm and 8 mm thick, with a hole of 10 mm."), Vec::<String>::new());
+        assert_eq!(of(&plate(), "A plate of 6 x 4 cm and 8 mm thick, with a hole of 10 mm."), ["/material"]);
+        let stool = json!({"op": "solid", "material": "steel_304", "root": {"op": "subtract", "children": [{"op": "cylinder", "diameter": 350, "height": 30}, {"op": "box", "size": [20, 40, 20]}]}});
+        let all = of(&stool, "Hazme un taburete normal en 3D");
+        assert!(all.contains(&"/root/children/0/diameter".to_string()) && all.contains(&"/root/children/1/size/0".to_string()) && all.contains(&"/material".to_string()), "{all:?}");
+        // The question before it gave them.
+        assert!(supposed(&plate(), "¿Y en cobre?", "Una placa de PLA de 60 x 40 x 8 mm con un agujero de 10 mm", &[plate()]).is_empty());
+        let a = SolidPack.run(&plate()).unwrap_or_else(|r| panic!("{}", r.error));
+        assert_eq!(a.result["taken_out_in_mm"], json!(["hole 1 (cylinder) radius: 5", "hole 1 (cylinder) height: 20"]));
     }
 
     #[test]

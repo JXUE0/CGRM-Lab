@@ -456,6 +456,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let routed = registry.routed(history, prompt, toggles);
     let mut active_ids = registry.active_ids_for_prompt(&routed, toggles);
     let mut turn = Turn::new();
+    // Whether the model asked for the backpack by its name.
+    let mut itself = false;
     if !given.is_empty() {
         on_event(ProgressEvent::Stage("reading"));
     }
@@ -515,6 +517,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             let status = if reply.is_empty() && turn.used.is_empty() { TurnStatus::OnlyThought } else { status };
             return Ok(turn.finish(reply, status, prompt));
         }
+        itself = true;
         let note = format!("The model asked for a backpack: {}", active_ids.join(", "));
         on_event(ProgressEvent::ProcessStep(note.clone()));
         turn.process_log.push(note);
@@ -609,6 +612,15 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 turn.process_log.push(INVENTED.into());
                 conv.push(said("assistant", comp.content));
                 conv.push(said("user", made_nothing()));
+                sound = conv.len();
+                continue;
+            }
+            if itself && turn.used.is_empty() && !reminded && round < MAX_TOOL_ROUNDS {
+                // Coder 7B asked for the sounds, got their guide, and said that it can't make sounds.
+                reminded = true;
+                turn.process_log.push("The model had its backpack and didn't use it, so Lab asked it again".into());
+                conv.push(said("assistant", comp.content));
+                conv.push(said("user", "You asked for this backpack and it is open: it does the work, and you only write its commands. Write the ones for my question in <cgrm>[...]</cgrm>, as in the examples, and STOP."));
                 sound = conv.len();
                 continue;
             }
@@ -1157,6 +1169,19 @@ mod tests {
         let off = ModuleToggles { mode: RoutingMode::Off, ..Default::default() };
         run_turn(&cfg, &[], "What is entropy in one sentence?", &off, &reg, &cancel, |_| {}).expect("off");
         assert!(!reqs.lock().unwrap()[0].contains("CGRM"), "alone is alone");
+    }
+
+    #[test]
+    fn a_model_that_has_its_backpack_and_refuses_is_asked_again() {
+        let tone = r#"<cgrm>[{"op":"audio","duration_s":1,"math_code":"s = 0.5*exp(-5*t)*sin(tau*900*t); l = s; r = s"}]</cgrm>"#;
+        let (base, reqs) = spawn_scripted_server(vec![
+            (true, "need audio".into(), 90, 6), (false, "I'm a text assistant and I can't make sounds.".into(), 400, 60), (false, tone.into(), 500, 60),
+            (true, "A short high note that fades.".into(), 600, 12),
+        ]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("asked again");
+        assert_eq!((out.reply.as_str(), &out.status), ("A short high note that fades.", &TurnStatus::CgrmUsed(vec!["audio".into()])), "{:?}", out.process_log);
+        assert!(reqs.lock().unwrap()[2].contains("you only write its commands"));
     }
 
     #[test]

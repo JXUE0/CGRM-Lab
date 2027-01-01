@@ -135,6 +135,20 @@ pub fn is_in(question: &[Written], value: f64, unit: Option<&str>) -> bool {
         .any(|(v, dims)| dims == Some(spec.dims) && [spec.offset, 0.0].iter().any(|o| same(v, value * spec.scale + o)))
 }
 
+/// The lengths of a question in mm, with the ones that share a unit written only once, as in "60 x 40 mm".
+pub fn lengths_in_mm(question: &[Written]) -> Vec<f64> {
+    let length = parse_unit("mm").map(|u| (u.dims, u.scale)).ok();
+    let units: Vec<f64> = question.iter().filter_map(|w| w.unit.filter(|u| length.is_some_and(|(dims, _)| u.dims == dims)).map(|u| u.scale)).collect();
+    let mut out = Vec::new();
+    for w in question {
+        for v in w.readings.iter().map(|r| r.0).chain(w.parts.iter().copied()) {
+            out.push(v);
+            out.extend(units.iter().filter_map(|scale| length.map(|(_, mm)| v * scale / mm)));
+        }
+    }
+    out
+}
+
 /// Compares the numbers of `text` with the results of the engine, its constants and the numbers of the question.
 pub fn compare(text: &str, results: &[Known], question: &[Written]) -> NumberCheck {
     let constants: Vec<Known> = CODATA_NAMES
@@ -412,6 +426,8 @@ fn read(digits: &str) -> Vec<(f64, f64)> {
         Some((sep, _)) if count('.') > 0 && count(',') > 0 => vec![parse(Some(sep))],
         Some((sep, _)) if count(sep) > 1 => vec![parse(None)],
         Some((',', 3)) if !digits.starts_with('0') => vec![parse(Some(',')), parse(None)],
+        // In Spanish 102.000 g are a hundred and two kilos. With one digit before, as in 2.416 s, it is a decimal.
+        Some(('.', 3)) if !digits.starts_with('0') && (digits.len() > 5 || digits.ends_with('0')) => vec![parse(Some('.')), parse(None)],
         Some((sep, _)) => vec![parse(Some(sep))],
     };
     readings.into_iter().flatten().collect()
@@ -585,6 +601,9 @@ mod tests {
         for text in ["299,792,458 m/s", "299\u{202f}792\u{202f}458 m/s", "2.998·10⁸ m/s", "2.998e8 m/s", "299.792.458 m/s", "515 m/s", "0.515 km/s"] {
             assert!(compare(text, &known, &[]).unmatched.is_empty(), "{text}");
         }
+        let solid = [Known::engine(102_000.0, Some("g")), Known::engine(37_770.0, Some("cm^3"))];
+        assert_eq!(compare("La pieza pesa **102.000 g** y su volumen es de 37.770 cm³.", &solid, &[]).from_engine, 2);
+        assert_eq!(compare("Pesa 103.000 g", &solid, &[]).unmatched, ["103.000 g"]);
     }
 
     #[test]

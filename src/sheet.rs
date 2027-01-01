@@ -13,6 +13,7 @@ use crate::coprocessor::{ModuleRegistry, TurnContext};
 use crate::llm_client::ChatMsg;
 use crate::numbers::NumberCheck;
 use crate::orchestrator::{TraceStep, TurnStatus};
+use crate::solid_pack::supposed;
 use crate::storage::{ChatSession, StoredTurn};
 
 #[derive(Debug, Serialize)]
@@ -42,6 +43,8 @@ pub struct Sheet {
     pub could_use: bool,
     /// The text tells results of CGRM, and there is no command behind it.
     pub invented: bool,
+    /// What the model chose in a solid and the question doesn't say: the place of the command, and the path in it.
+    pub supposed: Vec<(usize, String)>,
 }
 
 /// Runs the commands in a new engine and compares `reply` with what comes out.
@@ -83,6 +86,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         edited: false,
         could_use: false,
         invented: alone && claims_cgrm(reply),
+        supposed: Vec::new(),
     }
 }
 
@@ -123,6 +127,15 @@ pub fn open(registry: &ModuleRegistry, session: &ChatSession, turn: usize) -> Re
     let t = session.turns.get(turn).ok_or("This question is no longer in the sheet.")?;
     let mut sheet = run(registry, &commands_of(t), &t.assistant_reply, &question_of(session, turn));
     sheet.edited = t.edited.is_some();
+    let solids = |t: &StoredTurn| commands_of(t).into_iter().filter(|c| c["op"] == "solid").collect::<Vec<_>>();
+    let before: Vec<Value> = session.turns[..turn].iter().flat_map(solids).collect();
+    let earlier = session.turns[..turn].iter().map(|t| t.user_prompt.as_str()).collect::<Vec<_>>().join("\n");
+    // A measure that the person changed is theirs.
+    let written: Vec<&Value> = t.trace.iter().flat_map(|s| &s.commands).filter(|c| c["op"] == "solid").collect();
+    for (i, command) in sheet.commands.iter().enumerate().filter(|(_, c)| c["op"] == "solid") {
+        let mine = |path: &String| !sheet.edited || written.iter().any(|w| w.pointer(path) == command.pointer(path));
+        sheet.supposed.extend(supposed(command, &t.user_prompt, &earlier, &before).into_iter().filter(mine).map(|path| (i, path)));
+    }
     Ok(sheet)
 }
 
