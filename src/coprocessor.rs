@@ -92,8 +92,9 @@ pub trait Coprocessor: Send + Sync {
         Vec::new()
     }
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value>;
-    /// Why a command that worked may not be what the question asks for.
-    fn doubt(&self, _command: &Value, _result: &Value, _question: &str) -> Option<Doubt> {
+    /// Why a command that worked may not be what the question asks for. Its result is the last one of `results`, after
+    /// those of the commands before it.
+    fn doubt(&self, _command: &Value, _results: &[Value], _question: &str) -> Option<Doubt> {
         None
     }
 }
@@ -139,9 +140,9 @@ impl Coprocessor for CgrmCanvasModule {
         CANVAS_SPEC.to_string()
     }
 
-    fn doubt(&self, _: &Value, result: &Value, _: &str) -> Option<Doubt> {
+    fn doubt(&self, _: &Value, results: &[Value], _: &str) -> Option<Doubt> {
         let missing = |w: &&str| w.contains("can't be seen") || w.contains("nothing can be seen") || w.contains("has one color");
-        let text = result["warnings"].as_array()?.iter().filter_map(Value::as_str).find(missing)?;
+        let text = results.last()?["warnings"].as_array()?.iter().filter_map(Value::as_str).find(missing)?;
         Some(Doubt { key: "doubt_unseen", text: format!("The drawing lacks something. {text}") })
     }
 
@@ -303,11 +304,13 @@ const PLOT_DATA: (&str, &str) = (
     r#"[{"op":"assert","s":"t","r":"v","o":[0,1,2,3],"unit":"s"},{"op":"assert","s":"h","r":"v","o":[5.1,7,8.8,11.2],"unit":"cm"},{"op":"eval","code":"f = fit_line(t, h)"},{"op":"figure","code":"title(\"Height\"); plot(t, h, f); show(f_slope)"}]"#,
 );
 /// For a line through a power of the data, which is how a law becomes a line. Without the step in words, small models
-/// multiply by the slope where they should divide.
+/// multiply by the slope where they should divide. They also copy the formula, so its result is nothing that they are
+/// often asked for: with a fall here, one gave the g of a pendulum as 2/slope, with the right unit.
 const PLOT_LAW: (&str, &str) = (
-    "A ball falls h = 1, 2, 3, 4 m in t = 0.45, 0.64, 0.78, 0.90 s, each +/- 0.01 s. Fit a line to t**2 against h, find g, and plot it with its residuals.",
-    r#"[{"op":"explain","text":"h = g*t**2/2, so t**2 = (2/g)*h: the slope is 2/g, and g = 2/slope"},{"op":"assert","s":"h","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"t","r":"v","o":[0.45,0.64,0.78,0.90],"unit":"s","err":0.01},{"op":"eval","code":"t2 = t**2; f = fit_line(h, t2)"},{"op":"eval","code":"g = 2/f_slope"},{"op":"figure","code":"title(\"Time and height\"); plot(h, t2, f); residuals(f); show(g in m/s^2)"}]"#,
+    "Discs cut from a sheet h = 2 mm thick have r = 1, 2, 3, 4 cm and m = 4.9, 19.8, 44.3, 79.0 g, each +/- 0.2 g. Fit a line to m against r**2, find the density rho, and plot it with its residuals.",
+    r#"[{"op":"explain","text":"m = rho*pi*h*r**2, so the slope is rho*pi*h, and rho = slope/(pi*h)"},{"op":"assert","s":"h","r":"v","o":2,"unit":"mm"},{"op":"assert","s":"r","r":"v","o":[1,2,3,4],"unit":"cm"},{"op":"assert","s":"m","r":"v","o":[4.9,19.8,44.3,79.0],"unit":"g","err":0.2},{"op":"eval","code":"r2 = r**2; f = fit_line(r2, m)"},{"op":"eval","code":"rho = f_slope/(pi*h)"},{"op":"figure","code":"title(\"Mass and radius\"); plot(r2, m, f); residuals(f); show(rho in kg/m^3)"}]"#,
 );
+const OWN_LAW: &str = "- What a slope is equal to depends on the law. Before the fit, write in an explain step the law of MY question with all its constants, and solve it for what I ask. The formula of an example is only for its own law.";
 const PLOT_CURVE: (&str, &str) = (
     "Plot y = 3 sin(2x) for x from 0 to 5.",
     r#"[{"op":"figure","code":"title(\"A sine\"); curve(3*sin(2*x), x, 0, 5)"}]"#,
@@ -399,6 +402,9 @@ impl ModuleRegistry {
             specs.push(format!("[Data plots and curves: use this and not canvas]\n{}", cgrm_figure::GUIDE.trim()));
             let power = ["**2", "^2", "²", "square", "cuadrado"].iter().any(|w| prompt.to_lowercase().contains(w));
             let shown = if power && data { PLOT_LAW } else { PLOT_DATA };
+            if power && data {
+                specs.push(OWN_LAW.to_string());
+            }
             examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", shown.0, shown.1));
             examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", PLOT_CURVE.0, PLOT_CURVE.1));
         } else if active_ids.contains(&"sci") && !brief {
@@ -437,9 +443,14 @@ impl ModuleRegistry {
         )
     }
 
-    pub fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        let op = command["op"].as_str().filter(|_| result["ok"] == true)?;
-        self.modules.iter().find(|m| m.ops().contains(&op))?.doubt(command, result, question)
+    /// The commands that may not be what the question asks for, each with its place.
+    pub fn doubts(&self, commands: &[Value], results: &[Value], question: &str) -> Vec<(usize, Doubt)> {
+        let doubt = |(i, command): (usize, &Value)| {
+            let op = command["op"].as_str().filter(|_| results[i]["ok"] == true)?;
+            let found = self.modules.iter().find(|m| m.ops().contains(&op))?.doubt(command, &results[..=i], question)?;
+            Some((i, found))
+        };
+        commands.iter().take(results.len()).enumerate().filter_map(doubt).collect()
     }
 
     pub fn dispatch_command(
@@ -538,6 +549,9 @@ mod tests {
                 assert_eq!(r["ok"], true, "{question}: {r}");
             }
             assert!(ctx.latest_figure.is_some());
+            if question == PLOT_LAW.0 {
+                assert!((ctx.scalars["rho"] / 7850.0 - 1.0).abs() < 0.01, "{}", ctx.scalars["rho"]);
+            }
         }
     }
 

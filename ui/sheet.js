@@ -80,7 +80,7 @@ export function explanation(reply, marks, before) {
 }
 
 /** Which numbers of the text are of the engine. It says nothing of the reasoning. */
-export function numberCheck(check, before, onRewrite, otherVerdict = false) {
+export function numberCheck(check, before, onRewrite, otherVerdict = false, inDoubt = false) {
   if (!check) return h("p.check", { hidden: true });
   const good = check.from_engine + check.from_question;
   const total = good + check.unmatched.length;
@@ -91,10 +91,13 @@ export function numberCheck(check, before, onRewrite, otherVerdict = false) {
     if (onRewrite) el.append(h("button.link", { type: "button", onclick: onRewrite }, t("rewrite")));
     return el;
   }
+  // Numbers that match say nothing of a formula that is in doubt, so that goes first.
+  const strong = inDoubt ? "span" : "b";
+  if (inDoubt) el.append(h("p", h("b", t("checkDoubt"))));
   if (!total) el.append(h("p", t("checkNone"), " ", t("checkReasoning")));
   else if (check.unmatched.length) {
-    el.append(h("p", h("b", t("checkSome", good, total)), " ", t("checkOwn", check.unmatched.join(", ")), " ", t("checkReasoning")));
-  } else el.append(h("p", h("b", total === 1 ? t("checkOne") : t("checkAll", total)), " ", t("checkReasoning")));
+    el.append(h("p", h(strong, t("checkSome", good, total)), " ", t("checkOwn", check.unmatched.join(", ")), " ", t("checkReasoning")));
+  } else el.append(h("p", h(strong, total === 1 ? t("checkOne") : t("checkAll", total)), " ", t("checkReasoning")));
   if (check.assumed?.length) el.append(h("p", t("checkAssumed", check.assumed.join("; "))));
   return el;
 }
@@ -127,6 +130,8 @@ const bendText = ({ bends, unit }) => t(bends.mean === null ? "bendsWild" : "ben
 function resultBlock(tone, title, note, small) {
   return h(`div.result.${tone}`, h("strong", title, small ? h("small", ` ${small}`) : null), note ? h("span", note) : null);
 }
+
+const doubtOf = (sheet, i) => sheet.doubts?.find(([at]) => at === i)?.[1];
 
 /** The answer in one block: the last calculation, or the verdict of a backpack. */
 function headline(sheet) {
@@ -164,6 +169,8 @@ function headline(sheet) {
   }
   if (line.count || line.text.length > 24) return null;
   const by = line.name ? t("calculatedBy", line.name) : t("calculated");
+  const doubt = doubtOf(sheet, at);
+  if (doubt) return resultBlock("unknown", line.text, [h("b", t("inDoubt", line.name || t("theResult"))), " ", t(doubt)], line.unit);
   return resultBlock(warned.length ? "unknown" : "holds", line.text, [by, line.bends && bendText(line), ...warned].filter(Boolean).join(" "), line.unit);
 }
 
@@ -432,6 +439,7 @@ export function turnView(turn, sheet, actions) {
     const verdict = packs.map((i) => resultText(now, i)).filter(Boolean);
     const part = (title, lines) => (lines.length ? `${title}\n${lines.join("\n")}` : "");
     return [turn.user_prompt, part(t("data"), lists), part(t("calculated"), [...verdict, ...results]),
+      part(t("doubts"), (now.doubts || []).map(([, d]) => t(d))),
       compared ? part(t("withoutCgrm"), [turn.compare_off_reply]) : "", compared ? part(t("withCgrm"), [turn.assistant_reply]) : turn.assistant_reply,
       slots.check?.innerText].map((x) => x?.trim()).filter(Boolean).join("\n\n");
   }
@@ -477,14 +485,16 @@ export function turnView(turn, sheet, actions) {
 
   function show(s) {
     now = s;
-    slots.headline.replaceChildren(headline(s) || "", s.doubts?.length
-      ? section(t("doubts"), null, h("ul.warnings", s.doubts.map((d) => h("li", t(d))))) : "");
+    const top = headline(s);
+    const rest = (s.doubts || []).filter(([, d]) => !top?.textContent.includes(t(d)));
+    slots.headline.replaceChildren(top || "", rest.length
+      ? section(t("doubts"), null, h("ul.warnings", rest.map(([, d]) => h("li", t(d))))) : "");
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
       slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer")]
         : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : "noExplanation")),
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
-      slots.check.replaceChildren(numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained));
+      slots.check.replaceChildren(numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
     }
     if (packs.length) slots.logic.replaceChildren(...logicResult(s));
     outputs.forEach((f) => f(s));

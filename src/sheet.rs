@@ -35,8 +35,8 @@ pub struct Sheet {
     pub drawing: Option<Drawing>,
     /// The numbers of the explanation against the results as they are now.
     pub check: Option<NumberCheck>,
-    /// Why some command may not be what the question asks for, as keys that the window translates.
-    pub doubts: Vec<&'static str>,
+    /// Why some command may not be what the question asks for: its place, and a key that the window translates.
+    pub doubts: Vec<(usize, &'static str)>,
     pub edited: bool,
 }
 
@@ -46,14 +46,15 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
     let mut ctx = TurnContext::new();
     let mut results = Vec::with_capacity(commands.len());
     let mut views = Vec::with_capacity(commands.len());
-    let mut doubts = Vec::new();
     for command in commands {
         let result = registry.dispatch_command(&mut ctx, &ids, command);
-        if let Some(doubt) = registry.doubt(command, &result, question).filter(|d| !doubts.contains(&d.key)) {
-            doubts.push(doubt.key);
-        }
         results.push(result);
         views.push(ctx.view.take());
+    }
+    let mut doubts: Vec<(usize, &'static str)> = Vec::new();
+    for (i, doubt) in registry.doubts(commands, &results, question) {
+        doubts.retain(|(_, key)| *key != doubt.key);
+        doubts.push((i, doubt.key));
     }
     let calculated = commands.iter().any(|c| c["op"].as_str().and_then(|op| registry.owner(op)).is_some_and(|id| id != "canvas"));
     let step = TraceStep { round: 1, raw_block: String::new(), commands: commands.to_vec(), results, kernel_ms: 0.0 };

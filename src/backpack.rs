@@ -224,8 +224,8 @@ impl Coprocessor for PackModule {
         self.0.examples(prompt)
     }
 
-    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        self.0.doubt(command, result, question)
+    fn doubt(&self, command: &Value, results: &[Value], question: &str) -> Option<Doubt> {
+        self.0.doubt(command, results.last()?, question)
     }
 
     fn execute_cmd(&self, ctx: &mut TurnContext, cmd: &Value) -> Option<Value> {

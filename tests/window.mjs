@@ -57,6 +57,16 @@ The result is **g = 9.71 ± 0.14 m/s²**, which is 1.0 % below the standard 9.81
   },
 ];
 
+// It goes first, because its question speaks of a pendulum too.
+SCRIPT.unshift(
+  {
+    // The formula of another law, which a model copied from an example. It has the right unit.
+    about: "seven strings",
+    commands: [...SCRIPT[0].commands.slice(0, 2), { op: "eval", code: "f = fit_line(L, T**2); g = 2/f_slope" }],
+    again: [],
+    reply: "The slope gives **g = 0.492 m/s²**.",
+  }
+);
 SCRIPT.push(
   {
     about: "forks",
@@ -109,6 +119,8 @@ const model = createServer((req, res) => {
       ? "With the new data the slope is different, so g changes too."
       : alone
         ? "I think it is about 0.5 s."
+        : script.again && last.includes("Send all the commands again")
+          ? `<cgrm>${JSON.stringify(script.again)}</cgrm>`
         : last.includes("<res>") || !script.commands.length
           ? script.reply
           : `<cgrm>${JSON.stringify(script.commands)}</cgrm>`;
@@ -154,6 +166,7 @@ try {
   assert.match(text, /9\.7\d ± 0\.14\s*m\/s²/, "the engine's result");
   assert.match(text, /3 of 4 numbers match CGRM/, "the check of the text");
   assert.match(text, /on its own: 1\.0 %/);
+  assert.doesNotMatch(text, /in doubt/, "a right g is not doubted");
   assert.equal(await evaluate("document.querySelectorAll('.data tbody tr').length"), 7, "the data of the question");
   assert.ok(await evaluate("!!document.querySelector('.formula .katex')"), "the formula");
   await look("2-answer");
@@ -269,6 +282,17 @@ try {
   assert.match(await evaluate("document.querySelector('.result').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
   await look("14-approximate");
 
+  // A g with the right unit that its own line contradicts
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await type("#question", "A pendulum with seven strings: L = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1 m and T = 1.2, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, each +/- 0.01 s. Fit a line to T**2 against L and find g.");
+  await click("#ask", "Ask");
+  await answered("the doubtful g");
+  assert.ok(requests.some((m) => /law of a pendulum/.test(m.at(-1).content)), "the model is asked again");
+  assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /^0\.49\d* ± [^]*g is in doubt\. With the slope of your line/);
+  assert.match(await evaluate("document.querySelector('.check').innerText"), /^The result above is in doubt/);
+  await look("15-doubt");
+
   // With and without CGRM
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
@@ -281,7 +305,7 @@ try {
   await look("7-comparison");
 
   // The list, a sheet of before, and the settings
-  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 8);
+  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 9);
   await click("#sheets .open", "I timed one swing");
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");

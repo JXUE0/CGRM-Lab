@@ -11,6 +11,7 @@ use cgrm::proxy::extract_cgrm_blocks;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::backpack::Doubt;
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{check_reply, describe};
 use crate::commands;
@@ -146,6 +147,14 @@ fn for_the_model(results: &[Value]) -> String {
         }
     }
     json!(results).to_string()
+}
+
+/// The doubts about the last commands, which can use what the ones before them calculated.
+fn doubts_of_last(registry: &ModuleRegistry, trace: &[TraceStep], question: &str) -> Vec<(usize, Doubt)> {
+    let Some((_, before)) = trace.split_last() else { return Vec::new() };
+    let first: usize = before.iter().map(|s| s.commands.len().min(s.results.len())).sum();
+    let (commands, results): (Vec<Value>, Vec<Value>) = trace.iter().flat_map(|s| s.commands.iter().cloned().zip(s.results.iter().cloned())).unzip();
+    registry.doubts(&commands, &results, question).into_iter().filter(|(i, _)| *i >= first).map(|(i, d)| (i - first, d)).collect()
 }
 
 /// For the explanation of a result that Lab still doubts.
@@ -535,11 +544,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         }
 
         // The sheet runs every command that worked, and a corrected one takes the place of the doubtful one.
-        if let Some(step) = turn.trace.last_mut().filter(|_| doubted.is_some()) {
-            for (command, result) in step.commands.iter().zip(step.results.iter_mut()) {
-                if registry.doubt(command, result, &question).is_some() {
-                    *result = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
-                }
+        if doubted.is_some() {
+            for (i, _) in doubts_of_last(registry, &turn.trace, &question) {
+                turn.trace.last_mut().unwrap().results[i] = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
             }
         }
 
@@ -658,7 +665,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             if step.commands.iter().all(|c| c["op"] == "assert") {
                 return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
             }
-            step.commands.iter().zip(&step.results).find_map(|(c, r)| registry.doubt(c, r, &question)).map(|d| d.text)
+            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text)
         });
         if let Some(why) = doubt.clone().filter(|_| doubt != doubted && round < MAX_TOOL_ROUNDS) {
             doubted = Some(why.clone());
@@ -1094,6 +1101,28 @@ mod tests {
     }
 
     #[test]
+    fn a_formula_of_another_law_is_asked_again() {
+        let pendulum = |formula: &str| format!(r#"<cgrm>[{{"op":"assert","s":"L","r":"v","o":[0.4,0.7,1.0],"unit":"m"}},{{"op":"assert","s":"T","r":"v","o":[1.27,1.68,2.01],"unit":"s"}},{{"op":"eval","code":"f = fit_line(L, T**2)"}},{{"op":"eval","code":"{formula}"}}]</cgrm>"#);
+        let prompt = "A pendulum: L = 0.4, 0.7, 1.0 m and T = 1.27, 1.68, 2.01 s. Fit a line to T**2 against L and find g.";
+        let ask = |second: String| {
+            let (base, reqs) = spawn_scripted_server(vec![(false, pendulum("g = 2/f_slope"), 60, 40), (false, second, 90, 40), (true, "Done.".into(), 110, 12)]);
+            let cfg = EndpointConfig { base_url: base, ..Default::default() };
+            let reg = ModuleRegistry::default_scientific();
+            let cancel = Arc::new(AtomicBool::new(false));
+            let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+            assert!(reqs.lock().unwrap()[1].contains("the law of a pendulum"));
+            let commands: Vec<Value> = out.trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)).filter(|(_, r)| r["ok"] == true).map(|(c, _)| c.clone()).collect();
+            (out, crate::sheet::run(&reg, &commands, "", prompt).doubts)
+        };
+        let (right, doubts) = ask(pendulum("g = 4*pi**2/f_slope"));
+        assert!((right.verified_math.unwrap()["value"].as_f64().unwrap() - 9.8).abs() < 0.3);
+        assert!(doubts.is_empty(), "{doubts:?}");
+        // A model that insists leaves the doubt on the sheet.
+        let (_, doubts) = ask("<cgrm>[]</cgrm>".into());
+        assert_eq!(doubts, [(3, "doubt_pendulum")]);
+    }
+
+    #[test]
     fn a_doubt_that_the_model_leaves_reaches_the_person() {
         let box_only = r#"<cgrm>[{"op":"solid","material":"pla","root":{"op":"box","size":[50,20,30]}}]</cgrm>"#;
         let (base, reqs) = spawn_scripted_server(vec![(false, box_only.into(), 60, 40), (false, "<cgrm>[]</cgrm>".into(), 90, 4), (true, "30 cm3.".into(), 110, 12)]);
@@ -1104,7 +1133,7 @@ mod tests {
         let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("box");
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
-        assert_eq!(sheet.doubts, ["doubt_hollow"]);
+        assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
     }
 
     #[test]
