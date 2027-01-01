@@ -18,6 +18,7 @@ use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
 use crate::numbers::NumberCheck;
+use crate::sci_module::by_hand;
 
 const MAX_TOOL_ROUNDS: usize = 3;
 // The thinking of a model counts in its tokens. Half of these were not enough for one that can't stop thinking.
@@ -655,7 +656,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             turn.process_log.push(retry_msg.clone());
             on_event(ProgressEvent::ProcessStep(retry_msg));
             // A wrong formula that the engine accepts goes in the same message, or the model would only mend the rest.
-            let also = doubt.as_ref().map_or(String::new(), |why| format!(" Besides, {why}"));
+            // A name that a refused command gave is still there, so its factor would go on in the next one.
+            let refused = turn.trace.last().into_iter().flat_map(|s| s.commands.iter().zip(&s.results)).filter(|(_, r)| r["ok"] == false);
+            let factor = refused.filter_map(|(c, _)| by_hand(c["code"].as_str().filter(|_| c["op"] == "eval")?, &question)).next();
+            let also = doubt.clone().or(factor).map_or(String::new(), |why| format!(" Besides, {why}"));
             doubted = doubt.clone().or(doubted);
             conv.push(ChatMsg {
                 role: "user".into(),

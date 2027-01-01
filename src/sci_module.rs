@@ -134,6 +134,15 @@ fn upside_down<'a>(command: &Value, result: &'a Value, question: &str) -> Option
     (is_g && unit != "m/s^2" && ABOUT.iter().any(|w| low.contains(w))).then_some(unit)
 }
 
+/// What to say of a formula with a conversion factor that the question doesn't have.
+pub fn by_hand(code: &str, question: &str) -> Option<String> {
+    const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000", "0.001"];
+    let factor = code
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
+        .find(|n| FACTORS.contains(n) && !question.contains(*n))?;
+    Some(format!("The formula has {factor}, which I didn't give. CGRM converts every unit by itself, so a conversion factor makes the result wrong: write the formula without it."))
+}
+
 /// The names that a model gives to the gravity of a question, and not to its margin: g, g_calc, g_0_exp, gravity.
 fn is_gravity(name: &str) -> bool {
     let margin = ["err", "unc", "inc", "sig", "delta", "std"].iter().any(|w| name.contains(w));
@@ -226,12 +235,8 @@ impl Coprocessor for CgrmSciModule {
             let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
             return Some(Doubt { key, text });
         }
-        const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000", "0.001"];
         let code = command["code"].as_str().filter(|_| result["unit"].is_string() || result["kind"] == "fit")?;
-        let factor = code
-            .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
-            .find(|n| FACTORS.contains(n) && !question.contains(*n))?;
-        let text = format!("The formula has {factor}, which I didn't give. CGRM converts every unit by itself, so a conversion factor makes the result wrong: write the formula without it.");
+        let text = by_hand(code, question)?;
         Some(Doubt { key: "doubt_factor", text })
     }
 

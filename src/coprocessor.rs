@@ -620,7 +620,7 @@ mod tests {
         let drawn = run(&mut ctx, plot.clone());
         assert_eq!((drawn["ok"].as_bool(), drawn["kind"].as_str()), (Some(true), Some("figure")), "{drawn}");
         assert!(drawn.get("svg").is_none());
-        let missing = run(&mut ctx, json!({"op":"figure","code":"plot(x, y, f); curve(c*x, x, 0, 4)"}));
+        let missing = run(&mut ctx, json!({"op":"figure","code":"plot(x*c, y)"}));
         assert!(missing["error"].as_str().unwrap().contains("'c'"), "x is there, and c is what nobody gave: {missing}");
         ctx.start_round();
         for c in [&x, &y, &fit, &plot] {
