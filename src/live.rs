@@ -4,7 +4,8 @@
 //! `tests/unseen.json` is apart: things that no guide or example names, with answers written before any model was asked.
 //! Its score is told by itself, and a guide is never changed because of it. CGRM_LIVE_SET=unseen asks those.
 //! `tests/fresh.json` is the exam. Each question has one answer that the model can give with backpacks or without them
-//! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies, and nothing in Lab is changed to pass it.
+//! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies. Once Lab is changed because of it, it is no exam any more,
+//! and another set takes its place: `tests/fresh2.json` was written after the first one was marked, before the change was measured.
 //!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
@@ -113,6 +114,7 @@ fn real_model() {
     let questions: Vec<Value> = serde_json::from_str(match get("CGRM_LIVE_SET", "").as_str() {
         "unseen" => include_str!("../tests/unseen.json"),
         "fresh" => include_str!("../tests/fresh.json"),
+        "fresh2" => include_str!("../tests/fresh2.json"),
         _ => include_str!("../tests/live.json"),
     })
     .unwrap();

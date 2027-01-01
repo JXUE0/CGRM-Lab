@@ -620,7 +620,10 @@ mod tests {
                         auth_c.lock().unwrap().push(line.to_string());
                     }
                 }
-                let idx = {
+                // The plan has no command to run, and the next question is still the first one.
+                let idx = if req.contains("Only plan it, and don't answer yet") {
+                    1
+                } else {
                     let mut st = step.lock().unwrap();
                     let cur = *st;
                     *st += 1;

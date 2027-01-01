@@ -185,7 +185,20 @@ fn said(role: &str, content: impl Into<String>) -> ChatMsg {
 
 /// Asked alone, with no guide in front. On questions that Lab had never seen, Qwen3.5 4B was right in 10 of 11 when it
 /// reasoned in its answer, and in 5 of 11 when it had to start with the commands: a bowl was built as a whole ball.
-const PLAN_ONLY: &str = "(Only plan it, and don't answer yet: a program does the arithmetic, draws, builds or makes the sound for you. In ten short lines at most, say what is given and what is asked; which formula, rules, shapes or notes solve it, with the numbers of my question put in; and what is easy to get wrong in it. If it is a real thing and I give no sizes or values, take the usual ones and say which.)";
+fn plan_only(programs: &[(&str, &str)]) -> String {
+    let list: String = programs.iter().map(|(id, does)| format!("\n- {id}: {does}")).collect();
+    format!(
+        "(Only plan it, and don't answer yet, because these programs will do the work for you:{list}\nIn ten short lines at most, say what is given and what is asked; which formula, rules, shapes or notes solve it, with the numbers of my question put in; and what is easy to get wrong in it. If it is a real thing and I give no sizes or values, take the usual ones and say which. End with one line that says USE: and the names of the programs that it needs.)"
+    )
+}
+
+/// The programs that a plan names in its last line.
+fn named_in(plan: &str, programs: &[(&'static str, &str)]) -> Vec<&'static str> {
+    let Some((_, names)) = plan.rsplit_once("USE:") else { return Vec::new() };
+    let line = names.trim_start_matches(['*', ' ', '\n']).lines().next().unwrap_or_default().to_lowercase();
+    let words: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
+    programs.iter().map(|(id, _)| *id).filter(|id| words.contains(id)).collect()
+}
 
 const INVENTED: &str = "The model told a result that CGRM never gave, so Lab asked it again";
 
@@ -545,7 +558,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     if toggles.plan && given.is_empty() {
         on_event(ProgressEvent::Stage("planning"));
         let mut msgs = history.to_vec();
-        msgs.push(said("user", format!("{prompt}\n\n{PLAN_ONLY}")));
+        let programs = closed(registry, toggles, &[]);
+        msgs.push(said("user", format!("{prompt}\n\n{}", plan_only(&programs))));
         let plan = ask(cfg, &msgs, PLAN, None, cancel, &mut |event| match event {
             ProgressEvent::StreamDelta(text) => on_event(ProgressEvent::ThinkingDelta(text)),
             event => on_event(event),
@@ -555,6 +569,12 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         let notes = sanitize_visible_reply(&plan.content);
         if !notes.is_empty() {
             turn.process_log.push("The model planned how to solve it".into());
+            // The words of a question can miss a backpack, as in "haz una sirena", and its plan says it.
+            let more: Vec<&str> = named_in(&notes, &programs).into_iter().filter(|id| !active_ids.contains(id)).collect();
+            if !more.is_empty() {
+                turn.process_log.push(format!("The model asked for a backpack: {}", more.join(", ")));
+                active_ids = registry.ids().into_iter().filter(|id| active_ids.contains(id) || more.contains(id)).collect();
+            }
             turn.thinking.push_str(&notes);
             asked.push_str(&format!("\n\n(Your plan for it, which nobody has checked:\n{notes}\n)\nNow write the commands that do it."));
         }
@@ -1233,6 +1253,14 @@ mod tests {
         let off = ModuleToggles { mode: RoutingMode::Off, ..Default::default() };
         run_turn(&cfg, &[], "What is entropy in one sentence?", &off, &reg, &cancel, |_| {}).expect("off");
         assert!(!reqs.lock().unwrap()[0].contains("CGRM"), "alone is alone");
+    }
+
+    #[test]
+    fn a_plan_names_its_programs() {
+        let all = [("sci", ""), ("canvas", ""), ("audio", ""), ("solid", "")];
+        assert_eq!(named_in("Two tones, one after the other.\n**USE:** audio, sci", &all), ["sci", "audio"]);
+        assert_eq!(named_in("USE: audio\nI would use canvas too.", &all), ["audio"]);
+        assert!(named_in("I would use a solid.", &all).is_empty() && named_in("USE: none", &all).is_empty());
     }
 
     #[test]

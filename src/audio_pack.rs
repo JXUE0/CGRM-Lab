@@ -182,6 +182,11 @@ impl Backpack for AudioPack {
             if !others.is_empty() {
                 items.push(("other_frequencies".into(), others.iter().map(|f| format!("{f} Hz")).collect::<Vec<_>>().join(", ")));
                 result["other_frequencies"] = json!({"value": others, "unit": "Hz"});
+                // With two tones this close, what is heard is how often they meet.
+                let apart = (others[0] - d.dominant_freq_hz).abs();
+                if (1.0..=30.0).contains(&apart) {
+                    result["beats_per_second"] = json!((apart * 100.0).round() / 100.0);
+                }
             }
             if let Some(wave) = d.sci_handoff.get("wavelength_air_20c") {
                 result["wavelength_in_air"] = json!({"value": wave.value, "unit": wave.unit});

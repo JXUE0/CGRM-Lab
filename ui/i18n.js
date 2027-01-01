@@ -291,6 +291,7 @@ const WORDS = {
   doubt_halfway: ["A hole stops inside the piece and doesn't go through.", "Un agujero se queda dentro de la pieza y no la atraviesa."],
   doubt_names: ["A rule uses something that no fact gives, so nothing can follow from it.", "Una regla usa algo que ningún hecho da, así que de ella no puede salir nada."],
   doubt_unseen: ["Something of the drawing can't be seen, because no color uses it.", "Falta algo en el dibujo, porque el modelo no le dio color."],
+  doubt_light: ["The formula uses the speed of light, and your question is about sound.", "La fórmula usa la velocidad de la luz, y tu pregunta es sobre sonido."],
   doubt_glide: ["The sound doesn't go between the frequencies of your question. See where it starts and where it ends.", "El sonido no va entre las frecuencias de tu pregunta. Mira dónde empieza y dónde acaba."],
   doubt_gravity: ["What the model calls g doesn't have the unit of an acceleration, so its formula is wrong.", "Lo que el modelo llama g no tiene unidad de aceleración, así que su fórmula está mal."],
   doubt_pendulum: ["With the slope of your line, the law of a pendulum, T = 2π√(L/g), gives another value. The model's formula may lack a constant.", "Con la pendiente de tu recta, la ley del péndulo, T = 2π√(L/g), da otro valor. A la fórmula del modelo puede faltarle una constante."],

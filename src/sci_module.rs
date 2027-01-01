@@ -110,12 +110,52 @@ fn fitted(code: &str) -> Option<(&str, &str)> {
     args.split_once(',').map(|(a, b)| (a.trim(), b.trim()))
 }
 
+/// `round(x**2, 3)` without the rounding, which is for the text and not for the engine.
+fn without_round(code: &str) -> String {
+    let mut out = code.to_string();
+    while let Some(start) = out.find("round(") {
+        let (mut depth, mut end, mut comma) = (0i32, None, None);
+        for (i, c) in out[start + 5..].char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 1 => {
+                    end = Some(start + 5 + i);
+                    break;
+                }
+                ')' => depth -= 1,
+                ',' if depth == 1 => comma = comma.or(Some(start + 5 + i)),
+                _ => {}
+            }
+        }
+        let Some(end) = end else { break };
+        let inner = out[start + 6..comma.unwrap_or(end)].to_string();
+        out.replace_range(start..=end, &format!("({inner})"));
+    }
+    out
+}
+
+/// What models write as the unit of a plain number.
+fn is_no_unit(unit: &str) -> bool {
+    const NONE: &[&str] = &[
+        "", "-", "--", "none", "null", "n/a", "na", "no unit", "no units", "unit", "units", "unitless", "dimensionless", "ninguna", "ninguno", "sin unidad", "sin unidades",
+        "unidad", "unidades", "adimensional",
+    ];
+    NONE.contains(&unit.trim().to_lowercase().as_str())
+}
+
 /// A formula that the engine refused, as it surely was meant.
 fn mended(code: &str, error: &str) -> Option<String> {
     let mut better = whole_lists(code);
     // Real numbers have no bits, so here the sign can only be a power.
     if error.contains("bit_xor") {
         better = better.replace('^', "**");
+    }
+    // `solve('x**2 - 2', 'x', 1)`, as another program wants it.
+    if error.contains("Unexpected character ''") || error.contains("Unexpected character '\"'") {
+        better = better.replace(['\'', '"'], "");
+    }
+    if error.contains("'round'") {
+        better = without_round(&better);
     }
     if error.contains("got ','") {
         better = split_at_commas(&better);
@@ -132,6 +172,14 @@ fn upside_down<'a>(command: &Value, result: &'a Value, question: &str) -> Option
     let low = question.to_lowercase();
     let unit = result["unit"].as_str()?;
     (is_g && unit != "m/s^2" && ABOUT.iter().any(|w| low.contains(w))).then_some(unit)
+}
+
+/// Whether a question with a wave in it is about sound and not about light.
+fn about_sound(question: &str) -> bool {
+    const SOUND: &[&str] = &["sound", "sonido", "suena", "nota", "note", "tone", "tono", "organ", "órgano", "flute", "flauta", "guitar", "whistle", "silbato", "acústic", "acoustic"];
+    const LIGHT: &[&str] = &["light", "luz", "radio", "laser", "láser", "photon", "fotón", "x-ray", "rayos x", "electromagn", "antenna", "antena"];
+    let low = question.to_lowercase();
+    SOUND.iter().any(|w| low.contains(w)) && !LIGHT.iter().any(|w| low.contains(w))
 }
 
 /// What to say of a formula with a conversion factor that the question doesn't have.
@@ -235,6 +283,10 @@ impl Coprocessor for CgrmSciModule {
             let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
             return Some(Doubt { key, text });
         }
+        if command["code"].as_str().is_some_and(|c| c.contains("c_0")) && about_sound(question) {
+            let text = "c_0 is the speed of light, and this question is about sound. In air at 20 °C sound goes at 343 m/s: declare that speed and use it.".to_string();
+            return Some(Doubt { key: "doubt_light", text });
+        }
         let code = command["code"].as_str().filter(|_| result["unit"].is_string() || result["kind"] == "fit")?;
         let text = by_hand(code, question)?;
         Some(Doubt { key: "doubt_factor", text })
@@ -245,8 +297,11 @@ impl Coprocessor for CgrmSciModule {
         if !self.ops().contains(&op) {
             return None;
         }
-        let mut res = ctx.engine.execute_json(&cmd.to_string());
         let mut cmd = std::borrow::Cow::Borrowed(cmd);
+        if cmd["unit"].as_str().is_some_and(is_no_unit) {
+            cmd.to_mut().as_object_mut()?.remove("unit");
+        }
+        let mut res = ctx.engine.execute_json(&cmd.to_string());
         // One slip can hide another.
         for _ in 0..3 {
             let better = match (res["ok"] == false, cmd["code"].as_str(), res["error"].as_str()) {
@@ -317,6 +372,31 @@ impl Coprocessor for CgrmSciModule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_another_program_would_take_is_mended() {
+        assert_eq!(without_round("round(solve(x**3 - 8, x, 1), 3) + round(2.5)"), "(solve(x**3 - 8, x, 1)) + (2.5)");
+        assert_eq!(without_round("round(x"), "round(x");
+        let module = CgrmSciModule;
+        let mut ctx = TurnContext::new();
+        let mut run = |c: Value| module.execute_cmd(&mut ctx, &c).unwrap();
+        for (name, unit) in [("a", "-"), ("b", "none"), ("c", "unidades")] {
+            assert_eq!(run(json!({"op": "assert", "s": name, "r": "v", "o": [1, 2, 3], "unit": unit}))["ok"], true, "{unit}");
+        }
+        assert_eq!(run(json!({"op": "assert", "s": "d", "r": "v", "o": 1, "unit": "zorks"}))["ok"], false);
+        let root = run(json!({"op": "eval", "code": "round(solve('u**3 - 8', 'u', 1), 3)"}));
+        assert!((root["value"].as_f64().unwrap_or(0.0) - 2.0).abs() < 1e-9, "{root}");
+    }
+
+    #[test]
+    fn the_speed_of_light_is_not_the_one_of_sound() {
+        let doubt = |question: &str| {
+            let (command, result) = (json!({"op": "eval", "code": "c_0/f"}), json!({"ok": true, "value": 6.8e5, "unit": "m"}));
+            CgrmSciModule.doubt(&command, &[result], question).map(|d| d.key)
+        };
+        assert_eq!(doubt("How long is the wave of a note of 440 Hz in air?"), Some("doubt_light"));
+        assert_eq!(doubt("How long is the wave of a radio station of 100 MHz?"), None);
+    }
 
     #[test]
     fn a_margin_that_is_not_exact_is_told_as_one() {
