@@ -51,7 +51,7 @@ It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Ato
 
 | Task | What the app does |
 | :--- | :--- |
-| **Check an answer** | Says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. |
+| **Check an answer** | Says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. When a formula looks wrong, such as a pendulum's g that its own line contradicts, it asks the model again and, if the doubt stays, says so in the result. |
 | **Work with your data** | Takes lists of measurements with their units and uncertainties, and calculates means, tests and fits. |
 | **Change it** | A new number, premise or formula recalculates the sheet without the model, and marks what the explanation got out of date. |
 | **Test an argument** | Says whether a conclusion follows from its premises, with the case that breaks it. Also puzzles, rules, routes and small programs, with [CGRM-Logic](https://github.com/Xue-Studios/CGRM-Logic). |

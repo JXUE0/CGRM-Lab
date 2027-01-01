@@ -294,7 +294,7 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
     let mut refused = first;
     // Small models then ask for the unit that came out, and keep the formula that is wrong.
     if refused["hint"].is_null() && refused["error"].as_str().is_some_and(|e| e.contains("which can't be shown in")) {
-        refused["hint"] = json!("If the unit you asked for is the right one, the formula of that result is wrong. If it uses a fit, write what the slope is equal to, with the fit as it is now, and solve it for the result. Send the corrected eval before the figure.");
+        refused["hint"] = json!("If the unit you asked for is the right one, the formula of that result is wrong. If it uses a fit, the slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, and solve what multiplies x for the result. Send the corrected eval before the figure.");
     }
     if refused["hint"].is_null() && code.contains('\'') {
         refused["hint"] = json!("Write formulas and names without quotes: curve(x*exp(-x), x, 0, 8). Only words go between double quotes.");
@@ -312,9 +312,9 @@ const PLOT_DATA: (&str, &str) = (
 /// often asked for: with a fall here, one gave the g of a pendulum as 2/slope, with the right unit.
 const PLOT_LAW: (&str, &str) = (
     "Discs cut from a sheet h = 2 mm thick have r = 1, 2, 3, 4 cm and m = 4.9, 19.8, 44.3, 79.0 g, each +/- 0.2 g. Fit a line to m against r**2, find the density rho, and plot it with its residuals.",
-    r#"[{"op":"explain","text":"m = rho*pi*h*r**2, so the slope is rho*pi*h, and rho = slope/(pi*h)"},{"op":"assert","s":"h","r":"v","o":2,"unit":"mm"},{"op":"assert","s":"r","r":"v","o":[1,2,3,4],"unit":"cm"},{"op":"assert","s":"m","r":"v","o":[4.9,19.8,44.3,79.0],"unit":"g","err":0.2},{"op":"eval","code":"r2 = r**2; f = fit_line(r2, m)"},{"op":"eval","code":"rho = f_slope/(pi*h)"},{"op":"figure","code":"title(\"Mass and radius\"); plot(r2, m, f); residuals(f); show(rho in kg/m^3)"}]"#,
+    r#"[{"op":"explain","text":"m against r**2: m = (rho*pi*h)*r**2, so slope = rho*pi*h, and rho = slope/(pi*h)"},{"op":"assert","s":"h","r":"v","o":2,"unit":"mm"},{"op":"assert","s":"r","r":"v","o":[1,2,3,4],"unit":"cm"},{"op":"assert","s":"m","r":"v","o":[4.9,19.8,44.3,79.0],"unit":"g","err":0.2},{"op":"eval","code":"r2 = r**2; f = fit_line(r2, m)"},{"op":"eval","code":"rho = f_slope/(pi*h)"},{"op":"figure","code":"title(\"Mass and radius\"); plot(r2, m, f); residuals(f); show(rho in kg/m^3)"}]"#,
 );
-const OWN_LAW: &str = "- A line to y against x, in Spanish \"y frente a x\", is fit_line(x, y).\n- What a slope is equal to depends on the law. Before the fit, write in an explain step the law of MY question with all its constants, and solve it for what I ask. The formula of an example is only for its own law.";
+const OWN_LAW: &str = "- A line to y against x, in Spanish \"y frente a x\", is fit_line(x, y).\n- What a slope is equal to depends on the law. Before the fit, write in an explain step the law of MY question as y = (...)*x, with the y and the x of the fit and all its constants. What multiplies x is the slope: solve it for what I ask. The formula of an example is only for its own law.";
 const PLOT_CURVE: (&str, &str) = (
     "Plot y = 3 sin(2x) for x from 0 to 5.",
     r#"[{"op":"figure","code":"title(\"A sine\"); curve(3*sin(2*x), x, 0, 5)"}]"#,
