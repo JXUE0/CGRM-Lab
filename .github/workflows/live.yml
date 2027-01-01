@@ -18,9 +18,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder sounds, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
-          - { name: 3.5 4B sounds, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
-          - { name: 9B sounds, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "drop-es,wind-en,two-tones", part: "0" }
+          - { name: Coder part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0" }
+          - { name: Coder part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1" }
+          - { name: Coder part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2" }
+          - { name: Coder part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3" }
+          - { name: Coder part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4" }
+          - { name: Coder part 5, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "5" }
+          - { name: Qwen3.5 4B part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "0" }
+          - { name: Qwen3.5 4B part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "1" }
+          - { name: Qwen3.5 4B part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "2" }
+          - { name: Qwen3.5 4B part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "3" }
+          - { name: Qwen3.5 4B part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "4" }
+          - { name: Qwen3.5 4B part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "", part: "5" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -69,7 +78,7 @@ jobs:
           CGRM_LIVE_URL: http://127.0.0.1:8080/v1
           CGRM_LIVE_ONLY: ${{ matrix.only }}
           CGRM_LIVE_PART: ${{ matrix.part }}
-          CGRM_LIVE_PARTS: "1"
+          CGRM_LIVE_PARTS: "6"
         run: |
           cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
           import http from "node:http";

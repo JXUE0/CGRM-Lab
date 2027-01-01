@@ -174,18 +174,42 @@ fn said(role: &str, content: impl Into<String>) -> ChatMsg {
     ChatMsg { role: role.into(), content: content.into() }
 }
 
-/// What a model that answers alone has to know of where it is. Without it, one said that it can't make sounds, in a
-/// window that makes them.
-fn can_do(registry: &ModuleRegistry, toggles: &ModuleToggles) -> Option<String> {
-    const MAKES: &[(&str, &str)] = &[
-        ("sci", "calculate with units and fit data"), ("canvas", "draw plots and diagrams"), ("audio", "make sounds"), ("solid", "build 3D solids and weigh them"), ("logic", "check an argument"),
+/// The backpacks that are on and not open for this question, each with what it does.
+fn closed(registry: &ModuleRegistry, toggles: &ModuleToggles, open: &[&'static str]) -> Vec<(&'static str, &'static str)> {
+    const DO: &[(&str, &str)] = &[
+        ("sci", "calculates with units and uncertainties, and fits data"), ("canvas", "draws plots and diagrams"), ("audio", "makes a sound that I can hear, and measures it"),
+        ("solid", "builds a 3D solid, weighs it and gives the file to print"), ("logic", "checks an argument, a schedule, a puzzle or a route"),
     ];
-    let on = registry.ids().into_iter().filter(|id| ModuleRegistry::is_enabled(id, toggles));
-    let made: Vec<&str> = on.filter_map(|id| MAKES.iter().find(|(known, _)| *known == id)).map(|(_, does)| *does).collect();
-    (toggles.mode != RoutingMode::Off && !made.is_empty()).then(|| format!(
-        "You answer inside CGRM-Lab, a program that can {} when a question asks for it. It made nothing for this one, so answer it yourself, as you usually do. Never say that one of those things is impossible here. Only if I seem to want one, tell me how to ask for it, as in \"Make the sound of a bell\".",
-        made.join(", ")
+    let free = registry.ids().into_iter().filter(|id| ModuleRegistry::is_enabled(id, toggles) && !open.contains(id));
+    free.filter_map(|id| DO.iter().find(|(known, _)| *known == id)).copied().collect()
+}
+
+/// For a question whose words call no backpack: the model may still see that it needs one.
+fn may_ask(closed: &[(&str, &str)]) -> Option<String> {
+    let list: String = closed.iter().map(|(id, does)| format!("- {id}: {does}\n")).collect();
+    (!closed.is_empty()).then(|| format!(
+        "You answer inside CGRM-Lab. These backpacks do for you what a text can't:\n{list}If my question needs one, write only <cgrm>need NAME</cgrm>, with its name, and STOP: I will tell you how to use it. So never say that you can't make a sound, a drawing or a 3D piece. For anything else, answer as you usually do, and don't speak of the backpacks."
     ))
+}
+
+/// The same for a question that has some backpacks already.
+fn others(closed: &[(&str, &str)]) -> String {
+    let list: String = closed.iter().map(|(id, does)| format!("\n- {id}: {does}")).collect();
+    if list.is_empty() {
+        return list;
+    }
+    format!("\n\nThere are other backpacks, and my question doesn't seem to need them:{list}\nOnly if what I ask can't be done without one, write <cgrm>need NAME</cgrm> and STOP, and you will get its guide.")
+}
+
+/// The backpacks that a model asks for, by their name or by writing one of their commands.
+fn wanted(content: &str, registry: &ModuleRegistry, closed: &[(&'static str, &str)]) -> Vec<&'static str> {
+    let Some((_, asked)) = content.split_once("<cgrm>") else { return Vec::new() };
+    let asked = asked.split("</cgrm>").next().unwrap_or_default();
+    let ops: Vec<&str> = match commands::read(asked, true) {
+        Ok(written) if !written.commands.is_empty() => written.commands.iter().filter_map(|c| registry.owner(c["op"].as_str()?)).collect(),
+        _ => asked.split(|c: char| !c.is_alphanumeric()).collect(),
+    };
+    closed.iter().map(|(id, _)| *id).filter(|id| ops.contains(id)).collect()
 }
 
 /// What a question asked to make and no command made. Small models calculate and forget the drawing.
@@ -417,7 +441,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     mut on_event: F,
 ) -> Result<TurnOutcome, String> {
     let routed = registry.routed(history, prompt, toggles);
-    let active_ids = registry.active_ids_for_prompt(&routed, toggles);
+    let mut active_ids = registry.active_ids_for_prompt(&routed, toggles);
     let mut turn = Turn::new();
     if !given.is_empty() {
         on_event(ProgressEvent::Stage("reading"));
@@ -427,9 +451,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
         let mut msgs = Vec::with_capacity(history.len() + 2);
-        msgs.extend(can_do(registry, toggles).filter(|_| given.is_empty()).map(|text| said("system", text)));
+        let free = if toggles.mode == RoutingMode::Off || !given.is_empty() { Vec::new() } else { closed(registry, toggles, &[]) };
+        msgs.extend(may_ask(&free).map(|text| said("system", text)));
         msgs.extend_from_slice(history);
-        msgs.push(said("user", asked));
+        msgs.push(said("user", asked.clone()));
         let (status, step_msg) = if !given.is_empty() {
             (turn.used_status(), "The model answers with what CGRM read in the picture".to_string())
         } else if toggles.mode == RoutingMode::Off {
@@ -444,23 +469,47 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             )
         };
         on_event(ProgressEvent::Stage("writing"));
-        on_event(ProgressEvent::ProcessStep(step_msg.clone()));
-        turn.process_log.push(step_msg);
-        let comp = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
+        // A model that asks for a backpack writes that and nothing else, and it isn't an answer to show.
+        let mut held = String::new();
+        let mut shows = free.is_empty();
+        let comp = ask(cfg, &msgs, ALONE, None, cancel, &mut |event| match event {
+            ProgressEvent::StreamDelta(text) if !shows => {
+                held.push_str(&text);
+                let start = held.trim_start();
+                shows = !start.starts_with("<cgrm>") && !"<cgrm>".starts_with(start);
+                if shows {
+                    on_event(ProgressEvent::StreamDelta(std::mem::take(&mut held)));
+                }
+            }
+            event => on_event(event),
+        })?;
         turn.add_completion(&comp);
-        let status = if comp.content.trim().is_empty() && turn.used.is_empty() { TurnStatus::OnlyThought } else { status };
-        return Ok(turn.finish(comp.content.trim().to_string(), status, prompt));
+        active_ids = wanted(&comp.content, registry, &free);
+        if active_ids.is_empty() {
+            on_event(ProgressEvent::ProcessStep(step_msg.clone()));
+            turn.process_log.push(step_msg);
+            let reply = if free.is_empty() { comp.content.trim().to_string() } else { sanitize_visible_reply(&comp.content) };
+            let status = if reply.is_empty() && turn.used.is_empty() { TurnStatus::OnlyThought } else { status };
+            return Ok(turn.finish(reply, status, prompt));
+        }
+        let note = format!("The model asked for a backpack: {}", active_ids.join(", "));
+        on_event(ProgressEvent::ProcessStep(note.clone()));
+        turn.process_log.push(note);
+        // A plot takes its numbers from the calculations.
+        if active_ids.contains(&"canvas") && free.iter().any(|(id, _)| *id == "sci") {
+            active_ids = registry.ids().into_iter().filter(|id| active_ids.contains(id) || *id == "sci").collect();
+        }
     }
 
     // Numbers from earlier in the conversation are not the model's invention.
     let question = conversation(history, prompt);
 
     // Active backpack loop
-    let sys_prompt = registry.build_system_prompt(&active_ids, &routed);
+    let guide = |open: &[&'static str]| format!("{}{}", registry.build_system_prompt(open, &routed), others(&closed(registry, toggles, open)));
     let mut conv = Vec::with_capacity(history.len() + 6);
     conv.push(ChatMsg {
         role: "system".into(),
-        content: sys_prompt,
+        content: guide(&active_ids),
     });
     conv.extend_from_slice(history);
     conv.push(ChatMsg {
@@ -488,6 +537,22 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
 
         let comp = ask(&again, &conv, COMMANDS, Some("</cgrm>"), cancel, &mut on_event)?;
         turn.add_completion(&comp);
+
+        let more = wanted(&comp.content, registry, &closed(registry, toggles, &active_ids));
+        if !more.is_empty() {
+            let note = format!("The model asked for a backpack: {}", more.join(", "));
+            on_event(ProgressEvent::ProcessStep(note.clone()));
+            turn.process_log.push(note);
+            active_ids.extend(more);
+            // With its commands already written, there is nothing to teach.
+            if !comp.content.contains("\"op\"") && round < MAX_TOOL_ROUNDS {
+                conv[0].content = guide(&active_ids);
+                conv.push(said("assistant", comp.content));
+                conv.push(said("user", "It is open, and its guide is now with the others. Write all the commands for my question in <cgrm>[...]</cgrm> and STOP."));
+                sound = conv.len();
+                continue;
+            }
+        }
 
         let blocks = extract_cgrm_blocks(&comp.content);
         let tagged = comp.content.contains("<cgrm>");
@@ -1054,12 +1119,35 @@ mod tests {
         assert_eq!(out.usage.total_tokens, 26);
         let captured = reqs.lock().unwrap();
         assert!(!captured[0].contains("<cgrm>"));
-        assert!(captured[0].contains("make sounds"), "it knows where it is");
+        assert!(captured[0].contains("- audio: makes a sound"), "it knows what there is");
         let (base, reqs) = spawn_scripted_server(vec![(true, "Entropy measures disorder.".into(), 20, 6)]);
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let off = ModuleToggles { mode: RoutingMode::Off, ..Default::default() };
         run_turn(&cfg, &[], "What is entropy in one sentence?", &off, &reg, &cancel, |_| {}).expect("off");
         assert!(!reqs.lock().unwrap()[0].contains("CGRM"), "alone is alone");
+    }
+
+    #[test]
+    fn a_model_can_ask_for_a_backpack_that_the_words_did_not_call() {
+        let tone = r#"<cgrm>[{"op":"audio","duration_s":1,"math_code":"s = 0.5*exp(-5*t)*sin(tau*900*t); l = s; r = s"}]</cgrm>"#;
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        for first in ["<cgrm>need audio</cgrm>", tone] {
+            let (base, reqs) = spawn_scripted_server(vec![(true, first.into(), 90, 6), (false, tone.into(), 400, 60), (true, "A short high note that fades.".into(), 500, 12)]);
+            let cfg = EndpointConfig { base_url: base, ..Default::default() };
+            let mut shown = String::new();
+            let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &ModuleToggles::default(), &reg, &cancel, |e| {
+                if let ProgressEvent::StreamDelta(text) = e {
+                    shown.push_str(&text);
+                }
+            })
+            .expect("asked for");
+            assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["audio".into()]), "{:?}", out.process_log);
+            assert_eq!((out.reply.as_str(), shown.as_str()), ("A short high note that fades.", "A short high note that fades."));
+            assert!(out.process_log.iter().any(|l| l == "The model asked for a backpack: audio"));
+            let captured = reqs.lock().unwrap();
+            assert!(captured[1].contains("Makes a sound and measures it") && !captured[0].contains("Makes a sound and measures it"), "only then it gets the guide");
+        }
     }
 
     #[test]

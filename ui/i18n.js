@@ -560,6 +560,7 @@ const STEPS = [
   [/^The model writes the explanation$/, "El modelo escribe la explicación"],
   [/^The model answers with what CGRM read in the picture$/, "El modelo contesta con lo que CGRM leyó en la imagen"],
   [/^CGRM is off, so the model answers alone$/, "CGRM está apagado, así que el modelo contesta solo"],
+  [/^The model asked for a backpack: (.+)$/, (_, ids) => `El modelo pidió una mochila: ${ids.split(", ").map(packName).join(", ")}`],
   [/^The question needs no backpack, so the model answers alone$/, "La pregunta no necesita ninguna mochila, así que el modelo contesta solo"],
   [/^The commands could not be read: The commands were cut.+$/, "Las órdenes se cortaron porque eran demasiado largas"],
   [/^The commands could not be read: .+$/s, "No se pudieron leer las órdenes, porque no estaban bien escritas"],
