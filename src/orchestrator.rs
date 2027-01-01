@@ -1500,7 +1500,7 @@ mod tests {
 
     #[test]
     fn a_model_that_answers_first_keeps_its_answer_unless_cgrm_gives_a_result() {
-        let works = r#"<cgrm>[{"op":"eval","code":"E = 0.5*47*uF*(12*V)**2"}]</cgrm>"#;
+        let works = r#"<cgrm>[{"op":"assert","s":"C","r":"v","o":47,"unit":"uF"},{"op":"assert","s":"U","r":"v","o":12,"unit":"V"},{"op":"eval","code":"W = C*U**2/2"}]</cgrm>"#;
         for (commands, reply) in [(works, "3.384 mJ, checked."), ("<cgrm>[]</cgrm>", "It is 3.4 mJ."), ("I can't.", "It is 3.4 mJ.")] {
             let (base, reqs) = spawn_scripted_server(vec![(true, "It is 3.4 mJ.".into(), 20, 10), (false, commands.into(), 60, 40), (true, "3.384 mJ, checked.".into(), 90, 12)]);
             let cfg = EndpointConfig { base_url: base, ..Default::default() };
