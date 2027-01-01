@@ -89,6 +89,7 @@ jobs:
               const on = http.request({ host: "127.0.0.1", port: 8081, path: req.url, method: req.method, headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, (r) => {
                 res.writeHead(r.statusCode, { "Content-Type": r.headers["content-type"] || "text/plain" });
                 r.on("data", (d) => String(d).match(/"finish_reason":"\w+"/g)?.forEach((m) => console.log(m)));
+                r.on("error", () => res.end());
                 r.pipe(res);
               });
               // Lab hangs up on a model that repeats itself, and the model has to stop too.
@@ -103,6 +104,3 @@ jobs:
           cargo test --release --locked -- --ignored --nocapture real_model
       - if: always()
         run: cat between.log; docker logs model 2>&1 | tail -15
-# again
-# and again
-# the general rule
