@@ -32,7 +32,9 @@ You need Windows 10 or 11, and about 8 GB of memory for the model. With no model
 <details>
 <summary><strong>If something doesn't go as it says here</strong></summary>
 
-- **No model answers.** Open the program that runs it, such as Ollama, and start its server there. Lab looks again by itself. For a server with another address or a key, use **Settings**.
+- **No model answers.** Open the program that runs it, such as Ollama, and start its server there. Lab looks again by itself. For a server with another address, use **Settings**.
+- **You want a model of the cloud.** In **Settings**, press Gemini, OpenRouter, OpenAI or OpenCode Zen, paste your own key and open the list. Your questions then go to that company, which may charge you. Each server keeps its own key, and if you keep it on your computer it is text that can be read, in `config.json`.
+- **The list has models that you don't want.** **Take off** hides one in Lab and deletes nothing.
 - **A model is in the list and doesn't answer.** Some programs list models that are not running, or that are in the cloud. Start yours in that program, or press another one.
 - **The model thinks for minutes.** Lab asks it to go straight to the answer, and some programs ignore that. Turn its reasoning off in the program where you have it, if it lets you.
 - **The model forgets the start of a long sheet.** Ollama keeps 4,096 tokens on most computers. Raise **Context length** in the settings of Ollama, or start a new sheet.
@@ -43,7 +45,7 @@ Your sheets and settings are in `%APPDATA%\cgrm-lab`, on your computer.
 
 </details>
 
-It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Atomic Chat, `llama.cpp`, vLLM, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
+It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Atomic Chat, `llama.cpp`, vLLM, Gemini, OpenRouter, OpenAI and others. The window is in English or Spanish, and needs no internet with a local model.
 
 ---
 
