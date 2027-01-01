@@ -18,6 +18,7 @@ const ollama = createServer((req, res) => {
   asked.push(req.url);
   if (req.url === "/") return res.end("Ollama is running");
   if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: models }));
+  if (req.url === "/api/tags") return res.end(JSON.stringify({ models: (models || []).map((m) => ({ name: m.id })) }));
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", async () => {
@@ -50,7 +51,7 @@ let thinks = 0; // how many times it only thinks, until it runs out of space, wh
 const room = [];
 const catalogue = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
-  if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model" })) }));
+  if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model", owned_by: id === "vendor/last-model" ? "remote" : "somebody" })) }));
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", () => {
@@ -171,7 +172,7 @@ try {
   await until("the choice", "document.querySelector('#setup')?.innerText.includes('Choose your model')");
   assert.equal(await evaluate("document.querySelector('#modelText').textContent"), "Choose a model", "no name that nobody chose");
   assert.match(await page(), /103 models/);
-  assert.equal(await evaluate("document.querySelector('.models button').innerText.split('\\n')[0]"), running, "a model that was tried goes first");
+  assert.equal(await evaluate("document.querySelector('.models .choose').innerText.split('\\n')[0]"), running, "a model that was tried goes first");
   await look("23-choose");
   await click(".example", "Did it rain?");
   await until("what is missing", "document.querySelector('#notice').innerText.includes('Choose a model first')");
@@ -179,13 +180,13 @@ try {
   assert.match(await evaluate("document.querySelector('#question').value"), /it rains/, "the question is not lost");
 
   await type("#setup input[type=search]", "last");
-  assert.equal(await evaluate("document.querySelectorAll('.models button').length"), 1);
-  await click(".models button", "vendor/last-model");
+  assert.equal(await evaluate("document.querySelectorAll('.models .choose').length"), 1);
+  await click(".models .choose", "vendor/last-model");
   await until("that it isn't running", "document.querySelector('#setup .no')?.innerText.includes(\"it isn't running\")");
   assert.doesNotMatch(await evaluate("document.body.innerText"), /model_not_found|HTTP|\{/, "no code for the person to read");
   await look("24-not-running");
   await type("#setup input[type=search]", "");
-  await click(".models button", running);
+  await click(".models .choose", running);
   await until("the model that runs", online);
   assert.equal(JSON.parse(readFileSync(join(third, "cgrm-lab", "config.json"), "utf8")).endpoint.model, running);
   await click("#ask", "Ask");
@@ -232,9 +233,46 @@ try {
 
   // The model stops while the person works
   await evaluate("document.querySelector('#openSettings').click()");
-  await until("the list in the settings", "document.querySelectorAll('#modelList .models button').length === 103");
+  const names = "[...document.querySelectorAll('#modelList .choose')].map((b) => b.firstChild.textContent)";
+  const isOpen = "!document.querySelector('#modelList').hidden";
+  assert.equal(await evaluate(isOpen), false, "the list waits until the person opens it");
+  await click("#showModels", "Show the models");
+  await until("the list in the settings", `${names}.length === 103`);
   await look("25-settings-models");
-  await click("#modelList .models button", "vendor-7/some-model-7");
+  assert.match(await evaluate("[...document.querySelectorAll('#modelList .row')].find((r) => r.innerText.includes('last-model')).innerText"), /in the cloud/, "the server says so");
+  assert.equal(await evaluate("[...document.querySelectorAll('#modelList .row')].filter((r) => /in the cloud|on your computer/.test(r.innerText)).length"), 1, "and nothing is said of the others");
+
+  // One that the person takes off the list, which stays in the server
+  await evaluate("[...document.querySelectorAll('#modelList .row')].find((r) => r.innerText.includes('last-model')).querySelector('.link').click()");
+  await until("the list without it", `${names}.length === 102 && ${isOpen}`);
+  assert.deepEqual(JSON.parse(readFileSync(join(third, "cgrm-lab", "config.json"), "utf8")).hidden, { "http://127.0.0.1:1337": ["vendor/last-model"] });
+  assert.match(await evaluate("document.querySelector('#modelList').innerText"), /You took one model off this list\. Nothing was deleted/);
+  await look("29-taken-off");
+  await click("#modelList .link", "Show them again");
+  await until("all of them again", `${names}.length === 103`);
+
+  // A press outside closes it, and so does choosing one
+  await evaluate("document.querySelector('#temperature').click()");
+  assert.equal(await evaluate(isOpen), false);
+  await click("#showModels", "Show the models");
+  await click("#modelList .choose", "vendor-7/some-model-7");
+  assert.equal(await evaluate(isOpen), false, "choosing closes the list");
+  assert.equal(await evaluate("document.querySelector('#modelName').value"), "vendor-7/some-model-7");
+
+  // A server in the cloud, which never gets the key of another one
+  await type("#key", "a-key-of-this-server");
+  await click("#servers button", "Gemini");
+  assert.equal(await evaluate("document.querySelector('#key').value"), "");
+  assert.equal(await evaluate("document.querySelector('#modelName').value"), "");
+  assert.match(await evaluate("document.querySelector('#cloudNote').innerText"), /go to generativelanguage\.googleapis\.com, which may charge you/);
+  await until("what Gemini needs", "document.querySelector('#modelList').innerText.includes('needs your API key')");
+  await look("30-gemini");
+  await click("#servers button", "Atomic Chat");
+  await until("the models of before", `${names}.length === 103`);
+  assert.equal(await evaluate("document.querySelector('#key').value"), "a-key-of-this-server");
+  assert.ok(await evaluate("document.querySelector('#cloudNote').hidden"));
+  await type("#key", "");
+  await click("#modelList .choose", "vendor-7/some-model-7");
   await click("#test", "Test");
   await until("the test of that model", "document.querySelector('#testResult').innerText.includes(\"it isn't running\")");
   await click("#saveModel", "Save");

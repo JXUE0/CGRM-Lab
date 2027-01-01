@@ -375,10 +375,27 @@ const WORDS = {
   // Settings
   model: ["Model", "Modelo"],
   modelHelp: ["Any server that speaks the OpenAI API: on your computer, or in the cloud.", "Cualquier servidor que hable la API de OpenAI: en tu ordenador o en la nube."],
+  onThisComputer: ["On your computer", "En tu ordenador"],
+  onTheInternet: ["In the cloud, with your own key", "En la nube, con tu propia clave"],
+  cloudNote: ["Your questions go to {0}, which may charge you for them.", "Tus preguntas se envían a {0}, que puede cobrártelas."],
   address: ["Address", "Dirección"],
   modelName: ["Model name", "Nombre del modelo"],
   apiKey: ["API key, if it needs one", "Clave de API, si la pide"],
   rememberKey: ["Keep the key on this computer", "Guardar la clave en este ordenador"],
+  keyNote: ["It is kept in config.json, in the folder of Lab of your user, as text that can be read. Without this, Lab forgets it when it closes.", "Se guarda en config.json, en la carpeta de Lab de tu usuario, como texto que se puede leer. Sin marcar esto, Lab la olvida al cerrarse."],
+  showModels: ["Show the models", "Ver los modelos"],
+  hideModels: ["Close the list", "Cerrar la lista"],
+  lookingForModels: ["Asking which models there are", "Preguntando qué modelos hay"],
+  noModelsThere: ["{0} answers, and has no models yet.", "{0} contesta y todavía no tiene modelos."],
+  needsKey: ["{0} needs your API key. Paste it above, and open the list again.", "{0} necesita tu clave de API. Pégala arriba y abre la lista otra vez."],
+  takeOff: ["Take off", "Quitar"],
+  takeOffWhat: ["Take {0} off this list. It isn't deleted from the disk.", "Quitar {0} de esta lista. No se borra del disco."],
+  takenOff_1: ["You took one model off this list. Nothing was deleted from the disk.", "Quitaste un modelo de esta lista. No se borró nada del disco."],
+  takenOff_n: ["You took {0} models off this list. Nothing was deleted from the disk.", "Quitaste {0} modelos de esta lista. No se borró nada del disco."],
+  putBack: ["Show them again", "Volver a mostrar"],
+  inCloud: ["in the cloud", "en la nube"],
+  inHere: ["on your computer", "en tu ordenador"],
+  pressSave: ["Press Save to use {0}.", "Pulsa Guardar para usar {0}."],
   temperature: ["Temperature", "Temperatura"],
   test: ["Test the connection", "Probar la conexión"],
   testOk: ["{0} answers.", "{0} contesta."],
@@ -509,7 +526,7 @@ export function modelError(text) {
   const [, code, url, body] = http;
   let said = body.trim();
   try {
-    const { error, message } = JSON.parse(body);
+    const { error, message } = [JSON.parse(body)].flat()[0];
     said = error?.message || (typeof error === "string" ? error : message) || said;
   } catch {
     if (said.startsWith("<")) said = "";
@@ -517,7 +534,7 @@ export function modelError(text) {
   said = said.slice(0, 200);
   const model = /model/i.test(said) && /not (be )?found|no running|not loaded|not running|does ?n.t exist|does not exist|unknown/i.test(said);
   if (model || body.includes("model_not_found")) return t("e_model", server(url));
-  if (code === "401" || code === "403") return t("e_key", server(url));
+  if (code === "401" || code === "403" || (code === "400" && /api[_ ]?key/i.test(said))) return t("e_key", server(url));
   if (code === "402" || code === "429") return t("e_limit", said);
   if (/context|too (long|large|many tokens)|maximum.*tokens/i.test(said)) return t("e_long");
   return t("e_other", server(url), code, said).trim();

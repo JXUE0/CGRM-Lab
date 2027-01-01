@@ -164,9 +164,12 @@ pre { overflow: auto; white-space: pre; }
 .scroll { overflow-x: auto; }
 .models { max-height: 264px; overflow-y: auto; margin-top: 10px; border: 1px solid var(--line); }
 .models h3 { margin: 0; padding: 10px 14px 6px; }
-.models button { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; align-items: baseline; width: 100%; padding: 8px 14px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
-.models button:last-child { border-bottom: 0; }
-.models button:hover { background: var(--soft); }
+.models .row { display: flex; align-items: baseline; border-bottom: 1px solid var(--line); }
+.models .row:last-child { border-bottom: 0; }
+.models .row:hover { background: var(--soft); }
+.models .row .link { flex: none; padding: 8px 14px 8px 0; }
+.models .choose { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 14px; align-items: baseline; flex: 1; min-width: 0; padding: 8px 14px; text-align: start; overflow-wrap: anywhere; }
+.models .choose[aria-current="true"] { font-weight: 500; }
 .models small { font-size: 14px; color: var(--mute); }
 .models .note { padding: 10px 14px; margin: 0; }
 input[type="search"] { width: 100%; min-height: 42px; margin-top: 14px; padding: 6px 12px; border: 1px solid var(--edge); background: var(--bg); }
@@ -223,7 +226,14 @@ dialog h1 { font-size: 34px; }
 summary { cursor: pointer; min-height: 32px; font-size: 15px; font-weight: 500; }
 #licensesText { max-height: 260px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border: 1px solid var(--line); padding: 10px 12px; }
 .settings { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 30px 40px; padding: 18px 24px 26px; align-items: start; }
-#servers { display: flex; flex-wrap: wrap; gap: 0 16px; margin: 6px 0; }
+#servers { margin: 6px 0; }
+#servers div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 16px; }
+#servers .note { flex: 0 0 100%; margin: 6px 0 0; }
+.pick { display: grid; grid-template-columns: minmax(0, 1fr) auto; margin-top: 4px; }
+.field .pick input { margin-top: 0; }
+#showModels { padding: 0 14px; border: 1px solid var(--edge); border-inline-start: 0; font-weight: 500; }
+#showModels:hover { background: var(--soft); }
+#modelList .note, #modelList .no { margin: 10px 0 0; }
 .field { display: block; margin-top: 12px; font-size: 15px; }
 .field input:not([type="range"]), .field select { display: block; width: 100%; min-height: 40px; margin-top: 4px; padding: 4px 10px; border: 1px solid var(--edge); background: var(--bg); }
 .field input[type="range"] { width: 100%; height: 34px; accent-color: var(--calc); margin: 0; }

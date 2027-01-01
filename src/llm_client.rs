@@ -1,8 +1,9 @@
 //! OpenAI-compatible HTTP client supporting SSE streaming, `stream_options` fallback, and socket cancel.
 
+use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -104,7 +105,9 @@ pub fn endpoint_url(base_url: &str, path: &str) -> String {
         let scheme = if host.contains(':') || host.eq_ignore_ascii_case("localhost") { "http" } else { "https" };
         format!("{scheme}://{base}")
     };
-    let rel = if base.ends_with("/v1") && path.starts_with("/v1/") { &path[3..] } else { path };
+    // Gemini has its version in the middle: /v1beta/openai
+    let version = |part: &str| part.strip_prefix('v').is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+    let rel = if base.split('/').skip(3).any(version) && path.starts_with("/v1/") { &path[3..] } else { path };
     format!("{base}{rel}")
 }
 
@@ -140,13 +143,18 @@ fn parse_usage_obj(v: &Value) -> Option<TokenUsage> {
     })
 }
 
-pub fn probe_endpoint(cfg: &EndpointConfig) -> Result<(Vec<String>, f64), String> {
-    let t0 = Instant::now();
-    let models = fetch_models(cfg)?;
-    Ok((models, t0.elapsed().as_secs_f64() * 1000.0))
+/// A model of a server, and whether it works in the cloud, when the server says so.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listed {
+    pub id: String,
+    pub cloud: Option<bool>,
 }
 
 pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
+    Ok(list_models(cfg)?.into_iter().map(|m| m.id).collect())
+}
+
+pub fn list_models(cfg: &EndpointConfig) -> Result<Vec<Listed>, String> {
     let agent = build_probe_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/models");
     let mut req = agent.get(&url).set("Accept-Encoding", "identity");
@@ -158,15 +166,17 @@ pub fn fetch_models(cfg: &EndpointConfig) -> Result<Vec<String>, String> {
         e => format!("Network error calling {url}: {e}"),
     })?;
     let val: Value = resp.into_json().map_err(|e| format!("Invalid /models JSON: {e}"))?;
-    let mut models = Vec::new();
-    if let Some(arr) = val.get("data").and_then(|d| d.as_array()) {
-        for item in arr {
-            if let Some(id) = item.get("id").and_then(|s| s.as_str()) {
-                models.push(id.to_string());
-            }
-        }
-    }
-    Ok(models)
+    let listed = |item: &Value| {
+        let id = item["id"].as_str()?;
+        // Jan and Atomic Chat say "remote", and llama.cpp puts its own name. Gemini writes models/ before each one.
+        let cloud = match item["owned_by"].as_str() {
+            Some("remote") => Some(true),
+            Some("llamacpp") => Some(false),
+            _ => None,
+        };
+        Some(Listed { id: id.strip_prefix("models/").unwrap_or(id).to_string(), cloud })
+    };
+    Ok(val["data"].as_array().map(|items| items.iter().filter_map(listed).collect()).unwrap_or_default())
 }
 
 pub fn chat_completion(
@@ -181,25 +191,7 @@ pub fn chat_completion(
     let t0 = Instant::now();
     let agent = build_agent();
     let url = endpoint_url(&cfg.base_url, "/v1/chat/completions");
-    let payload = json!({
-        "model": cfg.model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": cfg.temperature,
-        "stream": false
-    });
-    let mut req = agent.post(&url).set("Content-Type", "application/json");
-    if !cfg.api_key.trim().is_empty() {
-        req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
-    }
-    let resp = match req.send_json(payload) {
-        Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let txt = r.into_string().unwrap_or_default();
-            return Err(format!("HTTP {code} from {url}: {txt}"));
-        }
-        Err(e) => return Err(format!("Network error calling {url}: {e}")),
-    };
+    let (resp, _) = send(&agent, cfg, &url, messages, &[(max_tokens, Thinking::Free, false)], false, cancel)?;
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled by user.".into());
     }
@@ -226,38 +218,93 @@ pub fn chat_completion(
     })
 }
 
-fn post_stream_request(
+/// How much the model should think before it answers. Servers know different fields for it, and some refuse them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Thinking {
+    Off,
+    Low,
+    Free,
+}
+
+/// The tokens, the thinking, and whether to ask for the count of tokens.
+type Way = (u32, Thinking, bool);
+
+/// What a model accepted, so that the next question doesn't try again what it refuses.
+#[derive(Debug, Clone, Copy)]
+struct Manners {
+    way: usize,
+    /// The newer models of OpenAI take the limit under another name, and some take no temperature.
+    new_limit: bool,
+    temperature: bool,
+}
+
+static MANNERS: Mutex<BTreeMap<String, Manners>> = Mutex::new(BTreeMap::new());
+
+fn payload(cfg: &EndpointConfig, messages: &[ChatMsg], (most, thinking, usage): Way, manners: Manners, stream: bool) -> Value {
+    let mut asked = json!({ "model": cfg.model, "messages": messages, "stream": stream });
+    asked[if manners.new_limit { "max_completion_tokens" } else { "max_tokens" }] = json!(most);
+    if manners.temperature {
+        asked["temperature"] = json!(cfg.temperature);
+    }
+    if usage {
+        asked["stream_options"] = json!({"include_usage": true});
+    }
+    match thinking {
+        // llama.cpp, vLLM, SGLang and Jan read the first one, and Ollama the second.
+        Thinking::Off => {
+            asked["chat_template_kwargs"] = json!({"enable_thinking": false});
+            asked["reasoning_effort"] = json!("none");
+        }
+        // The thinking of some models in the cloud can't be turned off.
+        Thinking::Low => asked["reasoning_effort"] = json!("low"),
+        Thinking::Free => {}
+    }
+    asked
+}
+
+/// Asks in the first way that the server takes. It gives the answer and the tokens that it allowed.
+fn send(
     agent: &ureq::Agent,
     cfg: &EndpointConfig,
     url: &str,
     messages: &[ChatMsg],
-    max_tokens: u32,
-    no_thinking: bool,
-    include_stream_options: bool,
-) -> Result<ureq::Response, ureq::Error> {
-    let mut payload = json!({
-        "model": cfg.model,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": cfg.temperature,
-        "stream": true
-    });
-    if include_stream_options {
-        payload["stream_options"] = json!({"include_usage": true});
+    ways: &[Way],
+    stream: bool,
+    cancel: &AtomicBool,
+) -> Result<(ureq::Response, u32), String> {
+    let who = format!("{url} {} {stream}", cfg.model);
+    let known = MANNERS.lock().ok().and_then(|m| m.get(&who).copied());
+    let mut manners = known.unwrap_or(Manners { way: 0, new_limit: false, temperature: true });
+    manners.way = manners.way.min(ways.len() - 1);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled by user.".into());
+        }
+        let mut req = agent.post(url).set("Content-Type", "application/json").set("Accept-Encoding", "identity");
+        if !cfg.api_key.trim().is_empty() {
+            req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
+        }
+        let (code, said) = match req.send_json(payload(cfg, messages, ways[manners.way], manners, stream)) {
+            Ok(r) => {
+                // One long question can need the small way, and the next one not.
+                if ways[manners.way].0 == ways[0].0 {
+                    MANNERS.lock().map(|mut m| m.insert(who, manners)).ok();
+                }
+                return Ok((r, ways[manners.way].0));
+            }
+            Err(ureq::Error::Status(code, r)) => (code, r.into_string().unwrap_or_default()),
+            Err(e) => return Err(format!("Network error calling {url}: {e}")),
+        };
+        if code == 400 && !manners.new_limit && said.contains("max_completion_tokens") {
+            manners.new_limit = true;
+        } else if code == 400 && manners.temperature && said.to_ascii_lowercase().contains("temperature") {
+            manners.temperature = false;
+        } else if matches!(code, 400 | 422 | 500) && manners.way + 1 < ways.len() {
+            manners.way += 1;
+        } else {
+            return Err(format!("HTTP {code} from {url}: {said}"));
+        }
     }
-    if no_thinking {
-        // llama.cpp, vLLM, SGLang and Jan read the first one, and Ollama the second.
-        payload["chat_template_kwargs"] = json!({"enable_thinking": false});
-        payload["reasoning_effort"] = json!("none");
-    }
-    let mut req = agent
-        .post(url)
-        .set("Content-Type", "application/json")
-        .set("Accept-Encoding", "identity");
-    if !cfg.api_key.trim().is_empty() {
-        req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
-    }
-    req.send_json(payload)
 }
 
 #[allow(dead_code)]
@@ -298,35 +345,14 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
     let url = endpoint_url(&cfg.base_url, "/v1/chat/completions");
 
     // Never send `stop` to upstream so reasoning_content quoting tags cannot prematurely abort
-    let small = limits.max_tokens.min(SMALL_MAX_TOKENS);
+    let (all, small) = (limits.max_tokens, limits.max_tokens.min(SMALL_MAX_TOKENS));
     // A server that doesn't know a field, or whose model holds less text, refuses the whole question: ask for less each time.
-    let mut ways = vec![(limits.max_tokens, limits.no_thinking, true), (small, limits.no_thinking, true), (small, false, true), (small, false, false)];
-    ways.dedup();
-    let mut max_tokens = limits.max_tokens;
-    let mut answer = Err(String::new());
-    for (most, no_thinking, usage) in ways {
-        max_tokens = most;
-        match post_stream_request(&agent, cfg, &url, messages, most, no_thinking, usage) {
-            Ok(r) => {
-                answer = Ok(r);
-                break;
-            }
-            Err(ureq::Error::Status(code, r)) => {
-                answer = Err(format!("HTTP {code} from {url}: {}", r.into_string().unwrap_or_default()));
-                if !matches!(code, 400 | 422 | 500) {
-                    break;
-                }
-            }
-            Err(e) => {
-                answer = Err(format!("Network error calling {url}: {e}"));
-                break;
-            }
-        }
-        if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled by user.".into());
-        }
+    let mut ways = vec![(all, Thinking::Free, true), (small, Thinking::Free, true), (small, Thinking::Free, false)];
+    if limits.no_thinking {
+        ways = vec![(all, Thinking::Off, true), (all, Thinking::Low, true), (all, Thinking::Free, true), (small, Thinking::Off, true), (small, Thinking::Free, true), (small, Thinking::Free, false)];
     }
-    let resp = answer?;
+    ways.dedup();
+    let (resp, max_tokens) = send(&agent, cfg, &url, messages, &ways, true, cancel)?;
     let ran_out = |reason: Option<&str>, usage: &TokenUsage| reason == Some("length") || (!usage.estimated && usage.completion_tokens >= u64::from(max_tokens));
 
     let content_type = resp.content_type().to_ascii_lowercase();
@@ -406,6 +432,10 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
         if let Ok(val) = serde_json::from_str::<Value>(data) {
             if let Some(u) = parse_usage_obj(&val) {
                 usage = Some(u);
+            }
+            // A server in the cloud can fail when it has already said that all is well.
+            if val["error"].is_object() && full.is_empty() && tag_buf.is_empty() {
+                return Err(format!("HTTP {} from {url}: {data}", val["error"]["code"].as_u64().unwrap_or(500)));
             }
             if let Some(reason) = val.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
                 finish = Some(reason.to_string());
@@ -572,6 +602,11 @@ mod tests {
         }
         assert_eq!(endpoint_url("api.openai.com/v1", "/v1/models"), "https://api.openai.com/v1/models");
         assert_eq!(endpoint_url("https://opencode.ai/zen/v1", "/v1/chat/completions"), "https://opencode.ai/zen/v1/chat/completions");
+        assert_eq!(endpoint_url("https://openrouter.ai/api/v1", "/v1/models"), "https://openrouter.ai/api/v1/models");
+        for gemini in ["https://generativelanguage.googleapis.com/v1beta/openai/", "generativelanguage.googleapis.com/v1beta/openai/chat/completions"] {
+            assert_eq!(endpoint_url(gemini, "/v1/chat/completions"), "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+        }
+        assert_eq!(endpoint_url("http://v2.local:8080", "/v1/models"), "http://v2.local:8080/v1/models");
     }
 
     fn spawn_mock_server<H: Fn(String) -> String + Send + 'static>(handler: H) -> String {
@@ -702,6 +737,44 @@ mod tests {
     }
 
     #[test]
+    fn a_model_in_the_cloud_is_asked_as_it_wants_and_only_learns_once() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let heard = Arc::clone(&asked);
+        // A model like the newer ones of OpenAI and Gemini: another name for the limit, no temperature, and thinking that can't be turned off
+        let base = spawn_mock_server(move |req| {
+            heard.lock().unwrap().push(req.clone());
+            let refused = [("\"max_tokens\"", "Unsupported parameter: 'max_tokens'. Use 'max_completion_tokens' instead."), ("\"temperature\"", "Unsupported value: 'temperature'."), ("\"none\"", "This model can't stop thinking."), ("chat_template_kwargs", "Unknown name.")];
+            let (status, body) = match refused.iter().find(|(field, _)| req.contains(field)) {
+                Some((_, why)) => ("400 Bad Request", json!({"error": {"message": why}}).to_string()),
+                None => ("200 OK", "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n".to_string()),
+            };
+            format!("HTTP/1.1 {status}\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        });
+        let cfg = EndpointConfig { base_url: base, model: "cloudy".into(), ..Default::default() };
+        let limits = Limits { max_tokens: 6144, max_visible: 8000, no_thinking: true };
+        let hi = [ChatMsg { role: "user".into(), content: "hi".into() }];
+        for requests in [4, 5] {
+            let res = chat_completion_stream_ex(&cfg, &hi, limits, None, &Arc::new(AtomicBool::new(false)), |_, _| {}).expect("cloud");
+            assert_eq!(res.content, "ok");
+            assert_eq!(asked.lock().unwrap().len(), requests);
+        }
+        let last = asked.lock().unwrap().last().unwrap().clone();
+        assert!(last.contains("\"max_completion_tokens\":6144") && last.contains("\"reasoning_effort\":\"low\""), "{last}");
+    }
+
+    #[test]
+    fn an_error_in_the_middle_of_the_stream_is_told() {
+        let base = spawn_mock_server(|_| {
+            let body = "data: {\"error\":{\"code\":402,\"message\":\"Insufficient credits\"}}\n\n";
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+        });
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let hi = [ChatMsg { role: "user".into(), content: "hi".into() }];
+        let err = chat_completion_stream(&cfg, &hi, 64, &Arc::new(AtomicBool::new(false)), |_| {}).unwrap_err();
+        assert!(err.starts_with("HTTP 402 from http") && err.contains("Insufficient credits"), "{err}");
+    }
+
+    #[test]
     fn a_server_with_less_room_is_asked_for_less() {
         let base = spawn_mock_server(|req| {
             let (status, body) = if req.contains("enable_thinking") && req.contains("\"max_tokens\":2048") {
@@ -751,7 +824,7 @@ mod tests {
     #[test]
     fn test_fetch_models_parses_openai_list() {
         let base = spawn_mock_server(|_| {
-            let body = r#"{"data":[{"id":"qwen3.5-9b"},{"id":"llama-3.1-8b"}]}"#;
+            let body = r#"{"data":[{"id":"qwen3.5-9b","owned_by":"llamacpp"},{"id":"llama-3.1-8b"},{"id":"models/gemini-x","owned_by":"remote"}]}"#;
             format!(
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                 body.len(),
@@ -759,8 +832,8 @@ mod tests {
             )
         });
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
-        let models = fetch_models(&cfg).expect("models");
-        assert_eq!(models, vec!["qwen3.5-9b", "llama-3.1-8b"]);
+        assert_eq!(fetch_models(&cfg).expect("models"), ["qwen3.5-9b", "llama-3.1-8b", "gemini-x"]);
+        assert_eq!(list_models(&cfg).unwrap().iter().map(|m| m.cloud).collect::<Vec<_>>(), [Some(false), None, Some(true)]);
     }
 
     #[test]

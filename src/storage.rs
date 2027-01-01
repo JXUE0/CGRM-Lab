@@ -18,6 +18,12 @@ use crate::orchestrator::{TraceStep, TurnOutcome, TurnStatus};
 pub struct AppConfig {
     pub endpoint: EndpointConfig,
     pub remember_api_key: bool,
+    /// The key of each server, by its address, so that no server gets the key of another one.
+    #[serde(default)]
+    pub keys: HashMap<String, String>,
+    /// The models that the person took off the list of each server. They are still in that server.
+    #[serde(default)]
+    pub hidden: HashMap<String, Vec<String>>,
     pub toggles: ModuleToggles,
     pub proxy_port: u16,
 }
@@ -27,6 +33,8 @@ impl Default for AppConfig {
         Self {
             endpoint: EndpointConfig::default(),
             remember_api_key: false,
+            keys: HashMap::new(),
+            hidden: HashMap::new(),
             toggles: ModuleToggles::default(),
             proxy_port: 8765,
         }
@@ -147,6 +155,7 @@ pub fn save_config_to(dir: &Path, cfg: &AppConfig) -> Result<(), String> {
     let mut sanitized = cfg.clone();
     if !sanitized.remember_api_key {
         sanitized.endpoint.api_key.clear();
+        sanitized.keys.clear();
     }
     let json = serde_json::to_string_pretty(&sanitized)
         .map_err(|e| format!("Failed to serialize config: {e}"))?;
@@ -285,7 +294,9 @@ mod tests {
         let mut cfg = AppConfig::default();
         cfg.endpoint.api_key = "sk-secret-123".into();
         cfg.remember_api_key = false;
+        cfg.keys.insert("https://openrouter.ai".into(), "sk-secret-456".into());
         save_config_to(&dir, &cfg).expect("save cfg");
+        assert!(!fs::read_to_string(dir.join("config.json")).unwrap().contains("sk-secret"));
         let loaded = load_config_from(&dir);
         assert_eq!(loaded.endpoint.api_key, "");
 

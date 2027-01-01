@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { engineText, modelError, setLanguage, stepText } from "../ui/i18n.js";
-import { blocks, inline, markNumbers, orderModels, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
+import { blocks, inline, isCloud, markNumbers, orderModels, originOf, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
 
 const sources = (text) => inline(text).filter((t) => t.number).map((t) => [t.number, t.source]);
 
@@ -105,6 +105,13 @@ test("models that were tried go first, and the others keep their order", () => {
   assert.deepEqual(orderModels(list).filter((m) => m.tried).length, 3);
 });
 
+test("an address says whether the questions leave the house", () => {
+  for (const near of ["http://127.0.0.1:11434/v1", "localhost:1234", "http://192.168.1.20:8080", "http://my-pc:8080/v1", "http://[::1]:8080", "http://nas.local/v1", ""]) assert.equal(isCloud(near), false, near);
+  for (const far of ["https://openrouter.ai/api/v1", "generativelanguage.googleapis.com/v1beta/openai", "http://8.8.8.8:8080", "https://localhost.example.com"]) assert.equal(isCloud(far), true, far);
+  assert.equal(originOf("OpenRouter.ai/api/v1"), "https://openrouter.ai");
+  assert.equal(originOf("localhost:11434"), originOf("http://localhost:11434/v1/"));
+});
+
 test("what a server answers is told in plain words", () => {
   const url = "http://127.0.0.1:1337/v1/chat/completions";
   const jan = `HTTP 404 from ${url}: {"error":{"code":"model_not_found","message":"No running session found for model ''","param":"model","type":"invalid_request_error"}}`;
@@ -112,6 +119,7 @@ test("what a server answers is told in plain words", () => {
     [jan, /no está en marcha/],
     [`HTTP 404 from ${url}: {"error":{"message":"model \\"a\\" not found, try pulling it first"}}`, /no está en marcha/],
     [`HTTP 401 from ${url}: {"error":{"message":"Invalid API key"}}`, /clave de API/],
+    [`HTTP 400 from ${url}: [{"error":{"code":400,"message":"Please pass a valid API key","status":"INVALID_ARGUMENT"}}]`, /clave de API/],
     [`HTTP 429 from ${url}: {"error":{"message":"Rate limit"}}`, /límite\. Rate limit$/],
     [`HTTP 400 from ${url}: {"error":{"message":"the request exceeds the available context size"}}`, /demasiado larga/],
     [`HTTP 502 from ${url}: <html>Bad gateway</html>`, /^127\.0\.0\.1:1337 contestó con el error 502\.$/],

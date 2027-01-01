@@ -199,6 +199,28 @@ export function resultLines(result) {
 /** What a person types: 1.5, 1,5 or 1.5e-3. NaN when it isn't a number. */
 // The models that were tried with all the backpacks, the best first. A list can have a hundred names.
 const TRIED = [/(^|\/)qwen3\.5[-:]9b/i, /(^|\/)qwen2\.5-coder[-:]7b/i, /(^|\/)qwen3[-:]4b/i];
+
+/** The server of an address as a person writes it, such as https://openrouter.ai. Each one keeps its own key. */
+export function originOf(address) {
+  let url = address.trim();
+  if (!url) return "";
+  const host = url.split("/")[0].toLowerCase();
+  if (!url.includes("://")) url = `${host.includes(":") || host === "localhost" ? "http" : "https"}://${url}`;
+  try {
+    return new URL(url).origin;
+  } catch {
+    return url.toLowerCase();
+  }
+}
+
+/** Whether what is sent to an address leaves the house. */
+export function isCloud(address) {
+  const host = originOf(address).replace(/^\w+:\/\//, "").replace(/:\d+$/, "");
+  if (!host || host.startsWith("[") || !host.includes(".")) return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host)) return !/^(127|10|192\.168|172\.(1[6-9]|2\d|3[01]))\./.test(host);
+  return !/\.(local|localhost)$/.test(host);
+}
+
 export function orderModels(models) {
   const place = (id) => (/base/i.test(id) ? -1 : TRIED.findIndex((p) => p.test(id)));
   return models.map((id) => ({ id, place: place(id) })).sort((a, b) => (a.place < 0 ? 9 : a.place) - (b.place < 0 ? 9 : b.place))

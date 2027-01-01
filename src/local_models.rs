@@ -10,7 +10,7 @@ use std::time::Duration;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::llm_client::{chat_completion, fetch_models, ChatMsg, EndpointConfig};
+use crate::llm_client::{chat_completion, endpoint_url, list_models, ChatMsg, EndpointConfig, Listed};
 
 pub const OLLAMA: &str = "http://127.0.0.1:11434";
 /// What the window gets when nobody chose a model.
@@ -27,7 +27,54 @@ pub struct Found {
     /// Whether it said that it is Ollama, which can download a model.
     pub ollama: bool,
     pub base_url: String,
+    #[serde(flatten)]
+    pub models: Models,
+}
+
+/// The models of a server that write text. Each one is in `cloud` or in `here` only when the server says so, because one
+/// in the cloud can cost money.
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Models {
     pub models: Vec<String>,
+    pub cloud: Vec<String>,
+    pub here: Vec<String>,
+}
+
+/// Whether an address is on this computer or in the same house, and not on the internet.
+fn is_near(base_url: &str) -> bool {
+    let host = endpoint_url(base_url, "").split('/').nth(2).unwrap_or("").to_ascii_lowercase();
+    if host.starts_with('[') {
+        return host.starts_with("[::1]");
+    }
+    let name = host.split(':').next().unwrap_or("");
+    match name.parse::<std::net::Ipv4Addr>() {
+        Ok(ip) => ip.is_loopback() || ip.is_private(),
+        Err(_) => !name.contains('.') || name.ends_with(".local") || name.ends_with(".localhost"),
+    }
+}
+
+/// What Ollama says of each of its models, by its name. Another program has no such page.
+fn told_by_ollama(base_url: &str) -> HashMap<String, bool> {
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(3)).build();
+    let root = endpoint_url(base_url, "");
+    let page = format!("{}/api/tags", root.strip_suffix("/v1").unwrap_or(&root));
+    let told: Value = agent.get(&page).call().ok().and_then(|r| r.into_json().ok()).unwrap_or_default();
+    let of = |m: &Value| {
+        let name = m["name"].as_str()?;
+        let cloud = m["remote_host"].as_str().is_some_and(|h| !h.is_empty()) || name.ends_with(":cloud") || name.ends_with("-cloud");
+        Some((name.to_string(), cloud))
+    };
+    told["models"].as_array().map(|models| models.iter().filter_map(of).collect()).unwrap_or_default()
+}
+
+/// The models of an address, and where each one works.
+pub fn models_of(endpoint: &EndpointConfig) -> Result<Models, String> {
+    let listed: Vec<Listed> = list_models(endpoint)?.into_iter().filter(|m| can_answer(&m.id)).collect();
+    let near = is_near(&endpoint.base_url);
+    let told = if near && !listed.is_empty() { told_by_ollama(&endpoint.base_url) } else { HashMap::new() };
+    let place = |m: &Listed| if near { m.cloud.or(told.get(&m.id).copied()) } else { Some(true) };
+    let those = |cloud: bool| listed.iter().filter(|m| place(m) == Some(cloud)).map(|m| m.id.clone()).collect();
+    Ok(Models { cloud: those(true), here: those(false), models: listed.into_iter().map(|m| m.id).collect() })
 }
 
 pub fn find() -> Vec<Found> {
@@ -36,7 +83,7 @@ pub fn find() -> Vec<Found> {
 
 /// Whether a model writes text, by its name: a server also lists the ones for search, voice and pictures.
 pub fn can_answer(model: &str) -> bool {
-    const OTHERS: [&str; 10] = ["embed", "rerank", "whisper", "transcribe", "tts", "dall-e", "-image", "imagen", "moderation", "sora"];
+    const OTHERS: [&str; 13] = ["embed", "rerank", "whisper", "transcribe", "tts", "dall-e", "-image", "imagen", "moderation", "sora", "veo-", "lyria", "native-audio"];
     let low = model.to_ascii_lowercase();
     !OTHERS.iter().any(|o| low.contains(o))
 }
@@ -47,7 +94,11 @@ pub fn try_model(endpoint: &EndpointConfig) -> Result<(), String> {
         return Err(NO_MODEL.into());
     }
     let hello = [ChatMsg { role: "user".into(), content: "Say ok.".into() }];
-    chat_completion(endpoint, &hello, 16, &Arc::new(AtomicBool::new(false))).map(drop)
+    match chat_completion(endpoint, &hello, 16, &Arc::new(AtomicBool::new(false))) {
+        // A model that thinks first has no room for it here, but it answers.
+        Err(e) if e.contains("output limit was reached") => Ok(()),
+        answer => answer.map(drop),
+    }
 }
 
 fn is_ollama(address: &str) -> bool {
@@ -59,11 +110,10 @@ fn is_ollama(address: &str) -> bool {
 fn find_at(servers: &[&str]) -> Vec<Found> {
     let ask = |address: &str| {
         let endpoint = EndpointConfig { base_url: format!("{address}/v1"), ..Default::default() };
-        let mut models = fetch_models(&endpoint).ok()?;
-        models.retain(|m| can_answer(m));
+        let models = models_of(&endpoint).ok()?;
         let ollama = is_ollama(address);
         // Only Ollama is of use with no model yet.
-        (!models.is_empty() || ollama).then_some(Found { ollama, base_url: endpoint.base_url, models })
+        (!models.models.is_empty() || ollama).then_some(Found { ollama, base_url: endpoint.base_url, models })
     };
     thread::scope(|s| {
         let asked: Vec<_> = servers.iter().map(|&address| s.spawn(move || ask(address))).collect();
@@ -141,9 +191,27 @@ mod tests {
         let ollama = server("200 OK", r#"{"data":null,"home":"Ollama is running"}"#);
         let other = server("200 OK", "<html>another program</html>");
         let found = find_at(&[&good, &ollama, &empty, &other, "http://127.0.0.1:9"]);
-        let told: Vec<_> = found.iter().map(|f| (f.ollama, f.models.clone())).collect();
+        let told: Vec<_> = found.iter().map(|f| (f.ollama, f.models.models.clone())).collect();
         assert_eq!(told, [(false, vec!["qwen2.5-coder:7b".to_string()]), (true, vec![])]);
         assert_eq!(found[0].base_url, format!("{good}/v1"));
+    }
+
+    #[test]
+    fn a_model_in_the_cloud_is_told_only_when_it_is_known() {
+        let of = |body: &str| models_of(&EndpointConfig { base_url: format!("{}/v1", server("200 OK", body)), ..Default::default() }).unwrap();
+        // The test server gives the same answer to both pages, as if it were Ollama.
+        let ollama = of(r#"{"data":[{"id":"qwen3.5:4b"},{"id":"gemma4:cloud"},{"id":"mine:latest"},{"id":"nomic-embed-text"}],"models":[{"name":"qwen3.5:4b"},{"name":"gemma4:cloud"},{"name":"mine:latest","remote_host":"https://ollama.com:443"}]}"#);
+        assert_eq!(ollama.models, ["qwen3.5:4b", "gemma4:cloud", "mine:latest"]);
+        assert_eq!((ollama.here, ollama.cloud), (vec!["qwen3.5:4b".to_string()], vec!["gemma4:cloud".to_string(), "mine:latest".to_string()]));
+        let jan = of(r#"{"data":[{"id":"a","owned_by":"remote"},{"id":"b","owned_by":"somebody"}]}"#);
+        assert_eq!((jan.cloud, jan.here), (vec!["a".to_string()], vec![]));
+
+        for near in ["http://127.0.0.1:11434/v1", "localhost:1234", "http://192.168.1.20:8080", "http://my-pc:8080/v1", "http://[::1]:8080", "http://nas.local/v1"] {
+            assert!(is_near(near), "{near}");
+        }
+        for far in ["https://openrouter.ai/api/v1", "generativelanguage.googleapis.com/v1beta/openai", "http://8.8.8.8:8080", "https://localhost.example.com"] {
+            assert!(!is_near(far), "{far}");
+        }
     }
 
     #[test]

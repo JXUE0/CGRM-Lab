@@ -38,7 +38,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
 use crate::coprocessor::ModuleRegistry;
-use crate::llm_client::{probe_endpoint, EndpointConfig};
+use crate::llm_client::EndpointConfig;
 use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEvent};
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
@@ -260,23 +260,13 @@ async fn save_program_cmd() -> Result<Value, String> {
 
 #[tauri::command]
 async fn probe_llm(endpoint: EndpointConfig) -> Value {
-    let res = tauri::async_runtime::spawn_blocking(move || probe_endpoint(&endpoint))
-        .await
-        .map_err(|e| format!("Join error: {e}"))
-        .and_then(|r| r);
-    match res {
-        Ok((mut models, latency_ms)) => {
-            models.retain(|m| local_models::can_answer(m));
-            json!({
-            "ok": true,
-            "models": models,
-            "latency_ms": (latency_ms * 10.0).round() / 10.0,
-            })
+    match tauri::async_runtime::spawn_blocking(move || local_models::models_of(&endpoint)).await.map_err(|e| e.to_string()).and_then(|r| r) {
+        Ok(found) => {
+            let mut told = json!(found);
+            told["ok"] = json!(true);
+            told
         }
-        Err(err) => json!({
-            "ok": false,
-            "error": err,
-        }),
+        Err(error) => json!({"ok": false, "error": error}),
     }
 }
 

@@ -1,6 +1,6 @@
 import { known, language, modelError, setLanguage, t } from "./i18n.js";
 import { h, ownCalculations, turnView } from "./sheet.js";
-import { orderModels, plain } from "./text.js";
+import { isCloud, orderModels, originOf, plain } from "./text.js";
 
 const core = window.__TAURI__?.core;
 const events = window.__TAURI__?.event;
@@ -14,7 +14,9 @@ const state = {
   current: null,
   examples: [],
   backpacks: [],
-  models: [],
+  cloud: [], // the models of the saved server that work in the cloud
+  picker: { open: false, address: "", busy: false, error: "", models: [], cloud: [], here: [] }, // the list in the settings
+  typed: {}, // the keys that the person wrote in the settings, by server
   connection: "connecting",
   temporary: false, // whether this program is in a folder that will be deleted
   found: null, // programs on this computer that run models: [{ ollama, base_url, models }]
@@ -139,16 +141,27 @@ const gigas = (bytes) => (bytes / 1e9).toFixed(1);
 
 const address = (url) => url.replace(/^https?:\/\//, "").replace(/\/v1\/?$/, "");
 
-/** The models of some servers as a list to press. `pick` gets the server and the model. */
-function modelList(servers, pick) {
-  const many = servers.reduce((n, s) => n + s.models.length, 0) > 8;
+const takenOff = (base_url) => state.config.hidden?.[originOf(base_url)] || [];
+
+/** The models of some servers as a list to press. `pick` gets the server and the model, and so does `takeOff` if there is one. */
+function modelList(servers, pick, takeOff, current) {
+  const shown = (s) => s.models.filter((m) => m === current || !takenOff(s.base_url).includes(m));
+  const many = servers.reduce((n, s) => n + shown(s).length, 0) > 8;
+  const marks = (s, m) => [m.tried && t("tried"), s.cloud?.includes(m.id) && !isCloud(s.base_url) && t("inCloud"), s.here?.includes(m.id) && t("inHere")].filter(Boolean).join(", ");
+  const row = (s, m) => {
+    const off = takeOff && m.id !== current && h("button.link", { type: "button", title: t("takeOffWhat", m.id), onclick: attempt(() => takeOff(s, m.id)) }, t("takeOff"));
+    if (off) off.setAttribute("aria-label", t("takeOffWhat", m.id));
+    const choose = h("button.choose", { type: "button", onclick: attempt(() => pick(s, m.id)) }, m.id, marks(s, m) ? h("small", marks(s, m)) : null);
+    choose.setAttribute("aria-current", m.id === current);
+    return h("div.row", choose, off);
+  };
   const list = h("div.scroll.models");
   const draw = () => {
     const word = many ? state.filter.trim().toLowerCase() : "";
-    const groups = servers.map((s) => [s, orderModels(s.models).filter((m) => m.id.toLowerCase().includes(word))]).filter(([, models]) => models.length);
+    const groups = servers.map((s) => [s, orderModels(shown(s)).filter((m) => m.id.toLowerCase().includes(word))]).filter(([, models]) => models.length);
     list.replaceChildren(...groups.flatMap(([s, models]) => [
       ...(servers.length > 1 ? [h("h3", s.ollama ? `Ollama, ${address(s.base_url)}` : address(s.base_url))] : []),
-      ...models.map((m) => h("button", { type: "button", onclick: attempt(() => pick(s, m.id)) }, m.id, m.tried ? h("small", t("tried")) : null)),
+      ...models.map((m) => row(s, m)),
     ]), ...(groups.length ? [] : [h("p.note", t("noSuchModel"))]));
   };
   draw();
@@ -202,7 +215,7 @@ async function tryModel({ base_url }, model) {
   if (state.trying) return;
   Object.assign(state, { trying: model, refused: null });
   drawSetup();
-  const error = await call("try_model_cmd", { endpoint: { ...state.config.endpoint, base_url, model, api_key: "" } }).then(() => null, String);
+  const error = await call("try_model_cmd", { endpoint: { ...state.config.endpoint, base_url, model, api_key: keyOf(base_url) } }).then(() => null, String);
   state.trying = "";
   if (error) state.refused = { model, error };
   else await useModel(base_url, model);
@@ -210,10 +223,17 @@ async function tryModel({ base_url }, model) {
 }
 
 async function useModel(base_url, model) {
-  Object.assign(state.config.endpoint, { base_url, model, api_key: "" });
+  Object.assign(state.config.endpoint, { base_url, model, api_key: keyOf(base_url) });
   state.refused = null;
   await call("save_app_config", { config: state.config });
   await connect();
+}
+
+/** The key that the person gave for this server, and never the one of another. */
+function keyOf(base_url) {
+  const { endpoint, keys } = state.config;
+  const server = originOf(base_url);
+  return state.typed[server] ?? keys?.[server] ?? (server === originOf(endpoint.base_url) ? endpoint.api_key : "");
 }
 
 async function saveProgram() {
@@ -229,9 +249,9 @@ async function startDownload() {
 
 async function lookForModels() {
   state.found = await call("find_servers_cmd").catch(() => []);
-  const all = state.found.flatMap((s) => s.models.map((m) => [s.base_url, m]));
+  const all = state.found.flatMap((s) => s.models.map((m) => [s.base_url, m, s.cloud.includes(m)]));
   // With one there is nothing to choose. With more, only the person knows which are running, and which cost money.
-  if (!hasModel() && all.length === 1) return useModel(...all[0]);
+  if (!hasModel() && all.length === 1 && !all[0][2]) return useModel(...all[0]);
   drawSetup();
 }
 
@@ -506,7 +526,9 @@ async function listen() {
 
 function drawModel() {
   $("model").className = hasModel() ? state.connection : "connecting";
-  $("modelText").textContent = !hasModel() ? t("noModel") : state.connection === "offline" ? t("offline") : state.config.endpoint.model;
+  const { base_url, model } = state.config.endpoint;
+  const cloud = isCloud(base_url) || state.cloud.includes(model);
+  $("modelText").textContent = !hasModel() ? t("noModel") : state.connection === "offline" ? t("offline") : cloud ? `${model}, ${t("inCloud")}` : model;
 }
 
 const probe = (endpoint) => call("probe_llm", { endpoint }).catch((e) => ({ ok: false, error: String(e) }));
@@ -516,7 +538,7 @@ async function connect(quiet = false) {
   drawModel();
   const r = await probe(state.config.endpoint);
   state.connection = r.ok ? "online" : "offline";
-  state.models = r.ok ? r.models : [];
+  state.cloud = r.ok ? r.cloud : [];
   drawModel();
   drawSetup();
 }
@@ -526,8 +548,10 @@ const SERVERS = {
   "LM Studio": "http://127.0.0.1:1234/v1",
   "Atomic Chat, Jan": "http://127.0.0.1:1337/v1",
   "llama.cpp": "http://127.0.0.1:8080/v1",
-  "OpenCode Zen": "https://opencode.ai/zen/v1",
+  Gemini: "https://generativelanguage.googleapis.com/v1beta/openai",
+  OpenRouter: "https://openrouter.ai/api/v1",
   OpenAI: "https://api.openai.com/v1",
+  "OpenCode Zen": "https://opencode.ai/zen/v1",
 };
 
 const save = attempt(() => call("save_app_config", { config: state.config }));
@@ -538,9 +562,79 @@ const endpointOf = () => ({
   temperature: Number($("temperature").value) || 0,
 });
 
-function drawSettingsModels() {
-  const servers = [{ base_url: $("address").value.trim(), models: state.models }];
-  $("modelList").replaceChildren(...(state.models.length > 1 ? modelList(servers, (_, model) => ($("modelName").value = model)) : []).filter(Boolean));
+// The list of models opens under the name, and closes when the person chooses one.
+function drawPicker() {
+  const { open, address: base_url, busy, error, models } = state.picker;
+  const place = $("modelList");
+  const at = place.querySelector(".models")?.scrollTop || 0;
+  place.hidden = !open;
+  $("showModels").textContent = t(open ? "hideModels" : "showModels");
+  $("showModels").setAttribute("aria-expanded", open);
+  if (!open) return;
+  const host = address(originOf(base_url));
+  const off = takenOff(base_url).filter((m) => models.includes(m)).length;
+  const parts = models.length ? modelList([state.picker], choose, takeOff, $("modelName").value.trim())
+    : [busy ? h("p.note", { role: "status" }, t("lookingForModels"))
+      : error ? h("p.no", { role: "status" }, isCloud(base_url) && !$("key").value.trim() ? t("needsKey", host) : modelError(error))
+        : h("p.note", { role: "status" }, t("noModelsThere", host))];
+  if (off) parts.push(h("p.note", off === 1 ? t("takenOff_1") : t("takenOff_n", off), " ", h("button.link", { type: "button", onclick: attempt(putBack) }, t("putBack"))));
+  place.replaceChildren(...parts.filter(Boolean));
+  const list = place.querySelector(".models");
+  if (list) list.scrollTop = at;
+}
+
+async function openModels() {
+  const { picker } = state;
+  const endpoint = endpointOf();
+  const same = picker.address === endpoint.base_url && !picker.error;
+  Object.assign(picker, { open: true, address: endpoint.base_url, base_url: endpoint.base_url, busy: true, error: "" }, same ? {} : { models: [], cloud: [], here: [] });
+  if (!same) state.filter = "";
+  drawPicker();
+  const found = await probe(endpoint);
+  // The person may have written another address in the meantime.
+  if (picker.address !== endpoint.base_url) return;
+  const before = JSON.stringify(picker.models);
+  Object.assign(picker, { busy: false, error: found.error || "", models: found.models || [], cloud: found.cloud || [], here: found.here || [] });
+  if (!same || !picker.models.length || before !== JSON.stringify(picker.models)) drawPicker();
+}
+
+function closeModels() {
+  state.picker.open = false;
+  drawPicker();
+}
+
+function choose(_, model) {
+  $("modelName").value = model;
+  closeModels();
+  Object.assign($("testResult"), { textContent: t("pressSave", model), className: "note" });
+  $("showModels").focus();
+}
+
+async function takeOff({ base_url }, model) {
+  const server = originOf(base_url);
+  state.config.hidden = { ...state.config.hidden, [server]: [...new Set([...takenOff(base_url), model])] };
+  drawPicker();
+  await save();
+}
+
+async function putBack() {
+  delete state.config.hidden[originOf(state.picker.address)];
+  drawPicker();
+  await save();
+}
+
+/** Another server has other models and another key, and never gets the key of this one. */
+function addressChanged() {
+  const { endpoint } = state.config;
+  const server = originOf($("address").value);
+  $("cloudNote").hidden = !isCloud(server);
+  $("cloudNote").textContent = t("cloudNote", address(server));
+  if (server === state.server) return;
+  state.server = server;
+  $("key").value = keyOf(server);
+  $("modelName").value = server === originOf(endpoint.base_url) ? endpoint.model : "";
+  $("testResult").textContent = "";
+  closeModels();
 }
 
 function openSettings() {
@@ -550,15 +644,19 @@ function openSettings() {
 
 function drawSettings() {
   const { endpoint, toggles } = state.config;
-  $("servers").replaceChildren(...Object.entries(SERVERS).map(([name, url]) => h("button.link", { type: "button", onclick: () => ($("address").value = url) }, name)));
+  const group = (words, cloud) => h("div", h("span.note", t(words)), Object.entries(SERVERS).filter(([, url]) => isCloud(url) === cloud).map(([name, url]) => h("button.link", { type: "button", onclick: attempt(() => {
+    $("address").value = url;
+    addressChanged();
+    return openModels();
+  }) }, name)));
+  $("servers").replaceChildren(group("onThisComputer", false), group("onTheInternet", true));
   $("address").value = endpoint.base_url;
-  $("modelName").value = endpoint.model;
-  $("key").value = endpoint.api_key;
+  state.typed = {};
+  state.server = null;
+  addressChanged();
   $("remember").checked = state.config.remember_api_key;
   $("temperature").value = endpoint.temperature;
   $("temperatureText").textContent = Number(endpoint.temperature).toFixed(2);
-  $("testResult").textContent = "";
-  drawSettingsModels();
 
   const isOn = (id) => (id === "sci" || id === "canvas" ? toggles[id] : toggles.packs?.[id] ?? true);
   $("packs").replaceChildren(...state.backpacks.map(({ id, name }) => h("label.option",
@@ -637,17 +735,33 @@ function wire() {
   $("test").onclick = attempt(async () => {
     const say = (text, bad) => Object.assign($("testResult"), { textContent: text, className: bad ? "no" : "note" });
     const endpoint = endpointOf();
-    const found = await probe(endpoint);
-    if (!found.ok) return say(modelError(found.error), true);
-    state.models = found.models;
-    drawSettingsModels();
-    if (!endpoint.model) return say(t("testChoose"));
+    if (!endpoint.model) {
+      await openModels();
+      return say(state.picker.models.length ? t("testChoose") : "");
+    }
     say(t("trying", endpoint.model));
     const error = await call("try_model_cmd", { endpoint }).then(() => null, String);
     say(error ? t("refused", endpoint.model, modelError(error)) : t("testOk", endpoint.model), !!error);
   });
+  $("address").onchange = addressChanged;
+  $("key").oninput = () => (state.typed[state.server] = $("key").value);
+  $("modelName").onclick = attempt(() => (state.picker.open ? null : openModels()));
+  $("showModels").onclick = attempt(() => (state.picker.open ? closeModels() : openModels()));
+  // Escape and a press outside close the list, and not the settings.
+  $("settings").oncancel = (e) => {
+    if (!state.picker.open) return;
+    e.preventDefault();
+    closeModels();
+  };
+  // It goes before the button that was pressed, which may open the list of another server.
+  $("settings").addEventListener("click", (e) => {
+    if (state.picker.open && !e.composedPath().includes($("modelPicker"))) closeModels();
+  }, true);
   $("saveModel").onclick = attempt(async () => {
     state.config.endpoint = endpointOf();
+    const server = originOf(state.config.endpoint.base_url);
+    state.config.keys = { ...state.config.keys, [server]: state.config.endpoint.api_key };
+    if (!state.config.endpoint.api_key) delete state.config.keys[server];
     state.config.remember_api_key = $("remember").checked;
     await call("save_app_config", { config: state.config });
     $("settings").close();
