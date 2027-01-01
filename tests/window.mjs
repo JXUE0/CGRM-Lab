@@ -178,7 +178,7 @@ const app = open(exe, home);
 
 const broken = []; // what looks wrong in each picture
 try {
-  const { evaluate, until, shot, look, click, type, wheel, problems } = await drive(shots, broken);
+  const { evaluate, until, shot, look, click, type, wheel, press, problems } = await drive(shots, broken);
   const sheet = () => evaluate("document.querySelector('#main').innerText");
   const answered = (what) => until(what, "!document.querySelector('#live') && !!document.querySelector('#main .result')");
 
@@ -361,7 +361,10 @@ try {
   }
   await wheel(-900);
   await pause(400);
+  await press();
+  await pause(100);
   const reading = await now();
+  still(reading);
   await pause(900);
   const later = await now();
   assert.ok(reading.left > 300 && Math.abs(later.top - reading.top) < 3 && later.live, `whoever reads above stays there: ${JSON.stringify([reading, later])}`);

@@ -93,10 +93,14 @@ export async function drive(shots, broken) {
     evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.textContent.includes(${JSON.stringify(text)})).click()`);
   const type = (selector, value) =>
     evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  // The wheel of the mouse over the middle of the sheet
-  const wheel = async (deltaY) => {
+  // The mouse over the middle of the sheet: its wheel, or a press
+  const middle = async (event) => {
     const [x, y] = await evaluate("(() => { const r = document.querySelector('#main').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()");
-    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+    await send("Input.dispatchMouseEvent", { x, y, ...event });
   };
-  return { evaluate, until, shot, look, click, type, wheel, problems, close: () => send("Browser.close") };
+  const wheel = (deltaY) => middle({ type: "mouseWheel", deltaX: 0, deltaY });
+  const press = async () => {
+    for (const type of ["mousePressed", "mouseReleased"]) await middle({ type, button: "left", clickCount: 1 });
+  };
+  return { evaluate, until, shot, look, click, type, wheel, press, problems, close: () => send("Browser.close") };
 }
