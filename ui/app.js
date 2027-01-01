@@ -102,11 +102,55 @@ function drawList() {
 
 let drawing = 0;
 
-async function drawSheet(keepScroll = false) {
+// What the window keeps in its place while plots, sounds and words come in above and below: the end of the text that is
+// being written, or the top of a question. Only the sheet scrolls, never the page, and never against the person.
+let held = null; // "end", or { at, offset }
+let lastTop = 0;
+
+const EDGE = 26; // the space over the first question
+
+const atEnd = (main) => main.scrollHeight - main.scrollTop - main.clientHeight < 40;
+
+function place() {
+  const main = $("main");
+  if (held === "end") main.scrollTop = main.scrollHeight;
+  else if (held && main.children[held.at]) {
+    main.scrollTop += main.children[held.at].getBoundingClientRect().top - main.getBoundingClientRect().top - held.offset;
+  }
+  lastTop = main.scrollTop;
+}
+
+/** The question at the top of the window, and where it is. */
+function whereNow() {
+  const main = $("main");
+  const top = main.getBoundingClientRect().top;
+  const at = [...main.children].findIndex((e) => e.getBoundingClientRect().bottom > top + EDGE);
+  return at < 0 ? null : { at, offset: main.children[at].getBoundingClientRect().top - top };
+}
+
+const grown = new ResizeObserver(place);
+
+function holdSheet() {
+  const main = $("main");
+  const free = () => {
+    if (held !== "end") held = null;
+  };
+  for (const kind of ["wheel", "touchstart", "pointerdown", "keydown"]) main.addEventListener(kind, free, { passive: true });
+  main.addEventListener("scroll", () => {
+    const up = main.scrollTop < lastTop - 2;
+    lastTop = main.scrollTop;
+    if (!state.live) return;
+    // Whoever goes up to read stays there, and whoever comes back down follows the text again.
+    if (atEnd(main)) held = "end";
+    else if (up && held === "end") held = null;
+  }, { passive: true });
+}
+
+/** `go`: "stay", "end", the place of a question, or nothing for the last one. */
+async function drawSheet(go) {
   const mine = ++drawing;
   const s = session();
   const main = $("main");
-  const scroll = main.scrollTop;
   const live = state.live?.session === s?.id ? state.live : null;
   $("question").placeholder = t(s?.turns.length || s?.calculations?.length ? "placeholderMore" : "placeholder");
 
@@ -119,11 +163,12 @@ async function drawSheet(keepScroll = false) {
   if (mine !== drawing) return;
   const views = s.turns.map((turn, i) => (opened[i].error ? h("p.no", opened[i].error) : turnView(turn, opened[i], actionsOf(s, i))));
   const own = ownCalculations(s.calculations || []);
+  held = go === "end" || live ? (go === "stay" && held !== "end" ? whereNow() : "end") : go === "stay" ? whereNow() : { at: go ?? Math.max(0, views.length - 1), offset: EDGE };
+  grown.disconnect();
+  grown.observe(main);
   main.replaceChildren(...views, ...(own ? [own] : []), ...(live ? [liveView()] : []));
-  if (keepScroll) main.scrollTop = scroll;
-  else if (live) main.lastElementChild.scrollIntoView();
-  else if (s.turns.length > 1) views.at(-1).scrollIntoView();
-  else main.scrollTop = 0;
+  for (const part of main.children) grown.observe(part);
+  place();
 }
 
 function start() {
@@ -287,9 +332,9 @@ function actionsOf(s, i) {
       turn.edited = null;
       if (turn.first_reply) [turn.assistant_reply, turn.number_check] = turn.first_reply;
       turn.first_reply = null;
-      await drawSheet(true);
+      await drawSheet("stay");
     }),
-    rewrite: () => run({ session: s.id, prompt: s.turns[i].user_prompt }, () => call("rewrite_turn_cmd", at)),
+    rewrite: () => run({ session: s.id, prompt: s.turns[i].user_prompt, turn: i }, () => call("rewrite_turn_cmd", at)),
     askAgain: () => ask(s.turns[i].user_prompt, false, s.turns[i].trace.flatMap((step) => step.commands || []).find((c) => c.op === "picture")),
     media: async (id, kind) => {
       if (!state.media.has(id)) {
@@ -311,7 +356,7 @@ function actionsOf(s, i) {
     useOff: attempt(async (useOff) => {
       await call("toggle_compare_context_cmd", { ...at, useOff });
       s.turns[i].compare_use_off_in_context = useOff;
-      await drawSheet(true);
+      await drawSheet("stay");
     }),
     figure: (payload, width) => remember(JSON.stringify([payload, width]), () => call("render_figure_cmd", { payload, width })),
     picture: (d) => remember(JSON.stringify(d), () => call("render_canvas_preview", canvas(d, 960, 540))),
@@ -370,18 +415,19 @@ function drawLive() {
   liveFrame = requestAnimationFrame(() => {
     const old = $("live");
     if (!old || !state.live) return;
-    const main = $("main");
-    const atEnd = main.scrollHeight - main.scrollTop - main.clientHeight < 80;
-    old.replaceWith(liveView());
-    if (atEnd) main.scrollTop = main.scrollHeight;
+    const now = liveView();
+    grown.unobserve(old);
+    old.replaceWith(now);
+    grown.observe(now);
+    place();
   });
 }
 
-async function run({ session: id, prompt, asked = false }, send) {
+async function run({ session: id, prompt, asked = false, turn }, send) {
   if (state.live) return;
-  state.live = { session: id, prompt, asked, stage: "asking", text: "", thought: "", off: "", picture: null };
+  state.live = { session: id, prompt, asked, turn, stage: "asking", text: "", thought: "", off: "", picture: null };
   drawBusy();
-  await drawSheet();
+  await drawSheet("end");
   try {
     await send();
   } catch (e) {
@@ -447,12 +493,13 @@ function drawPicture() {
 const calculate = attempt(async (code) => {
   replaceSession(await call("calculate_cmd", { sessionId: state.current, code }));
   drawList();
-  await drawSheet(true);
-  $("main").lastElementChild.scrollIntoView({ block: "end" });
+  await drawSheet("end");
 });
 
 function finish(result) {
-  const { session: id, prompt, asked } = state.live || {};
+  const { session: id, prompt, asked, turn } = state.live || {};
+  // Whoever went up to read while the model wrote isn't taken away from there.
+  const reading = held !== "end";
   state.live = null;
   drawBusy();
   $("notice").hidden = true;
@@ -467,7 +514,7 @@ function finish(result) {
     notice(words, true, words === result.error ? null : { words: t("changeModel"), run: openSettings });
   }
   drawList();
-  if (id === state.current) drawSheet();
+  if (id === state.current) drawSheet(reading ? "stay" : turn);
 }
 
 function drawBusy() {
@@ -811,6 +858,7 @@ async function init() {
   setTheme(localStorage.getItem("lab_theme") || "system");
   setWords();
   wire();
+  holdSheet();
   const boot = await call("get_bootstrap");
   Object.assign(state, { version: boot.version, config: boot.config, sessions: boot.sessions, examples: boot.examples, backpacks: boot.backpacks, temporary: boot.temporary });
   state.proxy.on = !!boot.proxy_running;

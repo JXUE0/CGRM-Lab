@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::backpack::View;
 use crate::canvas_dsl::CanvasLabel;
-use crate::check::check_reply;
+use crate::check::{check_reply, claims_cgrm};
 use crate::coprocessor::{ModuleRegistry, TurnContext};
 use crate::llm_client::ChatMsg;
 use crate::numbers::NumberCheck;
@@ -40,6 +40,8 @@ pub struct Sheet {
     pub edited: bool,
     /// The model answered alone, and Lab would now offer it a backpack for the same question.
     pub could_use: bool,
+    /// The text tells results of CGRM, and there is no command behind it.
+    pub invented: bool,
 }
 
 /// Runs the commands in a new engine and compares `reply` with what comes out.
@@ -66,7 +68,9 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
     let calculated = commands.iter().any(|c| c["op"].as_str().and_then(|op| registry.owner(op)).is_some_and(|id| id != "canvas"));
     let step = TraceStep { round: 1, raw_block: String::new(), commands, results, kernel_ms: 0.0 };
     let steps = [step];
-    let check = calculated.then(|| check_reply(reply, &steps, question));
+    // An answer with no command behind it has numbers that nobody checked, and the sheet says so too.
+    let alone = steps[0].commands.is_empty() && !reply.trim().is_empty();
+    let check = (calculated || alone).then(|| check_reply(reply, &steps, question));
     let [step] = steps;
     Sheet {
         commands: step.commands,
@@ -78,6 +82,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         doubts,
         edited: false,
         could_use: false,
+        invented: alone && claims_cgrm(reply),
     }
 }
 
@@ -136,14 +141,37 @@ pub fn history(registry: &ModuleRegistry, turns: &[StoredTurn]) -> Vec<ChatMsg> 
         if content.trim().is_empty() {
             content = "(CGRM calculated it. I wrote no explanation.)".into();
         }
+        if commands_of(t).is_empty() && claims_cgrm(&content) {
+            content = "(I answered this alone, and CGRM made nothing for it.)".into();
+        }
         if let Some(edited) = &t.edited {
-            let now = run(registry, edited, "", "");
-            let results: Vec<&Value> = now.results.iter().filter(|r| r["ok"] == true).collect();
-            content.push_str(&format!("\n\n[The user changed the data afterwards. The results are now: {}]", json!(results)));
+            content.push_str(&format!("\n\n[The user changed the data afterwards, and now it gives: {}.]", in_words(&run(registry, edited, "", ""))));
         }
         out.push(ChatMsg { role: "assistant".into(), content });
     }
     out
+}
+
+/// The results of a sheet as a person would say them. A model that got the JSON of a sound wrote the JSON of a symphony
+/// that nobody had made.
+fn in_words(sheet: &Sheet) -> String {
+    let number = |q: &Value| {
+        let err = q["err_rss"].as_f64().filter(|e| *e > 0.0).map_or(String::new(), |e| format!(" ± {e}"));
+        q["value"].as_f64().map(|v| format!("{v}{err}{}", q["unit"].as_str().map_or(String::new(), |u| format!(" {u}"))))
+    };
+    let mut out = Vec::new();
+    for ((command, result), view) in sheet.commands.iter().zip(&sheet.results).zip(&sheet.views) {
+        if let Some(view) = view {
+            out.push(view.says.trim_end_matches('.').to_string());
+            out.extend(view.values.iter().flat_map(|v| &v.items).map(|(name, text)| format!("{} {text}", name.replace('_', " ")).trim().to_string()));
+        } else if command["op"] == "eval" && result["ok"] == true {
+            match result["bound_vars"].as_object() {
+                Some(named) => out.extend(named.iter().filter_map(|(name, q)| Some(format!("{name} = {}", number(q)?)))),
+                None => out.extend(number(result)),
+            }
+        }
+    }
+    out.join("; ")
 }
 
 /// A calculation typed by the person, with the names that the sheet and the earlier ones defined.
@@ -211,7 +239,22 @@ mod tests {
         assert_eq!(sheet.results[2]["bound_vars"]["d"]["value"], 60.0);
         assert_eq!(sheet.check.unwrap().marks[0].1, Source::Model);
         let told = history(&registry, &s.turns);
-        assert!(told[1].content.contains("changed the data") && told[1].content.contains("60"));
+        assert!(told[1].content.contains("changed the data") && told[1].content.contains("d = 60 m"), "{}", told[1].content);
+    }
+
+    #[test]
+    fn the_next_question_gets_no_json_and_no_made_up_result() {
+        let registry = ModuleRegistry::default_scientific();
+        let tone = json!([{"op": "audio", "duration_s": 1, "math_code": "s = 0.5*sin(tau*440*t); l = s; r = s"}]);
+        let mut sound = turn(tone.clone(), "You hear an A.");
+        sound.edited = Some(tone.as_array().unwrap().clone());
+        let made_up = turn(json!([]), "The symphony was processed as a sound (verdict). {\"ok\": true, \"verdict\": \"symphony\"}");
+        let s = session(vec![sound, made_up]);
+        let told = history(&registry, &s.turns);
+        assert!(told[1].content.contains("strongest frequency 440") && told.iter().all(|m| !m.content.contains(['{', '"']) && !m.content.contains("verdict")), "{told:?}");
+        let sheet = open(&registry, &s, 1).unwrap();
+        assert!(sheet.invented && sheet.check.is_some());
+        assert!(!open(&registry, &s, 0).unwrap().invented);
     }
 
     #[test]

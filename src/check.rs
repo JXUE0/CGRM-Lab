@@ -86,6 +86,21 @@ pub fn check_reply(reply: &str, trace: &[TraceStep], question: &str) -> NumberCh
     check
 }
 
+/// Whether a text speaks of a result of CGRM: its format, or words such as "CGRM measured it". In an answer with no
+/// command behind it, that result doesn't exist.
+pub fn claims_cgrm(text: &str) -> bool {
+    const DONE: &[&str] = &[
+        "procesó", "procesad", "calculó", "calculad", "midió", "medid", "verificó", "verificad", "confirmó", "confirmad", "generó", "generad", "simuló", "simulad",
+        "processed", "calculated", "measured", "verified", "confirmed", "generated", "simulated",
+    ];
+    const NOT: &[&str] = &[" no ", "not ", "n't", "never", "nunca", "nada", "nothing", "puede", "podría", " can ", "could"];
+    let low = text.to_lowercase();
+    let claims = |s: &str| (s.contains("cgrm") || s.contains("el motor") || s.contains("the engine")) && DONE.iter().any(|w| s.contains(w)) && !NOT.iter().any(|w| s.contains(w));
+    // A program can have an "ok" of its own.
+    let shape = low.contains("(verdict)") || low.contains("<res>") || (low.contains("\"ok\"") && (low.contains("\"verdict\"") || low.contains("\"kind\"")));
+    shape || low.split(['.', '\n', ';']).any(|s| claims(&format!(" {} ", s.trim())))
+}
+
 /// The outcome in one line, for the process log.
 pub fn describe(check: &NumberCheck) -> String {
     let matched = check.from_engine + check.from_question;
@@ -111,6 +126,22 @@ mod tests {
         let commands = commands.as_array().unwrap().clone();
         let results = commands.iter().map(|c| engine.execute_json(&c.to_string())).collect();
         TraceStep { round: 1, raw_block: String::new(), commands, results, kernel_ms: 0.0 }
+    }
+
+    #[test]
+    fn a_made_up_result_is_told_from_an_honest_answer() {
+        for made_up in [
+            "La sinfonía ha sido procesada como un \"sound\" (verdict), con 440 Hz.", "{\"ok\": true, \"verdict\": \"symphony\"}", "CGRM midió 440 Hz en tu sonido.",
+            "The engine calculated a wavelength of 0.772 m.",
+        ] {
+            assert!(claims_cgrm(made_up), "{made_up}");
+        }
+        for honest in [
+            "Mozart escribió 41 sinfonías.", "CGRM no calculó nada, así que te lo cuento yo.", "I can't tell what the engine measured.", "El motor del coche se calienta.",
+            "CGRM puede hacer el sonido si lo pides, y queda medido.", "Her verdict was clear: the book is good.",
+        ] {
+            assert!(!claims_cgrm(honest), "{honest}");
+        }
     }
 
     #[test]

@@ -82,6 +82,19 @@ SCRIPT.push(
   },
   { about: "Huygens", commands: [], reply: "He was a Dutch scientist who made the first good clock with a pendulum, in 1656." },
   {
+    // Word by word, as a model on a slow computer, and with formulas.
+    about: "slowly",
+    commands: [],
+    slow: true,
+    reply: Array.from({ length: 14 }, (_, i) => `Paragraph ${i + 1}. A pendulum keeps its time because \\(T = 2\\pi\\sqrt{L/g}\\) has no mass in it, and a small swing takes as long as a smaller one.`).join("\n\n"),
+  },
+  {
+    // What a small model wrote after a sheet with a sound. Nothing had run.
+    about: "symphony",
+    commands: [],
+    reply: 'The symphony was processed as a "sound" (verdict), with 440 Hz and 0.772 m. {"ok": true, "verdict": "symphony"}',
+  },
+  {
     about: "forks",
     commands: [{ op: "audio", title: "Two forks", duration_s: 4, math_code: "s = 0.4*sin(tau*440*t) + 0.4*sin(tau*444*t); l = s; r = s" }],
     reply: "You will hear **4 beats per second**, the difference between 444 Hz and 440 Hz. The two waves add up when they go together and cancel when they don't.",
@@ -125,7 +138,7 @@ const model = createServer((req, res) => {
   req.on("end", () => {
     const { messages } = JSON.parse(body);
     requests.push(messages);
-    const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>"))?.content || "";
+    const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>") && !m.content.startsWith("CGRM ran nothing"))?.content || "";
     const script = SCRIPT.find((s) => asked.includes(s.about));
     const last = messages.at(-1).content;
     const alone = messages[0].role !== "system" && !last.includes("<res>") && !last.includes("<picture>");
@@ -139,9 +152,12 @@ const model = createServer((req, res) => {
           ? script.reply
           : `<cgrm>${JSON.stringify(script.commands)}</cgrm>`;
     res.setHeader("Content-Type", "text/event-stream");
-    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`);
+    const say = (content) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
     const usage = { prompt_tokens: 700, completion_tokens: 200, total_tokens: 900 };
-    res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`);
+    const end = () => res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`);
+    if (!script.slow) return say(text), end();
+    const words = text.split(/(?<= )/);
+    const more = setInterval(() => (words.length ? say(words.splice(0, 4).join("")) : (clearInterval(more), end())), 60);
   });
 });
 await new Promise((done) => model.listen(0, "127.0.0.1", done));
@@ -162,7 +178,7 @@ const app = open(exe, home);
 
 const broken = []; // what looks wrong in each picture
 try {
-  const { evaluate, until, shot, look, click, type, problems } = await drive(shots, broken);
+  const { evaluate, until, shot, look, click, type, wheel, problems } = await drive(shots, broken);
   const sheet = () => evaluate("document.querySelector('#main').innerText");
   const answered = (what) => until(what, "!document.querySelector('#live') && !!document.querySelector('#main .result')");
 
@@ -324,6 +340,51 @@ try {
   await click("#ask", "Ask");
   await until("the answer in words", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
   await look("16-mixed");
+
+  // A long sheet and a slow answer: only the sheet moves, to the new text, and never against the person
+  const now = () => evaluate(`(() => {
+    const main = document.querySelector("#main"), page = document.scrollingElement, last = main.lastElementChild.getBoundingClientRect(), top = main.getBoundingClientRect().top;
+    return { top: main.scrollTop, left: main.scrollHeight - main.scrollTop - main.clientHeight, page: page.scrollTop + page.scrollHeight - innerHeight, last: Math.round(last.top - top), bar: Math.round(innerHeight - document.querySelector("#form").getBoundingClientRect().bottom), live: !!document.querySelector("#live") };
+  })()`);
+  const still = (x) => assert.ok(x.page === 0 && x.bar === 0, `the page moved: ${JSON.stringify(x)}`);
+  const write = async (words) => {
+    await type("#question", words);
+    await click("#ask", "Ask");
+    await until("the first words", "document.querySelector('#live .writing')?.innerText.length > 200");
+  };
+  await write("Tell me slowly about old clocks.");
+  for (let i = 0; i < 4; i++) {
+    const x = await now();
+    still(x);
+    assert.ok(x.live && x.left < 60, `the new words are in sight: ${JSON.stringify(x)}`);
+    await pause(250);
+  }
+  await wheel(-900);
+  await pause(400);
+  const reading = await now();
+  await pause(900);
+  const later = await now();
+  assert.ok(reading.left > 300 && Math.abs(later.top - reading.top) < 3 && later.live, `whoever reads above stays there: ${JSON.stringify([reading, later])}`);
+  await until("the end of it", "!document.querySelector('#live')");
+  await pause(900);
+  const after = await now();
+  still(after);
+  assert.ok(Math.abs(after.top - reading.top) < 30, `and also when the answer ends: ${JSON.stringify([reading, after])}`);
+  await write("Once more, slowly, please.");
+  await until("the end of the second", "!document.querySelector('#live')");
+  await pause(900);
+  const done = await now();
+  still(done);
+  assert.ok(Math.abs(done.last - 26) < 4 || (done.left < 2 && done.last >= 0), `the answer starts at the top: ${JSON.stringify(done)}`);
+  await look("17-long");
+
+  // A result of CGRM that nobody calculated
+  await type("#question", "Can you play a symphony of his?");
+  await click("#ask", "Ask");
+  await until("the warning", "!document.querySelector('#live') && document.querySelector('#main > .sheet:last-child .result')?.innerText.includes(\"CGRM didn't do this\")");
+  assert.ok(requests.at(-1).at(-1).content.includes("CGRM ran nothing for this question"), "the model is asked again");
+  assert.match(await evaluate("document.querySelector('#main > .sheet:last-child .check').innerText"), /^CGRM calculated nothing in this answer\. These numbers are the model's/);
+  await look("18-invented");
 
   // With and without CGRM
   await click("#new", "New sheet");

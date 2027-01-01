@@ -102,6 +102,14 @@ export function numberCheck(check, before, onRewrite, otherVerdict = false, inDo
   return el;
 }
 
+/** For an answer with no command behind it: its numbers are only the model's. */
+function aloneCheck(check) {
+  const own = check?.unmatched || [];
+  if (!own.length) return h("p.check", { hidden: true });
+  const shown = own.slice(0, 8).join(", ") + (own.length > 8 ? ` ${t("andMore", own.length - 8)}` : "");
+  return h("div.check", h("p", h("b", t("checkAlone")), " ", t(own.length === 1 ? "checkAloneOne" : "checkAloneMany", shown)));
+}
+
 const stepOf = (step) =>
   step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block;
 
@@ -141,6 +149,7 @@ const doubtOf = (sheet, i) => sheet.doubts?.find(([at]) => at === i)?.[1];
 
 /** The answer in one block: the last calculation, or the verdict of a backpack. */
 function headline(sheet, question) {
+  if (sheet.invented) return resultBlock("fails.words", t("invented"), t("inventedWhy"));
   let at = -1;
   sheet.commands.forEach((c, i) => {
     if ((c.op === "eval" && sheet.results[i].ok) || sheet.views[i]) at = i;
@@ -530,7 +539,7 @@ export function turnView(turn, sheet, actions) {
       slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer")]
         : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : "noExplanation")),
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
-      slots.check.replaceChildren(numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
+      slots.check.replaceChildren(!s.commands.length ? aloneCheck(s.check) : numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
     }
     if (packs.length) {
       slots.logic.replaceChildren(...logicResult(s));

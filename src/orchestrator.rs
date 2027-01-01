@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::backpack::Doubt;
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
-use crate::check::{check_reply, describe};
+use crate::check::{check_reply, claims_cgrm, describe};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
@@ -26,8 +26,8 @@ const MAX_TOOL_ROUNDS: usize = 3;
 const COMMANDS: Limits = Limits { max_tokens: 6144, max_visible: 8000, no_thinking: true };
 /// The engine already did the work.
 const EXPLANATION: Limits = Limits { max_tokens: 6144, max_visible: 12000, no_thinking: true };
-/// With no engine behind it, the model thinks as much as it usually does.
-const ALONE: Limits = Limits { max_tokens: 8192, max_visible: 20000, no_thinking: false };
+/// With no engine behind it. Qwen3.5 thought for minutes before it told who wrote a symphony.
+const ALONE: Limits = Limits { max_tokens: 8192, max_visible: 20000, no_thinking: true };
 /// How much of its own thinking a model gets back when it ran out of space.
 const NOTES: usize = 3000;
 /// At zero, a model repeats its mistake word for word.
@@ -179,6 +179,13 @@ fn still_doubtful(why: Option<&str>) -> String {
 
 fn said(role: &str, content: impl Into<String>) -> ChatMsg {
     ChatMsg { role: role.into(), content: content.into() }
+}
+
+const INVENTED: &str = "The model told a result that CGRM never gave, so Lab asked it again";
+
+/// For an answer that speaks of results when nothing ran.
+fn made_nothing() -> &'static str {
+    "CGRM ran nothing for this question, so what you say that it processed, measured or calculated doesn't exist. If you need it, write only <cgrm>need NAME</cgrm> with the name of a backpack, or its commands if you know them, and STOP. If not, answer again from the start, in the SAME language as my question and in your own words: with no JSON, no measured values, and nothing that CGRM would have done."
 }
 
 /// The backpacks that are on and not open for this question, each with what it does.
@@ -477,20 +484,30 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         };
         on_event(ProgressEvent::Stage("writing"));
         // A model that asks for a backpack writes that and nothing else, and it isn't an answer to show.
-        let mut held = String::new();
-        let mut shows = free.is_empty();
-        let comp = ask(cfg, &msgs, ALONE, None, cancel, &mut |event| match event {
-            ProgressEvent::StreamDelta(text) if !shows => {
-                held.push_str(&text);
-                let start = held.trim_start();
-                shows = !start.starts_with("<cgrm>") && !"<cgrm>".starts_with(start);
-                if shows {
-                    on_event(ProgressEvent::StreamDelta(std::mem::take(&mut held)));
+        let mut once = |msgs: &[ChatMsg]| {
+            let mut held = String::new();
+            let mut shows = free.is_empty();
+            ask(cfg, msgs, ALONE, None, cancel, &mut |event| match event {
+                ProgressEvent::StreamDelta(text) if !shows => {
+                    held.push_str(&text);
+                    let start = held.trim_start();
+                    shows = !start.starts_with("<cgrm>") && !"<cgrm>".starts_with(start);
+                    if shows {
+                        on_event(ProgressEvent::StreamDelta(std::mem::take(&mut held)));
+                    }
                 }
-            }
-            event => on_event(event),
-        })?;
+                event => on_event(event),
+            })
+        };
+        let mut comp = once(&msgs)?;
         turn.add_completion(&comp);
+        if !free.is_empty() && wanted(&comp.content, registry, &free).is_empty() && claims_cgrm(&comp.content) {
+            turn.process_log.push(INVENTED.into());
+            msgs.push(said("assistant", comp.content));
+            msgs.push(said("user", made_nothing()));
+            comp = once(&msgs)?;
+            turn.add_completion(&comp);
+        }
         active_ids = wanted(&comp.content, registry, &free);
         if active_ids.is_empty() {
             on_event(ProgressEvent::ProcessStep(step_msg.clone()));
@@ -587,8 +604,15 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 turn.process_log.push("The model wrote no commands and no answer".into());
                 return Ok(turn.finish(String::new(), TurnStatus::OnlyThought, &question));
             }
-            turn.process_log.push("The model answered without writing commands".into());
             let clean = sanitize_visible_reply(&comp.content);
+            if turn.used.is_empty() && claims_cgrm(&clean) && round < MAX_TOOL_ROUNDS {
+                turn.process_log.push(INVENTED.into());
+                conv.push(said("assistant", comp.content));
+                conv.push(said("user", made_nothing()));
+                sound = conv.len();
+                continue;
+            }
+            turn.process_log.push("The model answered without writing commands".into());
             on_event(ProgressEvent::StreamDelta(clean.clone()));
             let status = turn.used_status();
             return Ok(turn.finish(clean, status, &question));

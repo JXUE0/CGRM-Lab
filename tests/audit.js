@@ -19,6 +19,8 @@
   };
 
   if (document.documentElement.scrollWidth > innerWidth + 1) problems.push(`the page is ${document.documentElement.scrollWidth} px wide in ${innerWidth}`);
+  const page = document.scrollingElement;
+  if (page.scrollHeight > innerHeight + 1 || page.scrollTop) problems.push(`the page scrolls: it is ${page.scrollHeight} px tall in ${innerHeight}, and is at ${page.scrollTop}`);
   const main = document.querySelector("#main");
   if (main.scrollWidth > main.clientWidth + 1) problems.push(`the sheet is ${main.scrollWidth} px wide in ${main.clientWidth}`);
 

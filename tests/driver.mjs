@@ -93,5 +93,10 @@ export async function drive(shots, broken) {
     evaluate(`[...document.querySelectorAll(${JSON.stringify(selector)})].find((e) => e.textContent.includes(${JSON.stringify(text)})).click()`);
   const type = (selector, value) =>
     evaluate(`(() => { const e = document.querySelector(${JSON.stringify(selector)}); e.value = ${JSON.stringify(value)}; e.dispatchEvent(new Event("input", { bubbles: true })); })()`);
-  return { evaluate, until, shot, look, click, type, problems, close: () => send("Browser.close") };
+  // The wheel of the mouse over the middle of the sheet
+  const wheel = async (deltaY) => {
+    const [x, y] = await evaluate("(() => { const r = document.querySelector('#main').getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()");
+    await send("Input.dispatchMouseEvent", { type: "mouseWheel", x, y, deltaX: 0, deltaY });
+  };
+  return { evaluate, until, shot, look, click, type, wheel, problems, close: () => send("Browser.close") };
 }
