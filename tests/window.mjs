@@ -106,6 +106,7 @@ const model = createServer((req, res) => {
     res.setHeader("Content-Type", "application/json");
     return res.end(JSON.stringify({ data: [{ id: "scripted-model" }] }));
   }
+  if (req.method === "GET") return res.writeHead(404).end("{}");
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", () => {
