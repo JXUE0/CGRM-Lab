@@ -255,7 +255,12 @@ impl Coprocessor for CgrmSciModule {
         }
         // A fit takes the list without uncertainty as x, and the model may have them the other way round.
         if let (Some(true), Some((a, b))) = (res["error"].as_str().map(|e| e.contains("the x values have err")), cmd["code"].as_str().and_then(fitted)) {
-            res["hint"] = json!(format!("The exact list goes first: write fit_line({b}, {a}). Its slope is then how much {a} changes with {b}, so solve the law again for it."));
+            let exact = ctx.commands.iter().rev().find(|c| c["op"] == "assert" && c["s"] == b).is_some_and(|c| c["err"].is_null());
+            res["hint"] = json!(if exact {
+                format!("The exact list goes first: write fit_line({b}, {a}). Its slope is then how much {a} changes with {b}, so solve the law again for it.")
+            } else {
+                "Only one of the lists has the +/- of my question: the one in the same unit. Declare the other one again without err, and put it first in fit_line.".to_string()
+            });
         }
         // Small models calculate the uncertainty by hand from a name that the fit doesn't have.
         if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("_err") && e.contains("is not defined")) {
@@ -387,6 +392,9 @@ mod tests {
         assert_eq!(run(json!({"op": "eval", "code": "f = fit_line(L, T2)"}))["ok"], true);
         let swapped = run(json!({"op": "eval", "code": "h = fit_line(T2, L)"}));
         assert!(swapped["hint"].as_str().unwrap().contains("fit_line(L, T2). Its slope is then how much T2 changes with L"), "{swapped}");
+        run(json!({"op": "assert", "s": "h", "r": "v", "o": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0], "unit": "m", "err": 0.01}));
+        let both = run(json!({"op": "eval", "code": "k = fit_line(h, T2)"}));
+        assert!(both["hint"].as_str().unwrap().contains("Declare the other one again without err"), "{both}");
         let g = run(json!({"op": "eval", "code": "g_calc = 4*pi**2 / f_slope"}));
         assert!((g["value"].as_f64().unwrap() - 9.79).abs() < 0.1 && g["err_rss"].as_f64().unwrap() > 0.0, "{g}");
         let by_hand = run(json!({"op": "eval", "code": "g_err = (4*pi**2 / f_slope**2) * f_err"}));
