@@ -51,7 +51,7 @@ export async function drive(shots, broken) {
       socket.send(JSON.stringify({ id, method, params }));
     });
   const evaluate = async (expression) => {
-    const { result } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    const { result } = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true, userGesture: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description);
     return result.result.value;
   };
@@ -69,6 +69,7 @@ export async function drive(shots, broken) {
   };
   await send("Runtime.enable");
   await send("Log.enable");
+  await send("Emulation.setFocusEmulationEnabled", { enabled: true }); // copying needs a window that has the focus
 
   const audit = readFileSync(new URL("audit.js", import.meta.url), "utf8");
   // Where each part is, for whoever can only read the log.

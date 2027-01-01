@@ -12,7 +12,7 @@ use crate::check::check_reply;
 use crate::coprocessor::{ModuleRegistry, TurnContext};
 use crate::llm_client::ChatMsg;
 use crate::numbers::NumberCheck;
-use crate::orchestrator::TraceStep;
+use crate::orchestrator::{TraceStep, TurnStatus};
 use crate::storage::{ChatSession, StoredTurn};
 
 #[derive(Debug, Serialize)]
@@ -116,9 +116,17 @@ pub fn open(registry: &ModuleRegistry, session: &ChatSession, turn: usize) -> Re
 pub fn history(registry: &ModuleRegistry, turns: &[StoredTurn]) -> Vec<ChatMsg> {
     let mut out = Vec::new();
     for t in turns {
+        // A question with no answer teaches nothing, and some servers refuse an empty message.
+        let silent = t.assistant_reply.trim().is_empty() && t.compare_off_reply.is_none();
+        if silent && !matches!(t.status, TurnStatus::CgrmUsed(_)) {
+            continue;
+        }
         out.push(ChatMsg { role: "user".into(), content: t.user_prompt.clone() });
         let off = t.compare_off_reply.as_ref().filter(|_| t.compare_use_off_in_context);
         let mut content = off.unwrap_or(&t.assistant_reply).clone();
+        if content.trim().is_empty() {
+            content = "(CGRM calculated it. I wrote no explanation.)".into();
+        }
         if let Some(edited) = &t.edited {
             let now = run(registry, edited, "", "");
             let results: Vec<&Value> = now.results.iter().filter(|r| r["ok"] == true).collect();

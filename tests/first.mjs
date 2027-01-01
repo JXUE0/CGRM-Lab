@@ -2,6 +2,7 @@
 //   node tests/first.mjs path/to/CGRM-Lab.exe folder-for-screenshots
 import assert from "node:assert/strict";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
@@ -45,6 +46,8 @@ const ollama = createServer((req, res) => {
 let listed = [];
 const running = "qwen3.5-9b-generic-gpu";
 const sent = [];
+let thinks = 0; // how many times it only thinks, until it runs out of space, whatever Lab asks
+const room = [];
 const catalogue = createServer((req, res) => {
   res.setHeader("Content-Type", "application/json");
   if (req.url === "/v1/models") return res.end(JSON.stringify({ object: "list", data: listed.map((id) => ({ id, object: "model" })) }));
@@ -52,17 +55,26 @@ const catalogue = createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     if (req.url !== "/v1/chat/completions") return res.writeHead(404).end("{}");
-    const { model, messages, stream } = JSON.parse(body);
+    const { model, messages, stream, max_tokens } = JSON.parse(body);
     sent.push(model);
+    room.push(max_tokens);
     if (model !== running) {
       const error = { code: "model_not_found", message: `No running session found for model '${model}'`, param: "model", type: "invalid_request_error" };
       return res.writeHead(404).end(JSON.stringify({ error }));
     }
     if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
+    res.setHeader("Content-Type", "text/event-stream");
+    const line = (choice) => res.write(`data: ${JSON.stringify({ choices: [choice] })}\n\n`);
+    if (thinks) {
+      thinks--;
+      line({ delta: { reasoning_content: "The user says that it rains. ".repeat(40) + "So I need the command entails." } });
+      line({ delta: {}, finish_reason: "length" });
+      return res.end("data: [DONE]\n\n");
+    }
     const first = !messages.at(-1).content.includes("<res>");
     const text = first ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "The street can be wet for another reason.";
-    res.setHeader("Content-Type", "text/event-stream");
-    res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
+    line({ delta: { content: text }, finish_reason: "stop" });
+    res.end("data: [DONE]\n\n");
   });
 });
 
@@ -179,6 +191,44 @@ try {
   await click("#ask", "Ask");
   await until("the answer", answered);
   assert.deepEqual(sent.slice(0, 2), ["vendor/last-model", running]);
+
+  // A model that thinks until it runs out of space, for somebody who reads Spanish
+  const clipboard = () => spawnSync("powershell", ["-NoProfile", "-Command", "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw"], { encoding: "utf8" }).stdout.replaceAll("\r\n", "\n").trim();
+  const copied = async (button) => {
+    await click("#main button", button);
+    await until(`that it was copied: ${button}`, "[...document.querySelectorAll('#main button')].some((b) => b.textContent === 'Copiado')");
+    await pause(2200); // the button says again what it does
+    return clipboard();
+  };
+  const rain = "Si llueve, la calle se moja. La calle está mojada. ¿Se deduce que llovió?";
+  await speak("es");
+  const sheets = "document.querySelectorAll('#sheets .open').length";
+  for (const [times, done] of [[2, "document.querySelector('#main .note')?.innerText.includes('gastó todo su espacio en pensar')"], [1, "document.querySelector('#main .result')?.innerText.includes('No se deduce')"]]) {
+    thinks = times;
+    room.length = 0;
+    const before = await evaluate(sheets);
+    await click("#new", "Hoja nueva");
+    await until("the start", "document.querySelector('.example')");
+    await type("#question", rain);
+    await click("#ask", "Preguntar");
+    await until("the end of the thinking", `${done} && !document.querySelector('#live') && ${sheets} > ${before}`);
+    assert.ok(room[0] > 4096 && room.length === times + (times === 2 ? 0 : 2), `${room}`);
+    await evaluate("document.querySelectorAll('#main details').forEach((d) => (d.open = true))");
+    const steps = await evaluate("[...document.querySelectorAll('.log li')].map((l) => l.innerText)");
+    assert.ok(steps.length >= 3 && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
+    assert.match(steps.join("\n"), /se quedó sin espacio mientras pensaba/);
+    assert.doesNotMatch(await page(), /no necesitó ninguna mochila/);
+    assert.match(await copied("Copiar el razonamiento"), /^The user says that it rains\.[^]*the command entails\./);
+    const whole = await copied("Copiar la hoja");
+    assert.ok(whole.startsWith(rain), whole);
+    if (times === 1) {
+      assert.equal(await copied("Copiar la respuesta"), "The street can be wet for another reason.");
+      assert.match(await copied("Copiar las órdenes"), /^\{"op":"entails"/);
+      assert.match(whole, /No se deduce[^]*another reason/);
+    }
+    await look(times === 2 ? "27-only-thought" : "28-second-chance");
+  }
+  await speak("en");
 
   // The model stops while the person works
   await evaluate("document.querySelector('#openSettings').click()");

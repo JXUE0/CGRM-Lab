@@ -1,7 +1,7 @@
 // One question of a sheet: what CGRM gave, what the model wrote and the values that the person can change.
 // The text of a model never goes into innerHTML: only createElement and textContent, and KaTeX without trust.
 
-import { engineText, known, t } from "./i18n.js";
+import { engineText, known, stepText, t } from "./i18n.js";
 import { blocks, inline, markNumbers, numberText, readNumber, resultLines, unitText } from "./text.js";
 
 /** h("p.check", {title}, "text", node) */
@@ -49,12 +49,17 @@ const mark = (p) =>
   p.number ? String.fromCharCode(0xe000 + ["engine", "question", "model", "stale"].indexOf(p.source)) + p.number + "\ue00f"
   : p.code ? `\`${p.code}\`` : p.math ? `\\(${p.math}\\)` : p.text ?? "";
 
-function copyButton(text) {
-  return h("button.link", { type: "button", onclick: async (e) => {
-    const button = e.currentTarget;
-    await navigator.clipboard.writeText(text);
-    button.textContent = t("copied");
-  } }, t("copy"));
+/** Copies a text, or what a function gives at that moment, and says so on the button for a while. */
+function copyButton(text, words = "copy") {
+  let timer;
+  const button = h("button.link", { type: "button", onclick: async () => {
+    const done = await navigator.clipboard.writeText(typeof text === "function" ? text() : text).then(() => "copied", () => "copyFailed");
+    button.textContent = t(done);
+    clearTimeout(timer);
+    timer = setTimeout(() => (button.textContent = t(words)), done === "copied" ? 2000 : 6000);
+  } }, t(words));
+  button.setAttribute("aria-live", "polite");
+  return button;
 }
 
 export function explanation(reply, marks, before) {
@@ -92,6 +97,17 @@ export function numberCheck(check, before, onRewrite, otherVerdict = false) {
   } else el.append(h("p", h("b", total === 1 ? t("checkOne") : t("checkAll", total)), " ", t("checkReasoning")));
   if (check.assumed?.length) el.append(h("p", t("checkAssumed", check.assumed.join("; "))));
   return el;
+}
+
+const stepOf = (step) =>
+  step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block;
+
+/** What a backpack answered, in a line. */
+function resultText(sheet, i) {
+  const view = sheet.views[i];
+  if (!view) return "";
+  const title = known(`v_${view.verdict}`) ? t(`v_${view.verdict}`) : view.says;
+  return view.main ? `${t(`m_${view.main[0]}`)}: ${[view.main[1], view.main[2]].filter(Boolean).join(" ")}` : title;
 }
 
 const isList = (c) => c.op === "assert" && Array.isArray(c.o);
@@ -160,6 +176,7 @@ const section = (title, button, ...rest) => h("section", h("h2", title, button),
 export function turnView(turn, sheet, actions) {
   const before = turn.number_check?.marks;
   let commands = structuredClone(sheet.commands);
+  let now = sheet; // as it is after the last change
   const slots = {};
   const slot = (name) => (slots[name] = h("div.slot"));
   const outputs = []; // functions that show a new sheet in the parts that hold inputs
@@ -199,6 +216,7 @@ export function turnView(turn, sheet, actions) {
     h("header", h("h1", { className: turn.user_prompt.length > 140 ? "long" : "" }, turn.user_prompt),
       h("div.tools",
         original,
+        copyButton(() => sheetText(), "copySheet"),
         h("button.link", { type: "button", onclick: () => actions.askAgain() }, t("askAgain")),
         h("button.link", { type: "button", onclick: () => actions.remove() }, t("removeQuestion")))),
     left, plain ? null : right,
@@ -388,7 +406,7 @@ export function turnView(turn, sheet, actions) {
   function comparison() {
     const side = (title, reply, check, usage, off) => h("div",
       h("h2", title, h("span.count", t("tokens", usage?.total_tokens ?? "?"))),
-      explanation(reply, check?.marks), numberCheck(check),
+      reply?.trim() ? [explanation(reply, check?.marks), copyButton(reply, "copyAnswer"), numberCheck(check)] : h("p.note", t("noExplanation")),
       turn.compare_use_off_in_context === off
         ? h("p.note", t("usedForNext"))
         : h("button.link", { type: "button", onclick: () => actions.useOff(off) }, t("useForNext")));
@@ -396,16 +414,37 @@ export function turnView(turn, sheet, actions) {
       side(t("withCgrm"), turn.assistant_reply, turn.number_check, turn.usage, false));
   }
 
-  function howMade() {
+  function statusOf() {
     const s = turn.status;
-    const status = s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? "status_none" : s?.CompilerTruncated ? "status_cut" : null;
+    // Sheets of before kept one word for three different things.
+    if (s === "OnlyThought" || (s === "PassiveBypassed" && !turn.assistant_reply?.trim() && turn.thinking?.trim())) return "status_thought";
+    if (s === "NotUsed" || (s === "PassiveBypassed" && turn.process_log?.some((l) => l.startsWith("Backpacks for this question")))) return "status_unused";
+    return s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? "status_none" : s?.CompilerTruncated ? "status_cut" : null;
+  }
+
+  /** The whole question as text, for a note or a message. */
+  function sheetText() {
+    const results = calculations.flatMap((i) => (now.results[i].ok ? resultLines(now.results[i]).map(lineText) : []));
+    const lists = commands.filter((c) => isList(c) || isScalar(c)).map((c) => {
+      const err = Array.isArray(c.err) ? ` ± (${c.err.join("; ")})` : c.err ? ` ± ${c.err}` : "";
+      return `${c.s} = ${isList(c) ? c.o.join("; ") : c.o}${err}${c.unit ? ` ${unitText(c.unit)}` : ""}`;
+    });
+    const verdict = packs.map((i) => resultText(now, i)).filter(Boolean);
+    const part = (title, lines) => (lines.length ? `${title}\n${lines.join("\n")}` : "");
+    return [turn.user_prompt, part(t("data"), lists), part(t("calculated"), [...verdict, ...results]),
+      compared ? part(t("withoutCgrm"), [turn.compare_off_reply]) : "", compared ? part(t("withCgrm"), [turn.assistant_reply]) : turn.assistant_reply,
+      slots.check?.innerText].map((x) => x?.trim()).filter(Boolean).join("\n\n");
+  }
+
+  function howMade() {
+    const status = statusOf();
     const usage = turn.usage;
     return h("div.wide", status ? h("p.note", t(status)) : null, h("details", h("summary", t("howMade")),
       h("p.note", t("usage", usage.prompt_tokens, usage.completion_tokens, (turn.llm_ms / 1000).toFixed(1))),
-      h("ul.log", (turn.process_log || []).map((l) => h("li", l))),
-      turn.trace?.length ? h("details", h("summary", t("commands")), turn.trace.map((step) =>
-        h("pre", (step.commands?.length ? step.commands.map((c, i) => `${JSON.stringify(c)}\n  ${JSON.stringify(step.results[i])}`).join("\n") : step.raw_block)))) : null,
-      turn.thinking?.trim() ? h("details", h("summary", t("thinking")), h("pre", turn.thinking)) : null));
+      h("ul.log", (turn.process_log || []).map((l) => h("li", stepText(l)))),
+      turn.trace?.length ? h("details", h("summary", t("commands")), copyButton(turn.trace.map(stepOf).join("\n\n"), "copyCommands"),
+        turn.trace.map((step) => h("pre", stepOf(step)))) : null,
+      turn.thinking?.trim() ? h("details", h("summary", t("thinking")), copyButton(turn.thinking.trim(), "copyThinking"), h("pre", turn.thinking)) : null));
   }
 
   async function figure(payload) {
@@ -437,12 +476,15 @@ export function turnView(turn, sheet, actions) {
   }
 
   function show(s) {
+    now = s;
     slots.headline.replaceChildren(headline(s) || "", s.doubts?.length
       ? section(t("doubts"), null, h("ul.warnings", s.doubts.map((d) => h("li", t(d))))) : "");
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
-      slots.text.replaceChildren(reply ? explanation(reply, s.check?.marks, before) : h("p.note", t("noExplanation")));
-      slots.check.replaceChildren(numberCheck(s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained));
+      slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer")]
+        : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : "noExplanation")),
+          commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
+      slots.check.replaceChildren(numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained));
     }
     if (packs.length) slots.logic.replaceChildren(...logicResult(s));
     outputs.forEach((f) => f(s));

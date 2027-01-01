@@ -56,5 +56,6 @@
   {"id": "z-wave-es", "question": "¿Qué longitud de onda tiene una señal de 2.4 GHz?", "op": "eval", "where": "/value", "near": 0.124914, "within": 0.001},
   {"id": "z-density-en", "question": "A ring weighs 7.72 g and takes up 0.40 cm^3. What is its density in kg/m^3?", "op": "eval", "where": "/value", "near": 19300, "within": 0.001},
   {"id": "z-parabola-es", "question": "Representa la función y = x**2 - 4*x + 3 entre x = -1 y x = 5.", "op": "figure", "where": "/ok", "is": true},
-  {"id": "z-atom-en", "question": "Draw a diagram of an atom with a nucleus and three electrons on one ring.", "op": "canvas", "where": "/ok", "is": true}
+  {"id": "z-atom-en", "question": "Draw a diagram of an atom with a nucleus and three electrons on one ring.", "op": "canvas", "where": "/ok", "is": true},
+  {"id": "pendulum-es", "question": "Medí una oscilación de un péndulo con siete longitudes.\nL = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0 m\nT = 1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, cada uno ± 0.01 s\nAjusta una recta a T**2 frente a L, calcula g con su incertidumbre y dibuja la gráfica con los datos, la recta y sus residuos.", "op": "figure", "where": "/ok", "is": true, "reply": ["9.7", "9,7", "9.8", "9,8"]}
 ]

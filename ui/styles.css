@@ -186,7 +186,7 @@ td { border-top: 1px solid var(--line); padding: 5px 8px; font-variant-numeric: 
 .tool { width: 34px; }
 .tool button { width: 34px; min-height: 34px; text-align: center; color: var(--mute); }
 .tool button:hover { color: var(--bad); }
-.data + .link, .scroll + .link { margin-top: 6px; }
+.data + .link, .scroll + .link, .text + .link { margin-top: 6px; }
 .pairs th { width: 40%; color: var(--ink); font-family: var(--mono); overflow-wrap: anywhere; }
 .measured th { font-family: inherit; color: var(--mute); }
 .pairs td { color: var(--calc); font-weight: 500; }

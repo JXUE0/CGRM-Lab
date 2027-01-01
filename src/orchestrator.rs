@@ -15,12 +15,19 @@ use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{check_reply, describe};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
-use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, TokenUsage};
+use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
 use crate::numbers::NumberCheck;
 
 const MAX_TOOL_ROUNDS: usize = 3;
-const COMPILER_MAX_TOKENS: u32 = 2048;
-const FINAL_MAX_TOKENS: u32 = 1600;
+// The thinking of a model counts in its tokens. Half of these were not enough for one that can't stop thinking.
+/// Commands are short, so they need no thinking, and a long text is a model that repeats itself.
+const COMMANDS: Limits = Limits { max_tokens: 6144, max_visible: 8000, no_thinking: true };
+/// The engine already did the work.
+const EXPLANATION: Limits = Limits { max_tokens: 6144, max_visible: 12000, no_thinking: true };
+/// With no engine behind it, the model thinks as much as it usually does.
+const ALONE: Limits = Limits { max_tokens: 8192, max_visible: 20000, no_thinking: false };
+/// How much of its own thinking a model gets back when it ran out of space.
+const NOTES: usize = 3000;
 /// At zero, a model repeats its mistake word for word.
 const RETRY_TEMPERATURE: f32 = 0.5;
 
@@ -30,6 +37,10 @@ pub enum TurnStatus {
     PassiveBypassed,
     OffUnassisted,
     CompilerTruncated(String),
+    /// The model had the backpacks and answered without them.
+    NotUsed,
+    /// The model spent all its space on thinking, twice.
+    OnlyThought,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,6 +200,9 @@ impl Turn {
 
     fn add_completion(&mut self, comp: &CompletionResult) {
         self.rounds += 1;
+        if comp.retried {
+            self.process_log.push(ONLY_THOUGHT.into());
+        }
         self.usage.add(&comp.usage);
         self.llm_ms += comp.latency_ms;
         if !comp.reasoning.is_empty() {
@@ -209,7 +223,7 @@ impl Turn {
         match &self.unread {
             _ if !self.used.is_empty() => TurnStatus::CgrmUsed(self.used.iter().map(|id| id.to_string()).collect()),
             Some(error) => TurnStatus::CompilerTruncated(error.clone()),
-            None => TurnStatus::PassiveBypassed,
+            None => TurnStatus::NotUsed,
         }
     }
 
@@ -285,6 +299,60 @@ fn run_given(turn: &mut Turn, registry: &ModuleRegistry, given: &[Value]) -> Str
     told
 }
 
+const ONLY_THOUGHT: &str = "The model ran out of space while it was thinking, so Lab asks again with its notes";
+
+/// Whether a model wrote nothing that serves, because it was still thinking.
+fn only_thought(comp: &CompletionResult, commands: bool) -> bool {
+    let thinking_aloud = commands && comp.cut && !comp.content.contains("<cgrm>") && !comp.content.contains("\"op\"");
+    let empty = !comp.content.contains("<cgrm>") && sanitize_visible_reply(&comp.content).is_empty();
+    thinking_aloud || (empty && (comp.cut || !comp.reasoning.trim().is_empty()))
+}
+
+/// The last `most` bytes of a text, from the start of a letter.
+fn tail(text: &str, most: usize) -> &str {
+    let from = text.len().saturating_sub(most);
+    (from..=text.len()).find_map(|i| text.get(i..)).unwrap_or_default()
+}
+
+/// Asks the model. One that only thinks gets its notes back and a second chance.
+fn ask(
+    cfg: &EndpointConfig,
+    conv: &[ChatMsg],
+    limits: Limits,
+    stop: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+    on_event: &mut dyn FnMut(ProgressEvent),
+) -> Result<CompletionResult, String> {
+    // What a model writes before its commands is not an answer yet.
+    let commands = stop.is_some();
+    let once = |conv: &[ChatMsg], on_event: &mut dyn FnMut(ProgressEvent)| {
+        chat_completion_stream_ex(cfg, conv, limits, stop, cancel, |delta, is_r| {
+            let delta = delta.to_string();
+            on_event(if is_r || commands { ProgressEvent::ThinkingDelta(delta) } else { ProgressEvent::StreamDelta(delta) });
+        })
+    };
+    let first = once(conv, on_event)?;
+    if !only_thought(&first, commands) {
+        return Ok(first);
+    }
+    let thought = [first.reasoning.trim(), first.content.trim()].join("\n").trim().to_string();
+    let mut conv = conv.to_vec();
+    if let Some(last) = conv.last_mut() {
+        let what = if commands { "only the commands, in <cgrm>[...]</cgrm>" } else { "the answer" };
+        last.content.push_str(&format!(
+            "\n\n(You already thought about this until you ran out of space, and wrote nothing. Your notes end like this:\n{}\n\nDon't think about it again. Write {what} now.)",
+            tail(&thought, NOTES)
+        ));
+    }
+    on_event(ProgressEvent::Stage("again"));
+    let mut second = once(&conv, on_event)?;
+    second.reasoning = [thought.as_str(), second.reasoning.trim()].join("\n\n").trim().to_string();
+    second.usage.add(&first.usage);
+    second.latency_ms += first.latency_ms;
+    second.retried = true;
+    Ok(second)
+}
+
 fn conversation(history: &[ChatMsg], prompt: &str) -> String {
     history.iter().map(|m| m.content.as_str()).chain([prompt]).collect::<Vec<_>>().join("\n")
 }
@@ -343,15 +411,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         on_event(ProgressEvent::Stage("writing"));
         on_event(ProgressEvent::ProcessStep(step_msg.clone()));
         turn.process_log.push(step_msg);
-        let comp = chat_completion_stream_ex(cfg, &msgs, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
-            if is_r {
-                on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
-            } else {
-                on_event(ProgressEvent::StreamDelta(delta.to_string()));
-            }
-        })?;
+        let comp = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
         turn.add_completion(&comp);
-        return Ok(turn.finish(comp.content, status, prompt));
+        let status = if comp.content.trim().is_empty() && turn.used.is_empty() { TurnStatus::OnlyThought } else { status };
+        return Ok(turn.finish(comp.content.trim().to_string(), status, prompt));
     }
 
     // Numbers from earlier in the conversation are not the model's invention.
@@ -388,20 +451,13 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         on_event(ProgressEvent::Stage(if round == 1 { "asking" } else { "correcting" }));
         on_event(ProgressEvent::ProcessStep(step_lbl));
 
-        let comp = chat_completion_stream_ex(
-            &again,
-            &conv,
-            COMPILER_MAX_TOKENS,
-            Some("</cgrm>"),
-            cancel,
-            |delta, _| on_event(ProgressEvent::ThinkingDelta(delta.to_string())),
-        )?;
+        let comp = ask(&again, &conv, COMMANDS, Some("</cgrm>"), cancel, &mut on_event)?;
         turn.add_completion(&comp);
 
         let said = |role: &str, content: String| ChatMsg { role: role.into(), content };
         let blocks = extract_cgrm_blocks(&comp.content);
         let tagged = comp.content.contains("<cgrm>");
-        let whole = comp.usage.completion_tokens < u64::from(COMPILER_MAX_TOKENS);
+        let whole = !comp.cut;
         let read = if tagged {
             blocks.iter().map(|b| commands::read(b, whole)).collect::<Result<Vec<_>, _>>().and_then(|w| match w.is_empty() {
                 true => Err("The <cgrm> tag is empty.".to_string()),
@@ -413,17 +469,23 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             on_event(ProgressEvent::ProcessStep(note));
             Ok(vec![commands::Written { commands, mended: false }])
         } else {
-            let reply = if comp.content.trim().is_empty() {
-                turn.process_log.push("Finished · Model returned empty content (stopped during thinking).".into());
-                "The model finished without emitting a visible answer or <cgrm> command (inspect Thinking & Process above).".to_string()
-            } else {
-                turn.process_log.push("Finished · Direct response (no <cgrm> commands emitted).".into());
-                let clean = sanitize_visible_reply(&comp.content);
-                on_event(ProgressEvent::StreamDelta(clean.clone()));
-                clean
-            };
+            let silent = only_thought(&comp, true) || sanitize_visible_reply(&comp.content).is_empty();
+            if silent && !turn.used.is_empty() {
+                // What it was asked to correct stays as it was, and what it calculated still needs its explanation.
+                if let Some(last) = conv.last_mut() {
+                    last.content.push_str("\n\n(Send no more commands. Answer my question now with the results that you already have, in its SAME language.)");
+                }
+                break;
+            }
+            if silent {
+                turn.process_log.push("The model wrote no commands and no answer".into());
+                return Ok(turn.finish(String::new(), TurnStatus::OnlyThought, &question));
+            }
+            turn.process_log.push("The model answered without writing commands".into());
+            let clean = sanitize_visible_reply(&comp.content);
+            on_event(ProgressEvent::StreamDelta(clean.clone()));
             let status = turn.used_status();
-            return Ok(turn.finish(reply, status, &question));
+            return Ok(turn.finish(clean, status, &question));
         };
         let written = match read {
             Ok(written) => written,
@@ -458,7 +520,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         let all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
 
         if all_cmds.is_empty() {
-            let s = "Model emitted <cgrm>[]</cgrm> — switching to direct answer.".to_string();
+            let s = "The model needs no more commands".to_string();
             turn.process_log.push(s.clone());
             on_event(ProgressEvent::ProcessStep(s));
             conv.push(ChatMsg {
@@ -627,22 +689,14 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     turn.process_log.push(synth_msg.clone());
     on_event(ProgressEvent::Stage("writing"));
     on_event(ProgressEvent::ProcessStep(synth_msg));
-    let final_comp = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
-        if is_r {
-            on_event(ProgressEvent::ThinkingDelta(delta.to_string()));
-        } else {
-            on_event(ProgressEvent::StreamDelta(delta.to_string()));
-        }
-    })?;
+    let final_comp = ask(cfg, &conv, EXPLANATION, None, cancel, &mut on_event)?;
     turn.add_completion(&final_comp);
 
-    let cleaned_final = sanitize_visible_reply(&final_comp.content);
-    let reply = if cleaned_final.is_empty() && !turn.used.is_empty() {
-        "The model wrote no explanation. The results of the engine are on this sheet.".to_string()
-    } else {
-        cleaned_final
+    let reply = sanitize_visible_reply(&final_comp.content);
+    let status = match turn.used_status() {
+        TurnStatus::NotUsed if reply.is_empty() => TurnStatus::OnlyThought,
+        status => status,
     };
-    let status = turn.used_status();
     Ok(turn.finish(reply, status, &question))
 }
 
@@ -675,11 +729,12 @@ pub fn explain_again<F: FnMut(ProgressEvent)>(
         json(results)
     )));
     on_event(ProgressEvent::Stage("writing"));
-    let mut done = chat_completion_stream_ex(cfg, &conv, FINAL_MAX_TOKENS, None, cancel, |delta, is_r| {
-        let delta = delta.to_string();
-        on_event(if is_r { ProgressEvent::ThinkingDelta(delta) } else { ProgressEvent::StreamDelta(delta) });
-    })?;
+    let mut done = ask(cfg, &conv, EXPLANATION, None, cancel, &mut on_event)?;
     done.content = sanitize_visible_reply(&done.content);
+    // An empty text would take the place of the explanation that is there.
+    if done.content.is_empty() {
+        return Err("The model wrote no explanation.".into());
+    }
     Ok(done)
 }
 
@@ -860,6 +915,82 @@ mod tests {
             }
         });
         (format!("http://{addr}/v1"), reqs)
+    }
+
+    /// A server whose model thinks whatever it is asked. Each answer is its thinking, its text and why it ended.
+    fn thinking_server(answers: Vec<(&'static str, &'static str, &'static str)>) -> (EndpointConfig, Arc<Mutex<Vec<Value>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let asked_c = Arc::clone(&asked);
+        thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            for mut s in listener.incoming().flatten() {
+                let (mut raw, mut piece) = (Vec::new(), [0u8; 4096]);
+                let body = loop {
+                    let n = s.read(&mut piece).unwrap_or(0);
+                    raw.extend_from_slice(&piece[..n]);
+                    let at = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|p| p + 4);
+                    if let Some(body) = at.and_then(|at| serde_json::from_slice::<Value>(&raw[at..]).ok()) {
+                        break body;
+                    }
+                    if n == 0 {
+                        break Value::Null;
+                    }
+                };
+                asked_c.lock().unwrap().push(body);
+                let (thinks, says, ends) = answers.next().unwrap_or(("", "done", "stop"));
+                let sse = format!(
+                    "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    json!({"choices": [{"delta": {"reasoning_content": thinks}}]}),
+                    json!({"choices": [{"delta": {"content": says}, "finish_reason": ends}]})
+                );
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}", sse.len());
+            }
+        });
+        (EndpointConfig { base_url: format!("http://{addr}/v1"), ..Default::default() }, asked)
+    }
+
+    fn turn_of(cfg: &EndpointConfig, prompt: &str) -> TurnOutcome {
+        let (reg, cancel) = (ModuleRegistry::default_scientific(), Arc::new(AtomicBool::new(false)));
+        run_turn(cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("a turn")
+    }
+
+    #[test]
+    fn a_model_that_runs_out_of_space_thinking_gets_a_second_chance() {
+        let commands = r#"<cgrm>[{"op":"eval","code":"6 * 7"}]</cgrm>"#;
+        let (cfg, asked) = thinking_server(vec![("First I assert, then ñ I evaluate 6 * 7.", "", "length"), ("Ok.", commands, "stop"), ("It is 42.", "42.", "stop")]);
+        let out = turn_of(&cfg, "Compute 6 * 7");
+        assert_eq!((out.status, out.reply.as_str()), (TurnStatus::CgrmUsed(vec!["sci".into()]), "42."));
+        assert!(out.thinking.contains("First I assert") && out.process_log.iter().any(|l| l == ONLY_THOUGHT));
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked[0]["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(asked[0]["max_tokens"].as_u64().unwrap() > 4096, "room for a model that thinks anyway");
+        let last = |i: usize| asked[i]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+        assert!(last(1).starts_with("Compute 6 * 7") && last(1).contains("I evaluate 6 * 7."));
+        assert!(!last(2).contains("Your notes"), "the notes are for that time only");
+    }
+
+    #[test]
+    fn a_model_that_only_thinks_is_told_as_it_is() {
+        for answers in [vec![("Let me think.", "", "length"), ("Let me think more.", "", "length")], vec![("", "I need to assert the values first", "length"), ("", "and then I need to", "length")]] {
+            let (cfg, asked) = thinking_server(answers);
+            let out = turn_of(&cfg, "Compute 6 * 7");
+            assert_eq!((out.status, out.reply.as_str()), (TurnStatus::OnlyThought, ""));
+            assert_eq!(asked.lock().unwrap().len(), 2);
+        }
+        let (cfg, _) = thinking_server(vec![("Easy.", "It is 42.", "stop")]);
+        let out = turn_of(&cfg, "Compute 6 * 7");
+        assert_eq!((out.status, out.reply.as_str()), (TurnStatus::NotUsed, "It is 42."));
+        assert_eq!(tail("añb", 2), "b");
+    }
+
+    #[test]
+    fn what_was_calculated_is_explained_when_a_correction_never_comes() {
+        let fit = r#"<cgrm>[{"op":"assert","s":"x","r":"v","o":[1,2,3,4]},{"op":"assert","s":"y","r":"v","o":[2.1,3.9,6.2,7.8]},{"op":"eval","code":"f = fit_line(x, y)"}]</cgrm>"#;
+        let (cfg, _) = thinking_server(vec![("", fit, "stop"), ("Hmm.", "", "length"), ("Hmm.", "", "length"), ("", "The slope is 1.94.", "stop")]);
+        let out = turn_of(&cfg, "Plot x = 1, 2, 3, 4; y = 2.1, 3.9, 6.2, 7.8 with its line");
+        assert_eq!((out.status, out.reply.as_str()), (TurnStatus::CgrmUsed(vec!["sci".into()]), "The slope is 1.94."));
     }
 
     #[test]

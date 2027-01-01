@@ -445,10 +445,18 @@ fn handle_client(
 
     match run_turn(&cfg, &history, &last_user_prompt, &snapshot.toggles, &registry, &stop_flag, |_| {}) {
         Ok(out) => {
+            // The other app has no sheet that says it.
+            let reply = match (&out.status, out.reply.is_empty()) {
+                (_, false) => out.reply.clone(),
+                (TurnStatus::CgrmUsed(_), true) => "The model wrote no explanation. CGRM did calculate: see x_cgrm_backpack.".into(),
+                (_, true) => "The model thought until it ran out of space, and wrote no answer.".into(),
+            };
             let (cgrm_used, ops, status_str, parse_err) = match &out.status {
                 TurnStatus::CgrmUsed(o) => (true, o.clone(), "cgrm_used", None),
                 TurnStatus::PassiveBypassed => (false, Vec::new(), "passive_bypassed", None),
                 TurnStatus::OffUnassisted => (false, Vec::new(), "off_unassisted", None),
+                TurnStatus::NotUsed => (false, Vec::new(), "not_used", None),
+                TurnStatus::OnlyThought => (false, Vec::new(), "only_thought", None),
                 TurnStatus::CompilerTruncated(e) => (false, Vec::new(), "compiler_truncated", Some(e.clone())),
             };
             let canvas_meta = if let Some(ref render) = out.canvas_render {
@@ -495,7 +503,7 @@ fn handle_client(
                 "model": cfg.model,
                 "choices": [{
                     "index": 0,
-                    "message": {"role": "assistant", "content": out.reply},
+                    "message": {"role": "assistant", "content": reply},
                     "finish_reason": "stop"
                 }],
                 "usage": {

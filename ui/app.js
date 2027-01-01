@@ -332,11 +332,14 @@ async function newSheet() {
 // ---------------------------------------------------------------- Asking
 
 function liveView() {
-  const { prompt, stage, text, off, picture } = state.live;
+  const { prompt, stage, text, thought, off, picture } = state.live;
+  const words = thought.split(/\s+/).length;
   const tail = (x) => h("p.writing", plain(x));
   return h("div.sheet.plain.live", { id: "live" }, h("header", h("h1", { className: prompt.length > 140 ? "long" : "" }, prompt)),
     h("div.col",
       h("p.stage", { role: "status" }, known(`stage_${stage}`) ? t(`stage_${stage}`) : t("stage_asking")),
+      // Commands are short: more than this is a model that thinks, and the person sees that it goes on.
+      words > 80 && !text ? h("p.note", t("thinkingNow", words)) : null,
       picture ? h("div.picture", h("img", { src: picture, alt: "" })) : null,
       off ? h("div.pair", h("div", h("h2", t("withoutCgrm")), tail(off)), h("div", h("h2", t("withCgrm")), tail(text))) : text ? tail(text) : null));
 }
@@ -356,7 +359,7 @@ function drawLive() {
 
 async function run({ session: id, prompt, asked = false }, send) {
   if (state.live) return;
-  state.live = { session: id, prompt, asked, stage: "asking", text: "", off: "", picture: null };
+  state.live = { session: id, prompt, asked, stage: "asking", text: "", thought: "", off: "", picture: null };
   drawBusy();
   await drawSheet();
   try {
@@ -476,6 +479,7 @@ async function listen() {
   const set = (change) => (Object.assign(state.live, change), drawLive());
   await Promise.all([
     on("turn:stage", ({ key }) => set({ stage: key })),
+    on("turn:thinking", ({ text }) => set({ thought: state.live.thought + text })),
     on("turn:delta", ({ text }) => set({ text: state.live.text + text })),
     on("turn:compare_delta", ({ is_on, text }) => set(is_on ? { text: state.live.text + text } : { off: state.live.off + text })),
     on("turn:live_picture", ({ data_url }) => set({ picture: data_url })),

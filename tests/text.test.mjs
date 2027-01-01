@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { engineText, modelError, setLanguage } from "../ui/i18n.js";
+import { engineText, modelError, setLanguage, stepText } from "../ui/i18n.js";
 import { blocks, inline, markNumbers, orderModels, plain, quantity, readNumber, resultLines, unitText } from "../ui/text.js";
 
 const sources = (text) => inline(text).filter((t) => t.number).map((t) => [t.number, t.source]);
@@ -127,4 +127,31 @@ test("what a server answers is told in plain words", () => {
   setLanguage("en");
   assert.match(modelError(jan), /isn't running/);
   assert.equal(modelError("The comparison stopped."), "The comparison stopped.");
+});
+
+test("the steps of a sheet are told in Spanish", () => {
+  setLanguage("es");
+  const steps = {
+    "Backpacks for this question: sci, canvas": "Mochilas para esta pregunta: cálculo, gráficas y dibujos",
+    "Round 1 of 3: the model writes its commands": "Ronda 1 de 3: el modelo escribe sus órdenes",
+    "Finished · Direct response (no <cgrm> commands emitted).": "El modelo no escribió ninguna orden",
+    'No command made the plot, with "op":"figure", so Lab asks the model for it': "Faltaba la gráfica, así que Lab se lo pidió al modelo",
+    "No command made the 3D solid, so Lab asks the model for it": "Faltaba la pieza, así que Lab se lo pidió al modelo",
+    "CGRM logic answered: follows": "CGRM contestó en lógica: Se deduce",
+    "CGRM solid answered: solid": null,
+    "3 of 4 numbers in the answer come from the engine or the conversation. Not found: 1.0 %.": "3 de 4 números de la respuesta salen del motor o de la conversación. No encontrados: 1.0 %.",
+  };
+  for (const [step, words] of Object.entries(steps)) if (words) assert.equal(stepText(step), words);
+  // Every step that Lab writes, as it is in the source
+  const source = ["orchestrator", "check"].map((f) => readFileSync(new URL(`../src/${f}.rs`, import.meta.url), "utf8").split("#[cfg(test)]\nmod tests")[0]).join("\n");
+  const starts = ["Backpacks for", "Round {", "The model ", "CGRM is off", "The question needs", "The commands could not", "Lab mended", "Lab doubts", "No command made", "The engine refused", "CGRM-Canvas drew", "CGRM-Sci calc", "CGRM {id}", "CGRM read"];
+  const code = source.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+  const written = [...code.matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((m) => m[1].replaceAll('\\"', '"')).filter((x) => starts.some((s) => x.startsWith(s)) && !["The model wrote no explanation.", "The model wrote this command again."].includes(x));
+  assert.ok(written.length >= 17, `${written.length} steps`);
+  for (const step of written) {
+    const real = step.replace("{kind} in", "figure in").replace(/\{[^}]*\}/g, "3");
+    assert.notEqual(stepText(real), real, real);
+  }
+  setLanguage("en");
+  assert.equal(stepText("CGRM logic answered: follows"), "CGRM logic answered: follows");
 });

@@ -92,6 +92,8 @@ const WORDS = {
   stage_checking: ["Checking the logic", "Comprobando la lógica"],
   stage_making: ["Making it and measuring it", "Haciéndolo y midiéndolo"],
   stage_reading: ["CGRM is reading the picture", "CGRM lee la imagen"],
+  stage_again: ["The model ran out of space thinking. Asking again with its notes", "El modelo se quedó sin espacio pensando. Le pregunto otra vez con sus notas"],
+  thinkingNow: ["It has thought {0} words so far", "Lleva {0} palabras pensadas"],
   stage_drawing: ["Drawing", "Dibujando"],
   stage_writing: ["The model is writing the explanation", "El modelo escribe la explicación"],
 
@@ -104,6 +106,10 @@ const WORDS = {
   triedNotProved: ["Trying cases finds mistakes. It proves nothing about the others.", "Probar casos encuentra fallos. No demuestra nada de los demás."],
   valuesCount: ["{0} values", "{0} valores"],
   noExplanation: ["The model wrote no explanation.", "El modelo no escribió ninguna explicación."],
+  noAnswer: [
+    "The model spent all its space on thinking, and wrote no answer. Ask again, or turn its reasoning off in the program where you have it.",
+    "El modelo gastó todo su espacio en pensar y no llegó a contestar. Pregunta otra vez, o apaga su razonamiento en el programa donde lo tienes.",
+  ],
   calculations: ["Calculations", "Cálculos"],
   yourCalculations: ["Your calculations", "Tus cálculos"],
   plot: ["Plot", "Gráfica"],
@@ -127,6 +133,11 @@ const WORDS = {
   inName: ["{0}, in {1}", "{0}, en {1}"],
   copy: ["Copy", "Copiar"],
   copied: ["Copied", "Copiado"],
+  copyAnswer: ["Copy the answer", "Copiar la respuesta"],
+  copyThinking: ["Copy the reasoning", "Copiar el razonamiento"],
+  copyCommands: ["Copy the commands", "Copiar las órdenes"],
+  copySheet: ["Copy the sheet", "Copiar la hoja"],
+  copyFailed: ["It couldn't be copied. Select the text and press Ctrl+C.", "No se pudo copiar. Selecciona el texto y pulsa Ctrl+C."],
   rowLabel: ["{0}, row {1}", "{0}, fila {1}"],
 
   checkAll: ["All {0} numbers match CGRM or your question.", "Los {0} números coinciden con CGRM o con tu pregunta."],
@@ -138,6 +149,7 @@ const WORDS = {
   checkNone: ["There are no numbers to compare.", "No hay números que comparar."],
   checkAssumed: ["The model gave CGRM these values, and they are not in your question: {0}.", "El modelo le dio a CGRM estos valores, que no están en tu pregunta: {0}."],
   checkReasoning: ["The reasoning is the model's, and CGRM doesn't check it.", "El razonamiento es del modelo y CGRM no lo comprueba."],
+  writeIt: ["Ask the model to explain it", "Pedir al modelo que lo explique"],
   rewrite: ["Ask the model to rewrite it", "Pedir al modelo que la reescriba"],
   source_engine: ["Calculated by CGRM", "Calculado por CGRM"],
   source_question: ["From your question", "De tu pregunta"],
@@ -158,6 +170,8 @@ const WORDS = {
   askAgain: ["Ask again", "Preguntar otra vez"],
   status_off: ["CGRM was off for this question.", "CGRM estaba apagado en esta pregunta."],
   status_none: ["The question needed no backpack, so the model answered alone.", "La pregunta no necesitó ninguna mochila, así que el modelo contestó solo."],
+  status_unused: ["The model answered without the backpacks, so CGRM calculated nothing.", "El modelo contestó sin usar las mochilas, así que CGRM no calculó nada."],
+  status_thought: ["CGRM calculated nothing, because the model didn't ask for it.", "CGRM no calculó nada, porque el modelo no llegó a pedírselo."],
   status_cut: ["The commands of the model could not be read, so CGRM calculated nothing.", "No se pudieron leer las órdenes del modelo, así que CGRM no calculó nada."],
 
   // Backpacks: verdicts and the parts of a command
@@ -481,6 +495,7 @@ const lower = (text) => text[0].toLowerCase() + text.slice(1);
 /** What a model or its server answered, as something that the person can act on. */
 export function modelError(text) {
   if (text === "No model is chosen.") return t("chooseFirst");
+  if (text === "The model wrote no explanation.") return t("noExplanation");
   const lost = text.match(/^Network error calling (\S+?): (.*)$/s);
   if (lost) return /timed? ?out/i.test(lost[2]) ? t("e_slow") : t("e_nothing", server(lost[1]));
   if (/^Stream read error/.test(text)) return t("e_cut");
@@ -504,8 +519,45 @@ export function modelError(text) {
 }
 const server = (url) => url.replace(/^https?:\/\//, "").replace(/\/.*$/, "");
 
+const PACKS = { sci: "cálculo", canvas: "gráficas y dibujos", logic: "lógica", audio: "sonido", solid: "piezas en 3D", picture: "imagen" };
+const packName = (id) => PACKS[id] ?? id;
+
+/** The steps of "How it was made", which are saved in English. */
+const STEPS = [
+  [/^Backpacks for this question: (.+)$/, (_, ids) => `Mochilas para esta pregunta: ${ids.split(", ").map(packName).join(", ")}`],
+  [/^Round (\d+) of (\d+): the model writes its commands$/, "Ronda {1} de {2}: el modelo escribe sus órdenes"],
+  [/^The model ran out of space while it was thinking.+$/, "El modelo se quedó sin espacio mientras pensaba, así que Lab le preguntó otra vez con sus notas"],
+  [/^The model wrote no commands and no answer$|^Finished · Model returned empty.+$/, "El modelo no escribió órdenes ni respuesta"],
+  [/^The model answered without writing commands$|^Finished · Direct response.+$/, "El modelo no escribió ninguna orden"],
+  [/^The model wrote its commands without the <cgrm> tags$/, "El modelo escribió sus órdenes sin las marcas <cgrm>"],
+  [/^The model needs no more commands$|^Model emitted .+$/, "El modelo no necesita más órdenes"],
+  [/^The model writes the explanation$/, "El modelo escribe la explicación"],
+  [/^The model answers with what CGRM read in the picture$/, "El modelo contesta con lo que CGRM leyó en la imagen"],
+  [/^CGRM is off, so the model answers alone$/, "CGRM está apagado, así que el modelo contesta solo"],
+  [/^The question needs no backpack, so the model answers alone$/, "La pregunta no necesita ninguna mochila, así que el modelo contesta solo"],
+  [/^The commands could not be read: The commands were cut.+$/, "Las órdenes se cortaron porque eran demasiado largas"],
+  [/^The commands could not be read: .+$/s, "No se pudieron leer las órdenes, porque no estaban bien escritas"],
+  [/^Lab mended the brackets or quotes.+$/, "Lab arregló paréntesis o comillas que faltaban en las órdenes"],
+  [/^The engine refused a command in round (\d+).+$/, "El motor rechazó una orden en la ronda {1}, así que el modelo la corrige"],
+  [/^Lab doubts a command and asks the model again: .+$/s, "Lab dudó de una orden y le preguntó otra vez al modelo"],
+  [/^No command made the (\S+).*, so Lab asks the model for it$/, (_, thing) =>
+    `Faltaba ${{ plot: "la gráfica", drawing: "el dibujo", sound: "el sonido", "3D": "la pieza" }[thing.replace(",", "")] ?? thing}, así que Lab se lo pidió al modelo`],
+  [/^CGRM-Canvas drew the (canvas|figure) in ([\d.]+) ms$/, (_, kind, ms) => `CGRM hizo ${kind === "figure" ? "la gráfica" : "el dibujo"} en ${ms} ms`],
+  [/^CGRM-Sci calculated a .+ result$/, "CGRM calculó un resultado"],
+  [/^CGRM read the (\S+): (.+)$/s, (_, id, means) => `CGRM leyó la ${packName(id)}: ${engineText(means)}`],
+  [/^CGRM (\S+) answered: (.+)$/s, (_, id, said) => (known(`v_${said}`) ? `CGRM contestó en ${packName(id)}: ${t(`v_${said}`)}` : `CGRM contestó en ${packName(id)}`)],
+  [/^The answer has no numbers to compare with the engine\.$/, "La respuesta no tiene números que comparar con el motor."],
+  [/^(\d+) of (\d+) numbers in the answer come from the engine or the conversation\.$/, "{1} de {2} números de la respuesta salen del motor o de la conversación."],
+  [/^(\d+) of (\d+) numbers in the answer come from the engine or the conversation\. Not found: (.+)\.$/s, "{1} de {2} números de la respuesta salen del motor o de la conversación. No encontrados: {3}."],
+];
+export const stepText = (text) => (index === 1 ? translate(STEPS, text) : text);
+
 export function engineText(text) {
-  const found = index === 1 && ENGINE.map(([pattern, words]) => [text.match(pattern), words]).find(([m]) => m);
+  return index === 1 ? translate(ENGINE, text) : text;
+}
+
+function translate(list, text) {
+  const found = list.map(([pattern, words]) => [text.match(pattern), words]).find(([m]) => m);
   if (!found) return text;
   const [m, words] = found;
   return typeof words === "function" ? words(...m) : words.replace(/\{(\d)\}/g, (_, i) => m[i]);
