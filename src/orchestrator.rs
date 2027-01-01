@@ -637,14 +637,23 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             role: "assistant".into(),
             content: comp.content,
         });
+        doubt = turn.trace.last().and_then(|step| {
+            if !had_error && step.commands.iter().all(|c| c["op"] == "assert") {
+                return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
+            }
+            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text)
+        });
         if had_error && round < MAX_TOOL_ROUNDS {
             let retry_msg = format!("The engine refused a command in round {round}, so the model corrects it");
             turn.process_log.push(retry_msg.clone());
             on_event(ProgressEvent::ProcessStep(retry_msg));
+            // A wrong formula that the engine accepts goes in the same message, or the model would only mend the rest.
+            let also = doubt.as_ref().map_or(String::new(), |why| format!(" Besides, {why}"));
+            doubted = doubt.clone().or(doubted);
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nOne or more commands returned ok=false.{} Emit a corrected <cgrm>[...]</cgrm> JSON array with all the commands, and STOP.",
+                    "<res>{res_json}</res>\nOne or more commands returned ok=false.{}{also} Emit a corrected <cgrm>[...]</cgrm> JSON array with all the commands, and STOP.",
                     if same_mistake { " These are the SAME commands as before, and they fail in the same way: change what \"error\" says." } else { "" }
                 ),
             });
@@ -656,17 +665,12 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             conv.push(ChatMsg {
                 role: "user".into(),
                 content: format!(
-                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). In the SAME language as my question, say in plain words what CGRM could not do and why. Do NOT invent the missing results, and do NOT emit tags or commands."
+                    "<res>{res_json}</res>\nThe last round returned an error (ok=false). In the SAME language as my question, say in plain words what CGRM could not do and why. Do NOT invent the missing results, and do NOT emit tags or commands.{}",
+                    still_doubtful(doubt.as_deref())
                 ),
             });
             break;
         }
-        doubt = turn.trace.last().and_then(|step| {
-            if step.commands.iter().all(|c| c["op"] == "assert") {
-                return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
-            }
-            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text)
-        });
         if let Some(why) = doubt.clone().filter(|_| doubt != doubted && round < MAX_TOOL_ROUNDS) {
             doubted = Some(why.clone());
             let note = format!("Lab doubts a command and asks the model again: {why}");
@@ -1120,6 +1124,21 @@ mod tests {
         // A model that insists leaves the doubt on the sheet.
         let (_, doubts) = ask("<cgrm>[]</cgrm>".into());
         assert_eq!(doubts, [(3, "doubt_pendulum")]);
+    }
+
+    #[test]
+    fn a_wrong_formula_is_told_along_with_an_error() {
+        let commands = |g: &str| format!(r#"<cgrm>[{{"op":"assert","s":"L","r":"v","o":[0.4,0.7,1.0],"unit":"m"}},{{"op":"assert","s":"T","r":"v","o":[1.27,1.68,2.01],"unit":"s"}},{{"op":"eval","code":"T2 = T**2; f = fit_line(L, T2)"}},{{"op":"eval","code":"{g}"}},{{"op":"figure","code":"plot(L, T2, f); show(g in m/s^2)"}}]</cgrm>"#);
+        let (base, reqs) = spawn_scripted_server(vec![(false, commands("g = 4*pi**2*f_slope"), 60, 40), (false, commands("g = 4*pi**2/f_slope"), 90, 40), (true, "Done.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "A pendulum: L = 0.4, 0.7, 1.0 m and T = 1.27, 1.68, 2.01 s. Fit a line to T**2 against L, find g and plot it.";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+        let second = reqs.lock().unwrap()[1].clone();
+        assert!(second.contains("returned ok=false. Besides, g is an acceleration"), "{second}");
+        assert_eq!(out.trace[0].results[3]["code"], "REPLACED");
+        assert!(out.figure.is_some() && out.reply == "Done.");
     }
 
     #[test]
