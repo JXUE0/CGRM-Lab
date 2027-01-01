@@ -517,7 +517,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             turn.process_log.push(note.clone());
             on_event(ProgressEvent::ProcessStep(note));
         }
-        let all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
+        let mut all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
 
         if all_cmds.is_empty() {
             let s = "The model needs no more commands".to_string();
@@ -548,7 +548,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         let mut had_error = false;
         let mut round_canvas_ms = 0.0;
         turn.ctx.start_round();
-        for cmd in &all_cmds {
+        let solids = all_cmds.iter().filter(|c| c["op"] == "solid").count();
+        let asked_for = all_cmds.clone();
+        for cmd in &mut all_cmds {
             let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
             let owner = registry.owner(op_name).filter(|id| active_ids.contains(id));
             on_event(ProgressEvent::Stage(match owner {
@@ -559,6 +561,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             }));
             let t_cmd = Instant::now();
             let mut res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
+            let better = res.as_object_mut().and_then(|r| r.remove("written"));
             let ok = res["ok"].as_bool().unwrap_or(false);
             let kind = res.get("kind").and_then(|k| k.as_str()).unwrap_or("");
             if !ok {
@@ -595,16 +598,22 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 turn.process_log.push(msg.clone());
                 on_event(ProgressEvent::ProcessStep(msg));
             }
-            if ok && op_name == "solid" && cmd.get("parts").is_none() && all_cmds.iter().filter(|c| c["op"] == "solid").count() > 1 {
+            if ok && op_name == "solid" && cmd.get("parts").is_none() && solids > 1 {
                 res["note"] = json!("Built apart from the other solids, so whether they fit or collide was NOT checked. For that, send one command with \"parts\".");
+            }
+            if let Some(code) = better {
+                let note = "Lab mended a formula that the engine refused".to_string();
+                turn.process_log.push(note.clone());
+                on_event(ProgressEvent::ProcessStep(note));
+                cmd["code"] = code;
             }
             step_results.push(res);
         }
         let step_ms = t_exec.elapsed().as_secs_f64() * 1000.0;
         turn.kernel_ms += (step_ms - round_canvas_ms).max(0.0);
         let res_json = for_the_model(&step_results);
-        let same_mistake = had_error && all_cmds == failed;
-        failed = all_cmds.clone();
+        let same_mistake = had_error && asked_for == failed;
+        failed = asked_for;
         turn.trace.push(TraceStep {
             round,
             raw_block: blocks.join("\n"),

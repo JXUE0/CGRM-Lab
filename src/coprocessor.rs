@@ -252,6 +252,11 @@ const PLOT_DATA: (&str, &str) = (
     "Draw these points with their best line: t = 0, 1, 2, 3 s and h = 5.1, 7, 8.8, 11.2 cm.",
     r#"[{"op":"assert","s":"t","r":"v","o":[0,1,2,3],"unit":"s"},{"op":"assert","s":"h","r":"v","o":[5.1,7,8.8,11.2],"unit":"cm"},{"op":"eval","code":"f = fit_line(t, h)"},{"op":"figure","code":"title(\"Height\"); plot(t, h, f); show(f_slope)"}]"#,
 );
+/// For a line through a power of the data, which is how a law becomes a line.
+const PLOT_LAW: (&str, &str) = (
+    "x = 1, 2, 3, 4 m and v = 4.4, 6.3, 7.6, 8.9 m/s, each +/- 0.1 m/s. Fit a line to v**2 against x, find the acceleration a, and plot it with its residuals.",
+    r#"[{"op":"assert","s":"x","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"v","r":"v","o":[4.4,6.3,7.6,8.9],"unit":"m/s","err":0.1},{"op":"eval","code":"v2 = v**2; f = fit_line(x, v2)"},{"op":"eval","code":"a = f_slope/2"},{"op":"figure","code":"title(\"Speed and distance\"); plot(x, v2, f); residuals(f); show(a)"}]"#,
+);
 const PLOT_CURVE: (&str, &str) = (
     "Plot y = 3 sin(2x) for x from 0 to 5.",
     r#"[{"op":"figure","code":"title(\"A sine\"); curve(3*sin(2*x), x, 0, 5)"}]"#,
@@ -341,7 +346,9 @@ impl ModuleRegistry {
         let plots = active_ids.contains(&"sci") && active_ids.contains(&"canvas") && asks_for_plot(prompt);
         if plots {
             specs.push(format!("[Data plots and curves: use this and not canvas]\n{}", cgrm_figure::GUIDE.trim()));
-            examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", PLOT_DATA.0, PLOT_DATA.1));
+            let power = ["**2", "^2", "²", "square", "cuadrado"].iter().any(|w| prompt.to_lowercase().contains(w));
+            let shown = if power && data { PLOT_LAW } else { PLOT_DATA };
+            examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", shown.0, shown.1));
             examples.push(format!("Question: {}\n<cgrm>{}</cgrm>", PLOT_CURVE.0, PLOT_CURVE.1));
         } else if active_ids.contains(&"sci") && !brief {
             examples.push(format!("Example (math): <cgrm>{EXAMPLE}</cgrm>"));
@@ -473,7 +480,7 @@ mod tests {
     fn the_plots_of_the_prompt_are_drawn() {
         let reg = ModuleRegistry::default_scientific();
         let mixed_up = PLOT_CURVE.1.replace("\"figure\"", "\"canvas\"");
-        for (question, commands) in [PLOT_DATA, PLOT_CURVE, ("the wrong operation", mixed_up.as_str())] {
+        for (question, commands) in [PLOT_DATA, PLOT_LAW, PLOT_CURVE, ("the wrong operation", mixed_up.as_str())] {
             let mut ctx = TurnContext::new();
             for c in serde_json::from_str::<Vec<Value>>(commands).unwrap() {
                 let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);

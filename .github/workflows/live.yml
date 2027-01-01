@@ -18,11 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 9B that obeys, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,entails-es,mean" }
-          - { name: 4B that always thinks, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", deaf: "1", cap: "99999", only: "pendulum-es,entails-es" }
-          - { name: 9B that always thinks and stops at 2048, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es" }
-          - { name: 4B that always thinks and stops at 2048, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es,entails-es,mean" }
-          - { name: Qwen3 4B that obeys, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,entails-es,mean" }
+          - { name: 9B that obeys again, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,mean,points-es,n-gauss-es" }
+          - { name: 9B that always thinks and stops at 2048 again, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es" }
+          - { name: Qwen3 4B that obeys again, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,mean,points-es,n-gauss-es" }
+          - { name: Coder 7B, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,mean,points-es,n-gauss-es" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

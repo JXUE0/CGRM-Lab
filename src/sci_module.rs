@@ -16,6 +16,8 @@ Declare each quantity of the question with assert, then write one eval with its 
 - Write the calculation even when the units do not match. CGRM refuses it with the reason.\n\
 - A name has letters, digits and _, so write T_half and not t1/2. Powers are **, and ^ is the bitwise xor.";
 
+const LISTS: &str = "- A formula takes a whole list, as in y2 = y**2. There are no loops.";
+
 /// Small models copy examples more than they follow rules, so each one shows a rule at work.
 pub const WORKED: &[(&str, &str)] = &[
     (
@@ -58,6 +60,63 @@ fn asks_about_a_measure(prompt: &str) -> bool {
     })
 }
 
+/// A list as Python writes it, `[x*x for x in T]`, as the engine does: `(T*T)`, which takes the whole list at once.
+fn whole_lists(code: &str) -> String {
+    let mut out = code.to_string();
+    for _ in 0..4 {
+        let found = out.match_indices('[').find_map(|(open, _)| {
+            let close = open + out[open..].find(']')?;
+            let (formula, rest) = out[open + 1..close].split_once(" for ")?;
+            let (name, list) = rest.split_once(" in ")?;
+            let is_name = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+            let (name, list) = (name.trim(), list.trim());
+            (is_name(name) && is_name(list)).then(|| (open, close, format!("({})", rename(formula.trim(), name, list))))
+        });
+        let Some((open, close, formula)) = found else { break };
+        out.replace_range(open..=close, &formula);
+    }
+    out
+}
+
+fn rename(formula: &str, from: &str, to: &str) -> String {
+    let in_name = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut out, mut word) = (String::new(), String::new());
+    for c in formula.chars().map(Some).chain([None]) {
+        if let Some(c) = c.filter(|c| in_name(*c)) {
+            word.push(c);
+            continue;
+        }
+        out.push_str(if word == from { to } else { &word });
+        word.clear();
+        out.extend(c);
+    }
+    out
+}
+
+/// `mean(m), stdev(m)` as two statements.
+fn split_at_commas(code: &str) -> String {
+    let mut depth = 0i32;
+    code.chars()
+        .map(|c| {
+            depth += i32::from(matches!(c, '(' | '[')) - i32::from(matches!(c, ')' | ']'));
+            if c == ',' && depth == 0 { ';' } else { c }
+        })
+        .collect()
+}
+
+/// A formula that the engine refused, as it surely was meant.
+fn mended(code: &str, error: &str) -> Option<String> {
+    let mut better = whole_lists(code);
+    // Real numbers have no bits, so here the sign can only be a power.
+    if error.contains("bit_xor") {
+        better = better.replace('^', "**");
+    }
+    if error.contains("got ','") {
+        better = split_at_commas(&better);
+    }
+    (better != code).then_some(better)
+}
+
 pub struct CgrmSciModule;
 
 impl CgrmSciModule {
@@ -87,7 +146,7 @@ impl Coprocessor for CgrmSciModule {
     /// The engine's own words, so a function that it adds is known here without a change.
     fn system_spec(&self, prompt: &str) -> String {
         if needs_data_tools(prompt) {
-            format!("{COMMANDS}\n{DATA_COMMANDS}\n{RULES}")
+            format!("{COMMANDS}\n{DATA_COMMANDS}\n{RULES}\n{LISTS}")
         } else {
             format!("{COMMANDS}\n{RULES}")
         }
@@ -110,6 +169,25 @@ impl Coprocessor for CgrmSciModule {
             return None;
         }
         let mut res = ctx.engine.execute_json(&cmd.to_string());
+        let mut cmd = std::borrow::Cow::Borrowed(cmd);
+        // One slip can hide another.
+        for _ in 0..3 {
+            let better = match (res["ok"] == false, cmd["code"].as_str(), res["error"].as_str()) {
+                (true, Some(code), Some(error)) => mended(code, error),
+                _ => None,
+            };
+            let Some(code) = better else { break };
+            cmd.to_mut()["code"] = json!(code);
+            res = ctx.engine.execute_json(&cmd.to_string());
+            if res["ok"] == true {
+                // The sheet shows and repeats what was calculated, not what was refused.
+                res["written"] = json!(code);
+            }
+        }
+        // Small models calculate the uncertainty by hand from a name that the fit doesn't have.
+        if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("_err") && e.contains("is not defined")) {
+            res["hint"] = json!("CGRM adds the uncertainty to every result by itself, and to what you calculate with it: leave this command out, and what uses its name.");
+        }
         // The engine names the bitwise operation, and a model that meant a power doesn't see why.
         if res["ok"] == false && cmd["code"].as_str().is_some_and(|c| c.contains('^')) {
             res["hint"] = json!("A power is **, as in d**2. Here ^ is the bitwise xor.");
@@ -117,7 +195,7 @@ impl Coprocessor for CgrmSciModule {
         if res["ok"].as_bool().unwrap_or(false) {
             // What a figure needs to repeat the calculation.
             if matches!(op, "assert" | "eval") {
-                ctx.commands.push(cmd.clone());
+                ctx.commands.push(cmd.clone().into_owned());
             }
             if op == "assert" {
                 if let (Some(s), Some(val)) = (
@@ -173,11 +251,26 @@ mod tests {
     }
 
     #[test]
-    fn a_power_written_as_xor_gets_a_hint() {
+    fn what_can_only_mean_one_thing_is_mended() {
         let mut ctx = TurnContext::new();
-        CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "assert", "s": "d", "r": "v", "o": 20, "unit": "mm"}));
-        let r = CgrmSciModule.execute_cmd(&mut ctx, &json!({"op": "eval", "code": "pi*d^2/4"})).unwrap();
-        assert!(r["ok"] == false && r["hint"].as_str().unwrap().contains("d**2"), "{r}");
+        let mut run = |c: Value| CgrmSciModule.execute_cmd(&mut ctx, &c).unwrap();
+        run(json!({"op": "assert", "s": "d", "r": "v", "o": 20, "unit": "mm"}));
+        run(json!({"op": "assert", "s": "L", "r": "v", "o": [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0], "unit": "m"}));
+        run(json!({"op": "assert", "s": "T", "r": "v", "o": [1.20, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97], "unit": "s", "err": 0.01}));
+        let area = run(json!({"op": "eval", "code": "pi*d^2/4"}));
+        assert_eq!((area["ok"].as_bool(), area["written"].as_str()), (Some(true), Some("pi*d**2/4")), "{area}");
+        let both = run(json!({"op": "eval", "code": "mean(T), stdev(T)"}));
+        assert_eq!((both["ok"].as_bool(), both["written"].as_str()), (Some(true), Some("mean(T); stdev(T)")), "{both}");
+
+        // What Qwen3.5 9B wrote for the first example of the window
+        assert_eq!(run(json!({"op": "eval", "code": "T2 = [x*x for x in T]"}))["written"], "T2 = (T*T)");
+        assert_eq!(run(json!({"op": "eval", "code": "f = fit_line(L, T2)"}))["ok"], true);
+        let g = run(json!({"op": "eval", "code": "g_calc = 4*pi**2 / f_slope"}));
+        assert!((g["value"].as_f64().unwrap() - 9.79).abs() < 0.1 && g["err_rss"].as_f64().unwrap() > 0.0, "{g}");
+        let by_hand = run(json!({"op": "eval", "code": "g_err = (4*pi**2 / f_slope**2) * f_err"}));
+        assert!(by_hand["ok"] == false && by_hand["hint"].as_str().unwrap().contains("by itself"), "{by_hand}");
+        assert_eq!(whole_lists("a = [max_x + x*2 for x in T] + [1, 2]"), "a = (max_x + T*2) + [1, 2]");
+        assert_eq!(mended("x + 1", "Variable 'x' is not defined."), None);
     }
 
     #[test]

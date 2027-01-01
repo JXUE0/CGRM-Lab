@@ -538,6 +538,7 @@ const STEPS = [
   [/^The commands could not be read: The commands were cut.+$/, "Las órdenes se cortaron porque eran demasiado largas"],
   [/^The commands could not be read: .+$/s, "No se pudieron leer las órdenes, porque no estaban bien escritas"],
   [/^Lab mended the brackets or quotes.+$/, "Lab arregló paréntesis o comillas que faltaban en las órdenes"],
+  [/^Lab mended a formula.+$/, "Lab arregló una fórmula que el motor rechazó"],
   [/^The engine refused a command in round (\d+).+$/, "El motor rechazó una orden en la ronda {1}, así que el modelo la corrige"],
   [/^Lab doubts a command and asks the model again: .+$/s, "Lab dudó de una orden y le preguntó otra vez al modelo"],
   [/^No command made the (\S+).*, so Lab asks the model for it$/, (_, thing) =>
