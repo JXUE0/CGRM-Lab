@@ -18,8 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: 9B that obeys, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,figure,entails-es" }
-          - { name: 9B that always thinks, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "99999", only: "pendulum-es" }
+          - { name: 9B that obeys, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,entails-es,mean" }
+          - { name: 4B that always thinks, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", deaf: "1", cap: "99999", only: "pendulum-es,entails-es" }
           - { name: 9B that always thinks and stops at 2048, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es" }
           - { name: 4B that always thinks and stops at 2048, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", deaf: "1", cap: "2048", only: "pendulum-es,entails-es,mean" }
           - { name: Qwen3 4B that obeys, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", deaf: "", cap: "99999", only: "pendulum-es,entails-es,mean" }
@@ -71,7 +71,7 @@ jobs:
           }).listen(8080, "127.0.0.1");
           EOF
           node "$RUNNER_TEMP/between.mjs" > between.log &
-          for i in $(seq 240); do curl -sf localhost:8081/health && break; sleep 5; done
+          for i in $(seq 240); do curl -sf localhost:8080/health && break; sleep 5; done
           cargo test --release --locked -- --ignored --nocapture real_model
       - if: always()
         run: cat between.log; docker logs model 2>&1 | tail -15

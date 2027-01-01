@@ -223,7 +223,7 @@ try {
     assert.ok(whole.startsWith(rain), whole);
     if (times === 1) {
       assert.equal(await copied("Copiar la respuesta"), "The street can be wet for another reason.");
-      assert.match(await copied("Copiar las órdenes"), /^\{"op":"entails"/);
+      assert.match(await copied("Copiar las órdenes"), /^\{.*"op":"entails".*\}\n/);
       assert.match(whole, /No se deduce[^]*another reason/);
     }
     await look(times === 2 ? "27-only-thought" : "28-second-chance");

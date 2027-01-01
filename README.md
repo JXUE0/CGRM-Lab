@@ -34,6 +34,7 @@ You need Windows 10 or 11, and about 8 GB of memory for the model. With no model
 
 - **No model answers.** Open the program that runs it, such as Ollama, and start its server there. Lab looks again by itself. For a server with another address or a key, use **Settings**.
 - **A model is in the list and doesn't answer.** Some programs list models that are not running, or that are in the cloud. Start yours in that program, or press another one.
+- **The model thinks for minutes.** Lab asks it to go straight to the answer, and some programs ignore that. Turn its reasoning off in the program where you have it, if it lets you.
 - **The model forgets the start of a long sheet.** Ollama keeps 4,096 tokens on most computers. Raise **Context length** in the settings of Ollama, or start a new sheet.
 - **You opened it from inside a ZIP.** It works, and your sheets are kept, but that folder gets deleted. Lab offers to save the program in another place.
 - **Another app has to use CGRM.** In **Settings**, start the address for other apps, and put it where that app asks for an OpenAI address.
