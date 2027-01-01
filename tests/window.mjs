@@ -309,7 +309,7 @@ try {
   // One gravity on the sheet, and not the constant too
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
-  await type("#question", "I timed three strings of 0.4, 0.7 and 1 m: T = 1.27, 1.68, 2.01 s, each +/- 0.01 s. Fit T**2 against L and find g.");
+  await type("#question", "I timed three strings of 0.4, 0.7 and 1 m: T = 1.27, 1.68, 2.01 s, each +/- 0.01 s. Fit T**2 against L, find g and plot the line.");
   await click("#ask", "Ask");
   await answered("the named gravity");
   await until("its plot", "document.querySelector('.picture img')?.naturalWidth > 0");
