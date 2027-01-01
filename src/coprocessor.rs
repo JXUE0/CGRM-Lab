@@ -291,7 +291,8 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
         }
         return drawn;
     }
-    let mut refused = first;
+    // With only the figure in the round, its own error would say that the data don't exist.
+    let mut refused = if ctx.round_start == ctx.commands.len() { last.clone() } else { first };
     // Small models then ask for the unit that came out, and keep the formula that is wrong.
     if refused["hint"].is_null() && refused["error"].as_str().is_some_and(|e| e.contains("which can't be shown in")) {
         refused["hint"] = json!("If the unit you asked for is the right one, the formula of that result is wrong. If it uses a fit, the slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, and solve what multiplies x for the result. Send the corrected eval before the figure.");
@@ -619,6 +620,8 @@ mod tests {
         let drawn = run(&mut ctx, plot.clone());
         assert_eq!((drawn["ok"].as_bool(), drawn["kind"].as_str()), (Some(true), Some("figure")), "{drawn}");
         assert!(drawn.get("svg").is_none());
+        let missing = run(&mut ctx, json!({"op":"figure","code":"plot(x, y, f); curve(c*x, x, 0, 4)"}));
+        assert!(missing["error"].as_str().unwrap().contains("'c'"), "x is there, and c is what nobody gave: {missing}");
         ctx.start_round();
         for c in [&x, &y, &fit, &plot] {
             assert_eq!(run(&mut ctx, c.clone())["ok"], true);
