@@ -196,9 +196,34 @@ impl Coprocessor for CgrmCanvasModule {
     }
 }
 
+/// A figure refuses a number in its words, because nobody calculated it. The 2 of "T^2 (s^2)" is part of a name: T² (s²).
+fn powers_in_words(code: &str) -> String {
+    const SMALL: [char; 10] = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
+    let (mut out, mut in_words) = (String::with_capacity(code.len()), false);
+    let mut rest = code;
+    while let Some(c) = rest.chars().next() {
+        in_words ^= c == '"';
+        let power = rest.strip_prefix("**").or(rest.strip_prefix('^')).filter(|_| in_words && out.ends_with(char::is_alphabetic));
+        let digit = power.and_then(|p| p.chars().next()?.to_digit(10)).filter(|_| !power.is_some_and(|p| p[1..].starts_with(|c: char| c.is_ascii_digit())));
+        if let (Some(power), Some(digit)) = (power, digit) {
+            out.push(SMALL[digit as usize]);
+            rest = &power[1..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
 /// A model that corrects itself sends all its commands again, so the round comes first. If it sent only the
 /// figure, the whole turn has what it needs.
 fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
+    let mut cmd = cmd.clone();
+    if let Some(code) = cmd["code"].as_str().map(powers_in_words) {
+        cmd["code"] = json!(code);
+    }
+    let cmd = &cmd;
     let payload = |from: usize| Value::Array(ctx.commands[from..].iter().chain([cmd]).cloned().collect());
     let round = payload(ctx.round_start);
     let drawn = figure::render(&round, figure::CARD_WIDTH).map(|f| (round, f)).or_else(|error| {
@@ -455,6 +480,22 @@ mod tests {
                 assert_eq!(r["ok"], true, "{question}: {r}");
             }
             assert!(ctx.latest_figure.is_some());
+        }
+    }
+
+    #[test]
+    fn a_power_in_the_words_of_a_figure_is_not_a_typed_number() {
+        assert_eq!(powers_in_words(r#"title("T^2 in s**2 and x^12"); plot(L, T**2)"#), r#"title("T² in s² and x^12"); plot(L, T**2)"#);
+        let reg = ModuleRegistry::default_scientific();
+        let mut ctx = TurnContext::new();
+        for c in [
+            json!({"op":"assert","s":"L","r":"v","o":[1,2,3],"unit":"m"}),
+            json!({"op":"assert","s":"T","r":"v","o":[2.0,2.8,3.5],"unit":"s"}),
+            json!({"op":"eval","code":"T_sq = T**2; f = fit_line(L, T_sq)"}),
+            json!({"op":"figure","code":"title(\"T^2 vs L\"); plot(L, T_sq, f); label(T_sq, \"T^2\")"}),
+        ] {
+            let r = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c);
+            assert_eq!(r["ok"], true, "{r}");
         }
     }
 
