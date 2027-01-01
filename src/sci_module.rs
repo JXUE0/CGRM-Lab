@@ -239,7 +239,7 @@ impl Coprocessor for CgrmSciModule {
         }
         // A fit takes the list without uncertainty as x, and the model may have them the other way round.
         if let (Some(true), Some((a, b))) = (res["error"].as_str().map(|e| e.contains("the x values have err")), cmd["code"].as_str().and_then(fitted)) {
-            res["hint"] = json!(format!("The exact list goes first: write fit_line({b}, {a})."));
+            res["hint"] = json!(format!("The exact list goes first: write fit_line({b}, {a}). Its slope is then how much {a} changes with {b}, so solve the law again for it."));
         }
         // Small models calculate the uncertainty by hand from a name that the fit doesn't have.
         if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("_err") && e.contains("is not defined")) {
@@ -365,7 +365,7 @@ mod tests {
         assert_eq!(run(json!({"op": "eval", "code": "T2 = [x*x for x in T]"}))["written"], "T2 = (T*T)");
         assert_eq!(run(json!({"op": "eval", "code": "f = fit_line(L, T2)"}))["ok"], true);
         let swapped = run(json!({"op": "eval", "code": "h = fit_line(T2, L)"}));
-        assert!(swapped["hint"].as_str().unwrap().contains("fit_line(L, T2)"), "{swapped}");
+        assert!(swapped["hint"].as_str().unwrap().contains("fit_line(L, T2). Its slope is then how much T2 changes with L"), "{swapped}");
         let g = run(json!({"op": "eval", "code": "g_calc = 4*pi**2 / f_slope"}));
         assert!((g["value"].as_f64().unwrap() - 9.79).abs() < 0.1 && g["err_rss"].as_f64().unwrap() > 0.0, "{g}");
         let by_hand = run(json!({"op": "eval", "code": "g_err = (4*pi**2 / f_slope**2) * f_err"}));

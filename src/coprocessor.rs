@@ -292,6 +292,10 @@ fn draw_figure(ctx: &mut TurnContext, cmd: &Value) -> Value {
         return drawn;
     }
     let mut refused = first;
+    // Small models then ask for the unit that came out, and keep the formula that is wrong.
+    if refused["hint"].is_null() && refused["error"].as_str().is_some_and(|e| e.contains("which can't be shown in")) {
+        refused["hint"] = json!("If the unit you asked for is the right one, the formula of that result is wrong. If it uses a fit, write what the slope is equal to, with the fit as it is now, and solve it for the result. Send the corrected eval before the figure.");
+    }
     if refused["hint"].is_null() && code.contains('\'') {
         refused["hint"] = json!("Write formulas and names without quotes: curve(x*exp(-x), x, 0, 8). Only words go between double quotes.");
     }
@@ -586,6 +590,11 @@ mod tests {
         assert_eq!(drawn["ok"], true, "{drawn}");
         assert!(drawn["notes"].to_string().contains("leaves out y_max") && drawn["notes"].to_string().contains("leaves out x_max"), "{drawn}");
         assert_eq!(run("curve(k*x, x, 0, 8); show(y_max)")["ok"], false);
+        for c in [json!({"op":"assert","s":"h","r":"v","o":[1,2,3],"unit":"m"}), json!({"op":"assert","s":"t2","r":"v","o":[0.2,0.41,0.6],"unit":"s^2"}), json!({"op":"eval","code":"f = fit_line(h, t2); g = 2*f_slope"})] {
+            assert_eq!(reg.dispatch_command(&mut ctx, &["sci", "canvas"], &c)["ok"], true);
+        }
+        let upside_down = reg.dispatch_command(&mut ctx, &["sci", "canvas"], &json!({"op":"figure","code":"plot(h, t2, f); show(g in m/s^2)"}));
+        assert!(upside_down["hint"].as_str().unwrap_or("").contains("the formula of that result is wrong"), "{upside_down}");
     }
 
     #[test]
