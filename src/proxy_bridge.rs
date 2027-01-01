@@ -684,7 +684,7 @@ mod tests {
 
         let ev = rx.recv().expect("telemetry event");
         assert!(ev.cgrm_used);
-        assert_eq!(ev.total_tokens, 118);
+        assert_eq!(ev.total_tokens, 68 + 118, "the plan, the commands and the answer");
 
         handle.stop();
     }

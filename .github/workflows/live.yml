@@ -1,4 +1,4 @@
-# Temporary: the exam of tests/fresh.json, with Lab as it is, as it was, and with no backpack.
+# Temporary: the exam of tests/fresh2.json with a plan, without one and with no backpack, and the usual questions.
 name: Real models
 
 on:
@@ -18,28 +18,32 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder new part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "0", parts: "3" }
-          - { name: Coder new part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "1", parts: "3" }
-          - { name: Coder new part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: new, deaf: "", part: "2", parts: "3" }
-          - { name: Coder old part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "0", parts: "3" }
-          - { name: Coder old part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "1", parts: "3" }
-          - { name: Coder old part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: old, deaf: "", part: "2", parts: "3" }
-          - { name: Coder off part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "0", parts: "3" }
-          - { name: Coder off part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "1", parts: "3" }
-          - { name: Coder off part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", arm: "off", deaf: "", part: "2", parts: "3" }
-          - { name: Qwen3.5 4B new part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "0", parts: "3" }
-          - { name: Qwen3.5 4B new part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "1", parts: "3" }
-          - { name: Qwen3.5 4B new part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: new, deaf: "", part: "2", parts: "3" }
-          - { name: Qwen3.5 4B old part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "0", parts: "3" }
-          - { name: Qwen3.5 4B old part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "1", parts: "3" }
-          - { name: Qwen3.5 4B old part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: old, deaf: "", part: "2", parts: "3" }
-          - { name: Qwen3.5 4B off part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "0", parts: "3" }
-          - { name: Qwen3.5 4B off part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "1", parts: "3" }
-          - { name: Qwen3.5 4B off part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "", part: "2", parts: "3" }
-          - { name: Qwen3.5 4B thinks part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "0", parts: "4" }
-          - { name: Qwen3.5 4B thinks part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "1", parts: "4" }
-          - { name: Qwen3.5 4B thinks part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "2", parts: "4" }
-          - { name: Qwen3.5 4B thinks part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", arm: "off", deaf: "1", part: "3", parts: "4" }
+          - { name: Coder plan part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "0", parts: "3" }
+          - { name: Coder plan part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "1", parts: "3" }
+          - { name: Coder plan part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "2", parts: "3" }
+          - { name: Coder noplan part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "0", parts: "3" }
+          - { name: Coder noplan part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "1", parts: "3" }
+          - { name: Coder noplan part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "2", parts: "3" }
+          - { name: Coder off part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "0", parts: "3" }
+          - { name: Coder off part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "1", parts: "3" }
+          - { name: Coder off part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "2", parts: "3" }
+          - { name: Coder all part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "0", parts: "4" }
+          - { name: Coder all part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "1", parts: "4" }
+          - { name: Coder all part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "2", parts: "4" }
+          - { name: Coder all part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "3", parts: "4" }
+          - { name: Qwen3.5 4B plan part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B plan part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B plan part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "on", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B noplan part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B noplan part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B noplan part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", plan: "off", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B off part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "0", parts: "3" }
+          - { name: Qwen3.5 4B off part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "1", parts: "3" }
+          - { name: Qwen3.5 4B off part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "off", plan: "off", part: "2", parts: "3" }
+          - { name: Qwen3.5 4B all part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "0", parts: "4" }
+          - { name: Qwen3.5 4B all part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "1", parts: "4" }
+          - { name: Qwen3.5 4B all part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "2", parts: "4" }
+          - { name: Qwen3.5 4B all part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", plan: "on", part: "3", parts: "4" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -51,25 +55,20 @@ jobs:
             ~/.cargo/git
             target
           key: live-${{ hashFiles('Cargo.lock') }}
-      # The Lab of before the list of backpacks and the general guides, with the same questions
-      - if: matrix.arm == 'old'
-        run: |
-          git fetch --depth 1 origin 688c9a2b6edb66ec2ce12ce1e2a1d4c42a09f0fc
-          git checkout FETCH_HEAD -- src
-          git checkout "$GITHUB_SHA" -- src/live.rs
       - name: Start the model
         run: docker run -d --name model -p 127.0.0.1:8081:8080 ghcr.io/ggml-org/llama.cpp:server -hf ${{ matrix.model }} --no-mmproj -c 16384 -np 1 --host 0.0.0.0
       - run: cargo test --release --locked --no-run
       - name: Ask
         env:
-          DEAF: ${{ matrix.deaf }}
+          DEAF: ""
           CAP: "99999"
           CGRM_LIVE_URL: http://127.0.0.1:8080/v1
           CGRM_LIVE_ONLY: ""
           CGRM_LIVE_PART: ${{ matrix.part }}
           CGRM_LIVE_PARTS: ${{ matrix.parts }}
-          CGRM_LIVE_SET: fresh
-          CGRM_LIVE_BACKPACKS: ${{ matrix.arm }}
+          CGRM_LIVE_SET: ${{ matrix.set }}
+          CGRM_LIVE_BACKPACKS: ${{ matrix.packs }}
+          CGRM_LIVE_PLAN: ${{ matrix.plan }}
         run: |
           cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
           import http from "node:http";
@@ -92,7 +91,9 @@ jobs:
                 r.on("data", (d) => String(d).match(/"finish_reason":"\w+"/g)?.forEach((m) => console.log(m)));
                 r.pipe(res);
               });
-              on.on("error", (e) => res.writeHead(502).end(String(e)));
+              // Lab hangs up on a model that repeats itself, and the model has to stop too.
+              res.on("close", () => on.destroy());
+              on.on("error", (e) => res.headersSent ? res.end() : res.writeHead(502).end(String(e)));
               on.end(body);
             });
           }).listen(8080, "127.0.0.1");
