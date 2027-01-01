@@ -1,0 +1,104 @@
+# Temporary: asks real models for the law behind a line, with three examples in the prompt.
+name: Real models
+
+on:
+  push:
+    branches: [claude/lab-engine-and-redesign-ym2mto]
+    paths: [.github/workflows/live.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  ask:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Coder old, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: old, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+          - { name: Coder disc, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+          - { name: Coder ohm, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: ohm, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+          - { name: 9B disc, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+          - { name: 4B disc, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en,curve" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev librsvg2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: live-${{ hashFiles('Cargo.lock') }}
+      - name: Choose the example
+        env:
+          EXAMPLE: ${{ matrix.example }}
+        run: |
+          cat > "$RUNNER_TEMP/example.py" <<'EOF'
+          import os
+          p = "src/coprocessor.rs"
+          s = open(p).read()
+          which = os.environ["EXAMPLE"]
+          a = s.index("const PLOT_LAW"); b = s.index("const OWN_LAW")
+          fall = r"""const PLOT_LAW: (&str, &str) = (
+              "A ball falls h = 1, 2, 3, 4 m in t = 0.45, 0.64, 0.78, 0.90 s, each +/- 0.01 s. Fit a line to t**2 against h, find g, and plot it with its residuals.",
+              r#"[{"op":"explain","text":"h = g*t**2/2, so t**2 = (2/g)*h: the slope is 2/g, and g = 2/slope"},{"op":"assert","s":"h","r":"v","o":[1,2,3,4],"unit":"m"},{"op":"assert","s":"t","r":"v","o":[0.45,0.64,0.78,0.90],"unit":"s","err":0.01},{"op":"eval","code":"t2 = t**2; f = fit_line(h, t2)"},{"op":"eval","code":"g = 2/f_slope"},{"op":"figure","code":"title(\"Time and height\"); plot(h, t2, f); residuals(f); show(g in m/s^2)"}]"#,
+          );
+          """
+          ohm = r"""const PLOT_LAW: (&str, &str) = (
+              "A heater gets V = 4, 6, 8, 10 V and gives P = 1.62, 3.57, 6.45, 9.95 W, each +/- 0.05 W. Fit a line to P against V**2, find its resistance R, and plot it with its residuals.",
+              r#"[{"op":"explain","text":"P = V**2/R, so the slope is 1/R, and R = 1/slope"},{"op":"assert","s":"V","r":"v","o":[4,6,8,10],"unit":"V"},{"op":"assert","s":"P","r":"v","o":[1.62,3.57,6.45,9.95],"unit":"W","err":0.05},{"op":"eval","code":"V2 = V**2; f = fit_line(V2, P)"},{"op":"eval","code":"R = 1/f_slope"},{"op":"figure","code":"title(\"Power and voltage\"); plot(V2, P, f); residuals(f); show(R in ohm)"}]"#,
+          );
+          """
+          if which != "disc":
+              s = s[:a] + (fall if which == "old" else ohm) + s[b:]
+          if which == "old":
+              s = s.replace("specs.push(OWN_LAW.to_string());", "let _ = OWN_LAW;")
+          open(p, "w").write(s)
+          EOF
+          python3 "$RUNNER_TEMP/example.py"
+      - name: Start the model
+        run: docker run -d --name model -p 127.0.0.1:8081:8080 ghcr.io/ggml-org/llama.cpp:server -hf ${{ matrix.model }} --no-mmproj -c 16384 -np 1 --host 0.0.0.0
+      - run: cargo test --release --locked --no-run
+      - name: Ask
+        env:
+          DEAF: ${{ matrix.deaf }}
+          CAP: ${{ matrix.cap }}
+          CGRM_LIVE_URL: http://127.0.0.1:8080/v1
+          CGRM_LIVE_ONLY: ${{ matrix.only }}
+        run: |
+          cat > "$RUNNER_TEMP/between.mjs" <<'EOF'
+          import http from "node:http";
+          http.createServer((req, res) => {
+            let body = "";
+            req.on("data", (d) => (body += d));
+            req.on("end", () => {
+              if (body) {
+                const asked = JSON.parse(body);
+                console.log(`ASKED ${asked.max_tokens} ${JSON.stringify(asked.chat_template_kwargs)} ${asked.messages.at(-1).content.slice(-160).replaceAll("\n", " ")}`);
+                if (process.env.DEAF) {
+                  delete asked.reasoning_effort;
+                  asked.chat_template_kwargs = { enable_thinking: true };
+                }
+                asked.max_tokens = Math.min(asked.max_tokens, Number(process.env.CAP));
+                body = JSON.stringify(asked);
+              }
+              const on = http.request({ host: "127.0.0.1", port: 8081, path: req.url, method: req.method, headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } }, (r) => {
+                res.writeHead(r.statusCode, { "Content-Type": r.headers["content-type"] || "text/plain" });
+                r.on("data", (d) => String(d).match(/"finish_reason":"\w+"/g)?.forEach((m) => console.log(m)));
+                r.pipe(res);
+              });
+              on.on("error", (e) => res.writeHead(502).end(String(e)));
+              on.end(body);
+            });
+          }).listen(8080, "127.0.0.1");
+          EOF
+          node "$RUNNER_TEMP/between.mjs" > between.log &
+          for i in $(seq 240); do curl -sf localhost:8080/health && break; sleep 5; done
+          cargo test --release --locked -- --ignored --nocapture real_model
+      - if: always()
+        run: cat between.log; docker logs model 2>&1 | tail -15
