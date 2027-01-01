@@ -18,10 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Coder string, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
-          - { name: 9B string, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
-          - { name: 3.5 4B string, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
-          - { name: 3 4B string, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
+          - { name: Coder final, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "curve,pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
+          - { name: 9B final, model: "unsloth/Qwen3.5-9B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "curve,pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
+          - { name: 3.5 4B final, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "curve,pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
+          - { name: 3 4B final, model: "unsloth/Qwen3-4B-GGUF:Q4_K_M", example: disc, deaf: "", cap: "99999", only: "curve,pendulum-es,law-spring-es,law-fall-en,law-capacitor-en", part: "0" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

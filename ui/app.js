@@ -743,10 +743,20 @@ function wire() {
     const error = await call("try_model_cmd", { endpoint }).then(() => null, String);
     say(error ? t("refused", endpoint.model, modelError(error)) : t("testOk", endpoint.model), !!error);
   });
-  $("address").onchange = addressChanged;
+  // A press on the button of the list also leaves the address, which opens the list: what counts is how it was before.
+  let wasOpen = null;
+  $("showModels").onpointerdown = () => (wasOpen = state.picker.open);
+  $("address").onchange = attempt(() => {
+    addressChanged();
+    return openModels();
+  });
   $("key").oninput = () => (state.typed[state.server] = $("key").value);
   $("modelName").onclick = attempt(() => (state.picker.open ? null : openModels()));
-  $("showModels").onclick = attempt(() => (state.picker.open ? closeModels() : openModels()));
+  $("showModels").onclick = attempt(() => {
+    const close = wasOpen ?? state.picker.open;
+    wasOpen = null;
+    return close ? closeModels() : openModels();
+  });
   // Escape and a press outside close the list, and not the settings.
   $("settings").oncancel = (e) => {
     if (!state.picker.open) return;

@@ -272,6 +272,25 @@ try {
   assert.equal(await evaluate("document.querySelector('#key').value"), "a-key-of-this-server");
   assert.ok(await evaluate("document.querySelector('#cloudNote').hidden"));
   await type("#key", "");
+
+  // An address that is written loads its list by itself. One that answers late never takes the place of the one of now.
+  const write = (url) => evaluate(`(() => { const a = document.querySelector("#address"); a.value = ${JSON.stringify(url)}; a.dispatchEvent(new Event("change", { bubbles: true })); })()`);
+  const slow = createServer((_, res) => setTimeout(() => res.end(JSON.stringify({ data: [{ id: "late-model" }] })), 1500));
+  await new Promise((done) => slow.listen(8099, "127.0.0.1", done));
+  await write("http://127.0.0.1:8099/v1");
+  await until("that it is looking", "document.querySelector('#modelList').innerText.includes('Asking which models there are')");
+  await click("#servers button", "Atomic Chat");
+  await until("the models of now", `${names}.length === 103`);
+  await pause(2500);
+  assert.equal(await evaluate(`${names}.length`), 103, "the late list doesn't replace it");
+  await write("http://127.0.0.1:8099/v1");
+  await until("the late model, when it is its turn", `${names}.join() === "late-model"`);
+  slow.close();
+  slow.closeAllConnections();
+  await write("http://127.0.0.1:8098/v1");
+  await until("why there is none", "document.querySelector('#modelList').innerText.includes('Nothing answers at 127.0.0.1:8098')");
+  await click("#servers button", "Atomic Chat");
+  await until("the models again", `${names}.length === 103`);
   await click("#modelList .choose", "vendor-7/some-model-7");
   await click("#test", "Test");
   await until("the test of that model", "document.querySelector('#testResult').innerText.includes(\"it isn't running\")");

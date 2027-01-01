@@ -223,8 +223,8 @@ impl Coprocessor for CgrmSciModule {
             let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
             return Some(Doubt { key, text });
         }
-        const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000"];
-        let code = command["code"].as_str().filter(|_| result["unit"].is_string())?;
+        const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000", "0.001"];
+        let code = command["code"].as_str().filter(|_| result["unit"].is_string() || result["kind"] == "fit")?;
         let factor = code
             .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '.')))
             .find(|n| FACTORS.contains(n) && !question.contains(*n))?;
@@ -265,6 +265,10 @@ impl Coprocessor for CgrmSciModule {
         // Small models calculate the uncertainty by hand from a name that the fit doesn't have.
         if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("_err") && e.contains("is not defined")) {
             res["hint"] = json!("CGRM adds the uncertainty to every result by itself, and to what you calculate with it: leave this command out, and what uses its name.");
+        }
+        // The guide lists g_0, so models give that name to the g that they calculate, and then leave it out.
+        if res["ok"] == false && res["error"].as_str().is_some_and(|e| e.contains("built-in constant and is read-only")) {
+            res["hint"] = json!("That name is a constant of CGRM. Give your result another one, such as g, in this eval and in every command that uses it.");
         }
         // The engine names the bitwise operation, and a model that meant a power doesn't see why.
         if res["ok"] == false && cmd["code"].as_str().is_some_and(|c| c.contains('^')) {
@@ -399,6 +403,8 @@ mod tests {
         assert!((g["value"].as_f64().unwrap() - 9.79).abs() < 0.1 && g["err_rss"].as_f64().unwrap() > 0.0, "{g}");
         let by_hand = run(json!({"op": "eval", "code": "g_err = (4*pi**2 / f_slope**2) * f_err"}));
         assert!(by_hand["ok"] == false && by_hand["hint"].as_str().unwrap().contains("by itself"), "{by_hand}");
+        let named = run(json!({"op": "eval", "code": "g_0 = 4*pi**2 / f_slope"}));
+        assert!(named["hint"].as_str().unwrap().contains("another one, such as g"), "{named}");
         assert_eq!(whole_lists("a = [max_x + x*2 for x in T] + [1, 2]"), "a = (max_x + T*2) + [1, 2]");
         assert_eq!(mended("x + 1", "Variable 'x' is not defined."), None);
     }

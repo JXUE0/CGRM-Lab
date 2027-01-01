@@ -158,6 +158,12 @@ fn doubts_of_last(registry: &ModuleRegistry, trace: &[TraceStep], question: &str
     registry.doubts(&commands, &results, question).into_iter().filter(|(i, _)| *i >= first).map(|(i, d)| (i - first, d)).collect()
 }
 
+/// A plot is drawn without a result that nobody calculated. It may be what the question asks for.
+fn left_out(results: &[Value]) -> Option<String> {
+    let note = results.iter().filter_map(|r| r["notes"].as_array()).flatten().filter_map(Value::as_str).find(|n| n.contains("because nothing calculated it"))?;
+    Some(format!("{note} If my question asks for it, add the eval that calculates it."))
+}
+
 /// For the explanation of a result that Lab still doubts.
 fn still_doubtful(why: Option<&str>) -> String {
     why.map_or(String::new(), |why| format!(" One doubt is left: {why} Unless it is mistaken, start by telling me that the result may not be what I asked for, and why."))
@@ -642,7 +648,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             if !had_error && step.commands.iter().all(|c| c["op"] == "assert") {
                 return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
             }
-            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text)
+            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text).or_else(|| left_out(&step.results))
         });
         if had_error && round < MAX_TOOL_ROUNDS {
             let retry_msg = format!("The engine refused a command in round {round}, so the model corrects it");
@@ -1125,6 +1131,19 @@ mod tests {
         // A model that insists leaves the doubt on the sheet.
         let (_, doubts) = ask("<cgrm>[]</cgrm>".into());
         assert_eq!(doubts, [(3, "doubt_pendulum")]);
+    }
+
+    #[test]
+    fn a_result_that_nobody_calculated_is_asked_for() {
+        let commands = |g: &str| format!(r#"<cgrm>[{{"op":"assert","s":"L","r":"v","o":[0.4,0.7,1.0],"unit":"m"}},{{"op":"assert","s":"T","r":"v","o":[1.27,1.68,2.01],"unit":"s"}},{{"op":"eval","code":"T2 = T**2; f = fit_line(L, T2)"}},{g}{{"op":"figure","code":"plot(L, T2, f); show(g in m/s^2)"}}]</cgrm>"#);
+        let (base, reqs) = spawn_scripted_server(vec![(false, commands(""), 60, 40), (false, commands(r#"{"op":"eval","code":"g = 4*pi**2/f_slope"},"#), 90, 40), (true, "Done.".into(), 110, 12)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let prompt = "A pendulum: L = 0.4, 0.7, 1.0 m and T = 1.27, 1.68, 2.01 s. Fit a line to T**2 against L, find g and plot it.";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+        assert!(reqs.lock().unwrap()[1].contains("leaves out g, because nothing calculated it. If my question asks for it"));
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 9.8).abs() < 0.3);
     }
 
     #[test]
