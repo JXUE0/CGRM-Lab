@@ -449,7 +449,7 @@ impl ModuleRegistry {
         const STARTS: &[&str] = &["y ", "¿y ", "ahora ", "con ", "pero ", "más ", "mas ", "and ", "now ", "with ", "but ", "what if ", "¿qué pasa si ", "que pasa si ", "qué pasa si "];
         const AGAIN: &[&str] = &["hazlo ", "hazla ", "cámbia", "cambia ", "otra vez", "make it ", "change it", "again"];
         const TALKS: &[&str] = &["por qué", "por que", "porque", "why", "gracias", "thank"];
-        let low = prompt.trim().to_lowercase();
+        let low = prompt.trim().to_lowercase().replace("against", "");
         low.chars().count() < 160 && !TALKS.iter().any(|w| low.contains(w)) && (STARTS.iter().any(|w| low.starts_with(w)) || AGAIN.iter().any(|w| low.contains(w)))
     }
 
