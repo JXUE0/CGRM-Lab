@@ -569,14 +569,20 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
 
     // The model writes the formula, and Lab and CGRM do the rest. Nothing of this asks the model which way to take.
     if auto && toggles.sci {
-        // A question that goes on from another keeps its data, and the lists of its own take their place.
-        let mut data = columns(&routed[..routed.len() - prompt.len()]);
+        // A question that goes on from a table keeps its data, and the lists of its own take their place.
+        let asks_more = ModuleRegistry::goes_on(prompt) && formulas::goes_on(prompt);
+        let before = history.iter().rev().find(|m| m.role == "user" && !columns(&m.content).is_empty()).filter(|_| asks_more && columns(prompt).len() < 2);
+        let routed = match before {
+            Some(m) => format!("{}\n{prompt}", m.content),
+            None if asks_more => routed.clone(),
+            None => prompt.to_string(),
+        };
+        let mut data = before.map_or(Vec::new(), |m| columns(&m.content));
         for c in columns(prompt) {
             data.retain(|d| d.name != c.name);
             data.push(c);
         }
-        let goes_on = routed.len() == prompt.len() || formulas::goes_on(prompt);
-        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && asks_for_plot_of(&routed)).filter(|_| goes_on) {
+        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && asks_for_plot_of(&routed)) {
             let work = Work { cfg, history, prompt, routed: &routed, question: &question, asked: prompt.to_string(), registry, toggles, cancel, itself: false, explain };
             return run_formulas(work, asks, &data, turn, &mut on_event);
         }

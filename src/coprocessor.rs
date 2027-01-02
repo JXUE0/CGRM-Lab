@@ -444,14 +444,18 @@ impl ModuleRegistry {
         self.modules.iter().find(|m| m.ops().contains(&op)).map(|m| m.id())
     }
 
-    /// The text that says which backpacks a question needs. "And with 450 Hz?" needs the ones of the question before.
-    pub fn routed(&self, history: &[ChatMsg], prompt: &str, toggles: &ModuleToggles) -> String {
+    /// Whether a question starts from the one before, as "and with 450 Hz?" does.
+    pub fn goes_on(prompt: &str) -> bool {
         const STARTS: &[&str] = &["y ", "¿y ", "ahora ", "con ", "pero ", "más ", "mas ", "and ", "now ", "with ", "but ", "what if ", "¿qué pasa si ", "que pasa si ", "qué pasa si "];
         const AGAIN: &[&str] = &["hazlo ", "hazla ", "cámbia", "cambia ", "otra vez", "make it ", "change it", "again"];
         const TALKS: &[&str] = &["por qué", "por que", "porque", "why", "gracias", "thank"];
         let low = prompt.trim().to_lowercase();
-        let changes = low.chars().count() < 160 && !TALKS.iter().any(|w| low.contains(w)) && (STARTS.iter().any(|w| low.starts_with(w)) || AGAIN.iter().any(|w| low.contains(w)));
-        if toggles.mode == RoutingMode::Auto && changes && self.active_ids_for_prompt(prompt, toggles).is_empty() {
+        low.chars().count() < 160 && !TALKS.iter().any(|w| low.contains(w)) && (STARTS.iter().any(|w| low.starts_with(w)) || AGAIN.iter().any(|w| low.contains(w)))
+    }
+
+    /// The text that says which backpacks a question needs. "And with 450 Hz?" needs the ones of the question before.
+    pub fn routed(&self, history: &[ChatMsg], prompt: &str, toggles: &ModuleToggles) -> String {
+        if toggles.mode == RoutingMode::Auto && Self::goes_on(prompt) && self.active_ids_for_prompt(prompt, toggles).is_empty() {
             let asked = |m: &&ChatMsg| m.role == "user" && !self.active_ids_for_prompt(&m.content, toggles).is_empty();
             if let Some(before) = history.iter().rev().find(asked) {
                 return format!("{}\n{prompt}", before.content);
