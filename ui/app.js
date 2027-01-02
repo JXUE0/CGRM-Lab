@@ -163,10 +163,13 @@ async function drawSheet(go) {
   if (mine !== drawing) return;
   const views = s.turns.map((turn, i) => (opened[i].error ? h("p.no", opened[i].error) : turnView(turn, opened[i], actionsOf(s, i))));
   const own = ownCalculations(s.calculations || []);
-  held = go === "end" || live ? (go === "stay" && held !== "end" ? whereNow() : "end") : go === "stay" ? whereNow() : { at: go ?? Math.max(0, views.length - 1), offset: EDGE };
+  // An answer that is being checked stays in its place.
+  const there = live?.checking && live.turn < views.length ? live.turn : -1;
+  if (there >= 0) views[there] = liveView();
+  held = there >= 0 ? { at: there, offset: EDGE } : go === "end" || live ? (go === "stay" && held !== "end" ? whereNow() : "end") : go === "stay" ? whereNow() : { at: go ?? Math.max(0, views.length - 1), offset: EDGE };
   grown.disconnect();
   grown.observe(main);
-  main.replaceChildren(...views, ...(own ? [own] : []), ...(live ? [liveView()] : []));
+  main.replaceChildren(...views, ...(own ? [own] : []), ...(live && there < 0 ? [liveView()] : []));
   for (const part of main.children) grown.observe(part);
   place();
 }
@@ -432,8 +435,19 @@ async function run({ session: id, prompt, asked = false, turn, compare = false, 
   state.live = { session: id, prompt, asked, turn, compare, stage: text ? "comparing" : "asking", checking: !!text, text, thought: "", off: "", picture: null };
   drawBusy();
   await drawSheet("end");
+  // Somebody can stop it before it starts, and then nothing is sent.
+  if (state.live?.stopped) {
+    state.live = null;
+    if (asked && !$("question").value) {
+      $("question").value = prompt;
+      grow();
+    }
+    drawBusy();
+    return drawSheet("stay");
+  }
   try {
     await send();
+    if (state.live?.stopped) await call("cancel_turn_cmd");
   } catch (e) {
     finish({ ok: false, error: String(e) });
   }
@@ -527,7 +541,10 @@ function drawBusy() {
 }
 
 function submit(compare = false) {
-  if (state.live) return call("cancel_turn_cmd");
+  if (state.live) {
+    state.live.stopped = true;
+    return call("cancel_turn_cmd");
+  }
   const box = $("question");
   const text = box.value.trim();
   if (!text) return box.focus();

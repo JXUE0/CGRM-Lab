@@ -416,6 +416,7 @@ try {
   await said("the answer of the crate");
   await click("#main .check button", "Have CGRM check it");
   await until("the answer while it is checked", "document.querySelector('#live .text')?.innerText.includes('90 kg') && document.querySelector('#live .stage')");
+  assert.equal(await evaluate("document.querySelectorAll('#main > .sheet').length"), 1, "the answer stays in its place while it is checked");
   assert.match(await evaluate("document.querySelector('#live .check').innerText"), /nothing in it is confirmed yet/);
   await look("19-checking");
   await answered("the difference");
@@ -428,7 +429,9 @@ try {
   await type("#question", "A lighthouse has 200 steps of 20 cm. How tall is it?");
   await click("#ask", "Ask");
   await until("the answer of the lighthouse", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
+  const sent = requests.length;
   await click("#main > .sheet:last-child .check button", "Have CGRM check it");
+  for (let i = 0; requests.length === sent && i < 150; i++) await pause(100);
   await until("the way to skip it", "document.querySelector('#ask').textContent === 'Skip the check'");
   await click("#ask", "Skip the check");
   await until("the answer alone", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");

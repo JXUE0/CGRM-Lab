@@ -838,50 +838,39 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
     let known = |n: &str| {
         data.iter().any(|c| c.name == n) || n.starts_with("f_") || cgrm::science::lookup_codata(n).is_some() || parts.iter().any(|p| matches!(p, Said::Value(c) if c.name == n))
     };
-    // The values go first, and a law is solved with the line before the formulas that use its result.
-    for part in &parts {
-        match part {
-            // What is loaded already, copied with a slip or without
-            Said::Value(c) if data.iter().any(|d| d.name == c.name) => {}
-            Said::Value(c) => plan.push((assert(c), true)),
-            Said::Formula(f) if formulas::fit_of(std::slice::from_ref(f)).is_some() => {
-                if plan.iter().any(|(c, _)| c["code"] == f.as_str()) {
-                    again = true;
-                } else {
-                    plan.push((eval(f), true));
-                }
-            }
-            _ => {}
-        }
+    // What is loaded already, copied with a slip or without, is left out.
+    plan.extend(parts.iter().filter_map(|p| match p {
+        Said::Value(c) if data.iter().all(|d| d.name != c.name) => Some((assert(c), true)),
+        _ => None,
+    }));
+    let written: Vec<&String> = parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(f) } else { None }).collect();
+    draws.extend(parts.iter().filter_map(|p| if let Said::Draw(d) = p { Some(d.clone()) } else { None }));
+    let is_fit = |f: &str| formulas::fit_of(&[f.to_string()]).is_some();
+    // A law is solved with the last line that is fitted, and it knows its line better than a guess.
+    let guess = line.filter(|_| !named).map(|(x, y)| format!("f = fit_line({x}, {y})"));
+    let mut fit = written.iter().rev().find_map(|f| formulas::fit_of(&[f.to_string()])).filter(|(x, y, _)| guess.as_ref() != Some(&format!("f = fit_line({x}, {y})")));
+    if fit.is_none() && named {
+        fit = formulas::fit_of(&code_of(&plan));
     }
-    let mut solved: Vec<String> = Vec::new();
-    let mut laws: Vec<&String> = Vec::new();
-    for part in &parts {
-        let Said::Formula(f) = part else { continue };
+    let (mut solved, mut laws): (Vec<String>, Vec<&String>) = Default::default();
+    for f in &written {
         let names = law::names_in(f);
-        let mut fit = formulas::fit_of(&code_of(&plan));
-        // The law knows its line better than a guess.
-        let guess = line.filter(|_| !named).map(|(x, y)| format!("f = fit_line({x}, {y})"));
-        let open = fit.is_none() || (laws.is_empty() && guess.is_some() && code_of(&plan).iter().filter(|c| c.contains("fit_line(")).all(|c| Some(c) == guess.as_ref()));
-        if let (true, [x, y]) = (open, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
+        if let (None, [x, y]) = (&fit, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
             // The list with a margin is what was measured.
             let (x, y) = if !x.err.is_empty() && y.err.is_empty() { (y, x) } else { (x, y) };
             if let Some((x, y)) = law::line(f, &x.name, &y.name) {
                 plan.retain(|(c, _)| guess.as_ref().is_none_or(|g| c["code"] != g.as_str()));
                 plan.push((eval(&format!("f = fit_line({x}, {y})")), false));
-                fit = formulas::fit_of(&code_of(&plan));
+                fit = Some((x, y, "f".to_string()));
             }
         }
-        let Some((x, y, name)) = fit else { continue };
-        match law::solve(f, &x, &y, &name, &known) {
+        let Some((x, y, name)) = &fit else { continue };
+        match law::solve(f, x, y, name, &known) {
             Some(Ok(found)) => {
                 laws.push(f);
-                for code in found.iter().filter(|c| !solved.contains(&left(c))).cloned().collect::<Vec<_>>() {
-                    solved.push(left(&code));
-                    // The focal length of a lens is an f too, and the plot needs the line.
-                    let code = if left(&code) == name { code.replacen(" =", "_value =", 1) } else { code };
-                    plan.push((eval(&code), true));
-                }
+                // The focal length of a lens is an f too, and the plot needs the line.
+                let apart = |code: String| if left(&code) == *name { code.replacen(" =", "_value =", 1) } else { code };
+                solved.extend(found.into_iter().map(apart));
             }
             Some(Err(why)) => {
                 laws.push(f);
@@ -890,20 +879,23 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
             None => {}
         }
     }
-    for part in &parts {
-        match part {
-            Said::Formula(f) if laws.contains(&f) || solved.contains(&left(f)) || plan.iter().any(|(c, _)| c["code"] == f.as_str()) => {}
-            Said::Formula(f) => {
-                let mut command = eval(f);
-                if let Some(unit) = formulas::own_unit(f, &code_of(&plan), data) {
-                    command["in"] = json!(unit);
-                }
-                plan.push((command, true));
-            }
-            Said::Draw(d) => draws.push(d.clone()),
-            Said::Value(_) => {}
+    let found: Vec<String> = solved.iter().map(|c| left(c)).collect();
+    let fitted = written.iter().rposition(|f| is_fit(f)).map_or(0, |i| i + 1);
+    let mut add = |plan: &mut Vec<(Value, bool)>, f: &str| {
+        if plan.iter().any(|(c, _)| c["code"] == f) {
+            again = true;
+            return;
         }
-    }
+        let mut command = eval(f);
+        if let Some(unit) = formulas::own_unit(f, &code_of(plan), data) {
+            command["in"] = json!(unit);
+        }
+        plan.push((command, true));
+    };
+    let rest = |f: &&&String| !laws.contains(*f) && !found.contains(&left(f));
+    written[..fitted].iter().filter(rest).for_each(|f| add(&mut plan, f));
+    solved.iter().for_each(|f| add(&mut plan, f));
+    written[fitted..].iter().filter(rest).for_each(|f| add(&mut plan, f));
     let (mut commands, mut results): (Vec<Value>, Vec<Value>) = Default::default();
     let run = |turn: &mut Turn, mut command: Value| {
         let mut result = registry.dispatch_command(&mut turn.ctx, &["sci", "canvas"], &command);
