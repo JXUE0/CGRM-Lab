@@ -426,9 +426,9 @@ function drawLive() {
   });
 }
 
-async function run({ session: id, prompt, asked = false, turn }, send) {
+async function run({ session: id, prompt, asked = false, turn, compare = false }, send) {
   if (state.live) return;
-  state.live = { session: id, prompt, asked, turn, stage: "asking", text: "", thought: "", off: "", picture: null };
+  state.live = { session: id, prompt, asked, turn, compare, stage: "asking", text: "", thought: "", off: "", picture: null };
   drawBusy();
   await drawSheet("end");
   try {
@@ -448,7 +448,7 @@ function ask(prompt, compare = false, picture = null) {
     else openSettings();
     return;
   }
-  return run({ session: id, prompt, asked: true }, () => call("send_turn_cmd", { sessionId: id, prompt, compare, picture }));
+  return run({ session: id, prompt, asked: true, compare }, () => call("send_turn_cmd", { sessionId: id, prompt, compare, picture }));
 }
 
 // ---------------------------------------------------------------- The picture of a question
@@ -549,8 +549,8 @@ async function listen() {
   const set = (change) => (Object.assign(state.live, change), drawLive());
   await Promise.all([
     on("turn:stage", ({ key }) => {
-      // Only an answer that is already on the screen gets compared or revised.
-      const checking = state.live.checking || key === "comparing";
+      // Only an answer that is already on the screen gets compared or revised. A stop in a comparison stops both sides.
+      const checking = !state.live.compare && (state.live.checking || key === "comparing");
       set({ stage: key, checking, text: key === "revising" ? `${state.live.text}\n\n` : state.live.text });
       drawBusy();
     }),

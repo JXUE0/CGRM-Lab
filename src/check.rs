@@ -3,7 +3,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::numbers::{compare, is_in, literals, scan, Known, NumberCheck, Source};
+use crate::numbers::{compare, is_in, literals, scan, Known, NumberCheck, Source, Written};
 use crate::orchestrator::TraceStep;
 
 /// Keys of a result that hold a quantity in the unit of that result.
@@ -161,15 +161,17 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let mut known = numbers_of(ran.iter().map(|(_, r)| *r));
     known.retain(|k| !given(k.value));
     let check = compare(end, &known, &asked);
-    let mut same: Vec<String> = check.marks.iter().filter(|(_, s)| *s == Source::Engine).map(|(text, _)| text.clone()).collect();
-    let own = check.unmatched;
+    let told = scan(end);
+    let of_engine = || told.iter().zip(&check.marks).filter(|(_, (_, source))| *source == Source::Engine).map(|(w, _)| w);
+    let cut = |w: &Written| known.iter().any(|k| w.matches(k)) && !known.iter().any(|k| w.is_rounded(k));
+    let mut same: Vec<String> = of_engine().filter(|w| !cut(w)).map(|w| w.digits.clone()).collect();
+    let own: Vec<String> = check.unmatched.iter().cloned().chain(of_engine().filter(|w| cut(w)).map(|w| w.text.clone())).collect();
     let all = values_of(result);
     let main: Vec<(f64, Option<&str>)> = all.iter().copied().filter(|(v, _)| !given(*v)).collect();
     if main.is_empty() && !all.is_empty() {
         // Coder 7B gave 2.194 to CGRM and asked for it back.
         return of(Agreement::Unchecked);
     }
-    let told = scan(end);
     let found = main.iter().find_map(|(v, unit)| {
         let known = Known::engine(*v, *unit);
         // A 0 alone is where things start, and "0.00 mm²" is a result.
