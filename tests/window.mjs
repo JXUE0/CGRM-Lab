@@ -239,6 +239,20 @@ try {
   await until("the calculation", "document.querySelector('.own')");
   assert.match(await evaluate("document.querySelector('.own').innerText"), /4\.8\d+ ± 0\.07\d* m\/s²/);
 
+  // A question that writes its own curve needs no model
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  const asked = requests.length;
+  await type("#question", "Plot y = x**3 - 6*x + 1 for x from -3 to 3. How low does it get at its local minimum?");
+  await click("#ask", "Ask");
+  await answered("the lowest point");
+  await until("the curve", "document.querySelector('.picture img')?.naturalWidth > 0");
+  text = await sheet();
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /-4\.65\d/);
+  assert.match(text, /CGRM used the formula of your question, y = x\*\*3 - 6\*x \+ 1, and no model/);
+  assert.equal(requests.length, asked, "the model isn't asked");
+  await look("20-curve");
+
   // An argument
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
