@@ -279,6 +279,24 @@ fn superscript(c: char) -> Option<char> {
     })
 }
 
+/// Units that an answer writes in words and the engine only by their symbol.
+const WORDS: &[(&[&str], &str)] = &[
+    (&["gramo", "gramos", "gram", "grams"], "g"),
+    (&["kilo", "kilos", "kilogramo", "kilogramos", "kilogram", "kilograms"], "kg"),
+    (&["metro", "metros", "meter", "meters", "metre", "metres"], "m"),
+    (&["centímetro", "centímetros", "centimeter", "centimeters", "centimetre", "centimetres"], "cm"),
+    (&["milímetro", "milímetros", "millimeter", "millimeters", "millimetre", "millimetres"], "mm"),
+    (&["kilómetro", "kilómetros", "kilometer", "kilometers", "kilometre", "kilometres"], "km"),
+    (&["litro", "litros", "liter", "liters", "litre", "litres"], "L"),
+    (&["segundo", "segundos", "second", "seconds"], "s"),
+    (&["minuto", "minutos"], "min"),
+    (&["hora", "horas"], "h"),
+    (&["día", "días"], "days"),
+    (&["julio", "julios", "joule", "joules"], "J"),
+    (&["vatio", "vatios", "watt", "watts"], "W"),
+    (&["hercio", "hercios", "hertz"], "Hz"),
+];
+
 struct Scanner<'a> {
     c: &'a [char],
     i: usize,
@@ -368,11 +386,29 @@ impl Scanner<'_> {
         value
     }
 
+    /// A unit in words, such as `kilogramos`. The ones with two words, such as `metros por segundo`, are left alone.
+    fn unit_in_words(&mut self) -> Option<(String, Unit)> {
+        let word = |from: usize| -> String { self.c[from.min(self.c.len())..].iter().take(16).take_while(|c| c.is_alphabetic()).flat_map(|c| c.to_lowercase()).collect() };
+        let name = word(self.i);
+        let end = self.i + name.chars().count();
+        let (_, symbol) = WORDS.iter().find(|(words, _)| words.contains(&name.as_str()))?;
+        let next = if self.at(end) == ' ' { word(end + 1) } else { String::new() };
+        if ["por", "per", "cuadrado", "cuadrados", "cúbico", "cúbicos", "squared", "cubed"].contains(&next.as_str()) {
+            return None;
+        }
+        let spec = parse_unit(symbol).ok()?;
+        self.i = end;
+        Some((name, Unit { scale: spec.scale, offset: 0.0, dims: spec.dims }))
+    }
+
     /// The unit that follows, in the words of the engine.
     fn unit(&mut self) -> Option<(String, Unit)> {
         let start = self.i;
         self.skip(&[' ', '\u{202f}', '\u{a0}', '{', '\\', '}', ')']);
         let from = self.i;
+        if let Some(found) = self.unit_in_words() {
+            return Some(found);
+        }
         let mut name = String::new();
         while self.i < from + 24 {
             let c = self.at(self.i);
@@ -633,6 +669,17 @@ mod tests {
         let solid = [Known::engine(102_000.0, Some("g")), Known::engine(37_770.0, Some("cm^3"))];
         assert_eq!(compare("La pieza pesa **102.000 g** y su volumen es de 37.770 cm³.", &solid, &[]).from_engine, 2);
         assert_eq!(compare("Pesa 103.000 g", &solid, &[]).unmatched, ["103.000 g"]);
+    }
+
+    #[test]
+    fn a_unit_can_be_a_word() {
+        let known = [Known::engine(1.4687, Some("kg")), Known::engine(763.41, Some("s"))];
+        for text in ["pesa 1469 gramos", "**1.47 kilogramos**", "tarda 12.72 minutos", "about 763.4 seconds"] {
+            assert_eq!(compare(text, &known, &[]).from_engine, 1, "{text}");
+        }
+        for (text, wrong) in [("pesa 1.47 gramos", "1.47 gramos"), ("va a 1.47 metros por segundo", "1.47")] {
+            assert_eq!(compare(text, &known[1..], &[]).unmatched, [wrong], "{text}");
+        }
     }
 
     #[test]
