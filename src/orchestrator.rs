@@ -907,6 +907,9 @@ fn run_commands(
         let solids = all_cmds.iter().filter(|c| c["op"] == "solid").count();
         let asked_for = all_cmds.clone();
         for cmd in &mut all_cmds {
+            if cmd["op"] == "assert" && cmd["o"].is_array() && !gives_unit(question, cmd["unit"].as_str().unwrap_or_default()) {
+                cmd.as_object_mut().unwrap().remove("unit");
+            }
             let op_name = cmd.get("op").and_then(|o| o.as_str()).unwrap_or("");
             let owner = registry.owner(op_name).filter(|id| active_ids.contains(id));
             on_event(ProgressEvent::Stage(match owner {
@@ -916,9 +919,6 @@ fn run_commands(
                 Some(_) => "making",
             }));
             let t_cmd = Instant::now();
-            if cmd["op"] == "assert" && cmd["o"].is_array() && !gives_unit(question, cmd["unit"].as_str().unwrap_or_default()) {
-                cmd.as_object_mut().unwrap().remove("unit");
-            }
             let mut res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
             let better = res.as_object_mut().and_then(|r| r.remove("written"));
             let ok = res["ok"].as_bool().unwrap_or(false);

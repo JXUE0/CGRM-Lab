@@ -6,7 +6,7 @@
 //! `tests/fresh.json` is the exam. Each question has one answer that the model can give with backpacks or without them
 //! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies. Once Lab is changed because of it, it is no exam any more,
 //! and another set takes its place: `tests/fresh2.json` was written after the first one was marked, before the change was measured.
-//! `tests/fresh3.json` is for the version where the model answers first.
+//! `tests/fresh3.json` is for the version where the model answers first, and `tests/fresh4.json` for what was mended after it.
 //!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
@@ -118,6 +118,7 @@ fn real_model() {
         "fresh" => include_str!("../tests/fresh.json"),
         "fresh2" => include_str!("../tests/fresh2.json"),
         "fresh3" => include_str!("../tests/fresh3.json"),
+        "fresh4" => include_str!("../tests/fresh4.json"),
         _ => include_str!("../tests/live.json"),
     })
     .unwrap();
