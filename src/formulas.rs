@@ -159,8 +159,8 @@ pub fn guide(asks: Asks, question: &str, columns: &[Column], line: Option<&(Stri
         return format!(
             "I measured {}. Which law joins {a} and {b}? Write only that law inside <cgrm></cgrm>, as a book has it and with these names. CGRM fits it to my data, solves it for what I ask, and gives the numbers, their uncertainty and the plot. So don't solve the law, and don't write a fit, a slope, an uncertainty or any words.\n\
              A value that my question gives goes first, as it is: d = 0.6 m. Powers are **. If I also ask for something that comes from the result, its formula goes after the law.\n\
-             Example: \"A string of 0.6 m sounds at nu when a force F stretches it. Fit a line to nu**2 against F and find its linear density mu.\"\n\
-             <cgrm>d = 0.6 m; nu = sqrt(F/mu)/(2*d)</cgrm>\n\
+             Example: \"In 90 s a resistor gives a heat W when a current J goes through it. Fit a line to W against J**2 and find its resistance Rx.\"\n\
+             <cgrm>dt = 90 s; W = Rx*J**2*dt</cgrm>\n\
              Only if there is no law and I ask for nothing but the line:\n\
              <cgrm>slope = f_slope; intercept = f_intercept</cgrm>",
             loaded.join(" and ")
