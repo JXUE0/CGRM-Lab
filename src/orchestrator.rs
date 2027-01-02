@@ -281,7 +281,10 @@ fn leave_the_making(makes: &[&str]) -> String {
     if things.is_empty() {
         return String::new();
     }
-    format!("\n\n(CGRM-Lab makes {} for me in another step. So don't write a program for it, don't draw it with characters, don't say that you can't make it, and don't speak of this note: answer the rest of my question.)", things.join(" and "))
+    format!(
+        "\n\n(CGRM-Lab makes {} for me in another step. So give me only the number or the name that I ask for, with the sums that lead to it. Leave out any drawing with characters, any program and any description of it, don't say that you can't make it, and don't speak of this note.)",
+        things.join(" and ")
+    )
 }
 
 /// Whether a question wants a number, a name or a yes, and not only a thing to see or hear.

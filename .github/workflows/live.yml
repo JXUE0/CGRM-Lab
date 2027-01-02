@@ -1,4 +1,4 @@
-# Temporary: 24 questions, tests/fresh4.json, asked once to the version mended after the exam of fresh3.
+# Temporary: pieces with a number, to see that the model no longer draws them with characters.
 name: Real models
 
 on:
@@ -18,24 +18,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B lab part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "9" }
-          - { name: Qwen3.5 4B lab part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "1", parts: "9" }
-          - { name: Qwen3.5 4B lab part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "2", parts: "9" }
-          - { name: Qwen3.5 4B lab part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "3", parts: "9" }
-          - { name: Qwen3.5 4B lab part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "4", parts: "9" }
-          - { name: Qwen3.5 4B lab part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "5", parts: "9" }
-          - { name: Qwen3.5 4B lab part 6, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "6", parts: "9" }
-          - { name: Qwen3.5 4B lab part 7, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "7", parts: "9" }
-          - { name: Qwen3.5 4B lab part 8, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "8", parts: "9" }
-          - { name: Coder lab part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "9" }
-          - { name: Coder lab part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "1", parts: "9" }
-          - { name: Coder lab part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "2", parts: "9" }
-          - { name: Coder lab part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "3", parts: "9" }
-          - { name: Coder lab part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "4", parts: "9" }
-          - { name: Coder lab part 5, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "5", parts: "9" }
-          - { name: Coder lab part 6, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "6", parts: "9" }
-          - { name: Coder lab part 7, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "7", parts: "9" }
-          - { name: Coder lab part 8, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "8", parts: "9" }
+          - { name: Qwen3.5 4B fresh4 note, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "1", only: "k-washer-es,k-pipe-es,k-bracket-en" }
+          - { name: Qwen3.5 4B fresh3 note, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "1", only: "h-stairs-es,h-frame-es,h-trend-es" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -55,7 +39,7 @@ jobs:
           DEAF: ""
           CAP: "99999"
           CGRM_LIVE_URL: http://127.0.0.1:8080/v1
-          CGRM_LIVE_ONLY: ""
+          CGRM_LIVE_ONLY: ${{ matrix.only }}
           CGRM_LIVE_PART: ${{ matrix.part }}
           CGRM_LIVE_PARTS: ${{ matrix.parts }}
           CGRM_LIVE_SET: ${{ matrix.set }}

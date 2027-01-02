@@ -89,7 +89,9 @@ pub fn goes_round(text: &str) -> bool {
         seen.dedup();
         seen.len() <= 5
     });
-    few || (1..=80).any(|period| tail[period..] == tail[..TAIL - period])
+    // A tube of eight lines drawn over and over took Qwen3.5 4B twenty minutes.
+    let long = bytes.len().checked_sub(2 * TAIL).is_some_and(|from| (81..=400).any(|period| bytes[from + period..] == bytes[from..bytes.len() - period]));
+    few || long || (1..=80).any(|period| tail[period..] == tail[..TAIL - period])
 }
 
 /// What every server took before the limit grew, for the ones whose models hold less.
@@ -651,6 +653,8 @@ mod tests {
     fn a_text_that_goes_round_is_told_from_a_long_one() {
         assert!(goes_round(&("The stairs:\n".to_string() + &"       |\n".repeat(120))));
         assert!(goes_round(&"and so on, ".repeat(90)));
+        let tube = "      |              |\n       \\____________/ \n       |__________|\n      /            \\\n     |              |\n    ( )            ( )\n";
+        assert!(goes_round(&tube.repeat(14)) && !goes_round(&tube.repeat(6)));
         let slope: String = (0..60).map(|i| format!("{}\\\n", " ".repeat(i))).collect();
         assert!(goes_round(&slope));
         let table: String = (0..60).map(|i| format!("| {i} | {} |\n", i * i)).collect();
