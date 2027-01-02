@@ -142,7 +142,13 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     // The last calculation or verdict is the one that answers, also when a piece or a sound comes after it.
     let decides = |(_, r): &&(&Value, &Value)| r["kind"] == "logic" || !values_of(r).is_empty();
     let Some((last, result)) = ran.iter().rev().find(decides).or(ran.last()).copied() else { return of(Agreement::Unchecked) };
-    let sure = |state: Agreement| if doubted && state == Agreement::Checked { Agreement::Part } else { state };
+    // Commands that are in doubt, or that speak of another piece, say nothing against the answer either.
+    let other = doubted || is_another(last, result, question);
+    let sure = |state: Agreement| match state {
+        Agreement::Checked if doubted => Agreement::Part,
+        Agreement::Differs if other => Agreement::Unchecked,
+        state => state,
+    };
     let end = conclusion(answer);
     if let Some(same) = same_verdict(answer, end, last, result) {
         return of(sure(if same { Agreement::Checked } else { Agreement::Differs }));
@@ -204,10 +210,42 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
         (Some(_), ..) => Agreement::Part,
         (None, true, false, true) => Agreement::Checked,
         (None, _, false, _) => Agreement::Part,
+        // "40.1 minutes" and a result in s²/m³ are two things.
+        (None, false, true, _) if !told.iter().any(|w| main.iter().any(|(v, unit)| w.could_be(&Known::engine(*v, *unit)))) => Agreement::Unchecked,
         (None, false, true, _) | (None, true, true, false) if !known.is_empty() => Agreement::Differs,
         _ => Agreement::Unchecked,
     };
     Agreed { state: sure(state), same, own }
+}
+
+/// Whether a command made another piece or another sound than the one of the question, because it leaves out one of its
+/// sizes or frequencies: a plate of 8 x 10 x 50 mm instead of 80 x 50 x 10, or the notes G3 and G#3 for 329.6 and 333.1 Hz.
+fn is_another(command: &Value, result: &Value, question: &str) -> bool {
+    fn numbers(v: &Value, out: &mut Vec<f64>) {
+        match v {
+            Value::Number(n) => out.extend(n.as_f64()),
+            Value::Array(list) => list.iter().for_each(|v| numbers(v, out)),
+            Value::Object(map) => map.values().for_each(|v| numbers(v, out)),
+            _ => {}
+        }
+    }
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+    let asked = scan(question);
+    match result["kind"].as_str() {
+        Some("solid") => {
+            let mut used = Vec::new();
+            numbers(&command["root"], &mut used);
+            // A radius for a diameter, and a wall as the difference of two sizes.
+            let has = |size: f64| used.iter().any(|a| [size, size / 2.0, size * 2.0].iter().any(|s| same(a.abs(), *s)) || used.iter().any(|b| same((a - b).abs(), size) || same((a - b).abs(), size * 2.0)));
+            asked.iter().filter_map(|w| w.in_units_of("1 mm")).any(|size| !has(size))
+        }
+        Some("audio") => {
+            let text = command.to_string();
+            let heard = numbers_of(std::iter::once(result));
+            asked.iter().filter(|w| w.in_units_of("1 Hz").is_some()).any(|w| !text.contains(&w.digits) && !heard.iter().any(|k| w.matches(k)))
+        }
+        _ => false,
+    }
 }
 
 /// The quantities that a calculation gives back: its value, or the ones of the names that it defines.
@@ -253,8 +291,13 @@ fn conclusion(answer: &str) -> &str {
 }
 
 /// Whether the second look of a model takes the result of CGRM: its first sentence with a number has it, and not the one
-/// of the answer of before, because then it only tells what CGRM got.
+/// of the answer of before, because then it only tells what CGRM got. Only a formula or a route can change an answer. Small
+/// models describe a piece or an argument wrong more often than they answer wrong, and then they believe the result.
 pub fn takes_it(second: &str, before: &Agreed, commands: &[Value], results: &[Value], question: &str) -> bool {
+    let ran = results.iter().rev().find(|r| r["ok"] == true && (r["kind"] == "logic" || !values_of(r).is_empty() || r["kind"] == "solid"));
+    if !ran.is_some_and(|r| r["verdict"] == "shortest_path" || !["solid", "audio", "logic"].iter().any(|k| r["kind"] == *k)) {
+        return false;
+    }
     let sentences: Vec<&str> = second.split(['\n']).flat_map(|l| l.split(". ")).filter(|s| !s.trim().is_empty()).collect();
     let Some(head) = sentences.iter().find(|s| !scan(s).is_empty()).or(sentences.first()) else { return false };
     let has = |n: &String| n.split(' ').next().is_some_and(|digits| head.contains(digits));
@@ -364,6 +407,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_formula_or_a_route_changes_an_answer() {
+        let takes = |command: Value, result: Value, second: &str| {
+            let before = Agreed { state: Agreement::Differs, same: vec![], own: vec!["36.33 cm³".into()] };
+            takes_it(second, &before, &[command], &[result], "How much is left?")
+        };
+        let says = "The right volume is 38.09 cm³.";
+        assert!(takes(json!({"op": "eval", "code": "a*b*c"}), json!({"ok": true, "kind": "scalar", "value": 38.09, "unit": "cm^3"}), says));
+        assert!(!takes(json!({"op": "solid"}), json!({"ok": true, "kind": "solid", "volume": {"value": 38.09, "unit": "cm^3"}}), says));
+        let verdict = json!({"ok": true, "kind": "logic", "verdict": "does_not_follow"});
+        assert!(!takes(json!({"op": "entails"}), verdict, "No, it does not follow."));
+    }
+
+    #[test]
     fn an_answer_is_checked_only_by_what_was_calculated() {
         let volume = || json!({"ok": true, "kind": "scalar", "value": 54.4543, "unit": "cm^3"});
         let asked = "A ring of 12.5 mm and 6 holes. What is its volume?";
@@ -392,6 +448,19 @@ mod tests {
         let lake = |answer: &str| standing("How many percent of the fish has it lost?", answer, "100*a*b*c", left());
         assert_eq!(lake("$$100\\% - 35.7\\% = 64.3\\%$$\n\nIt has lost **64.3%**."), Agreement::Part);
         assert_eq!((lake("It is **35.7 %**."), lake("It is **36.9 %**.")), (Agreement::Checked, Agreement::Differs));
+        // The commands speak of something else: another plate, other notes, or seconds squared for minutes.
+        let plate = |size: Value| {
+            let root = json!({"op": "subtract", "children": [{"op": "box", "size": size}, {"op": "cylinder", "diameter": 8, "height": 10}]});
+            let piece = json!({"ok": true, "kind": "solid", "volume": {"value": 38.1, "unit": "cm^3"}});
+            agree("It is **35.85 cm³**.", &[json!({"op": "solid", "root": root})], &[piece], "A plate of 80 mm x 50 mm x 10 mm with a hole of 8 mm. What is its volume?", false).state
+        };
+        assert_eq!((plate(json!([80, 50, 10])), plate(json!([8, 10, 50]))), (Agreement::Differs, Agreement::Unchecked));
+        let notes = json!({"ok": true, "kind": "audio", "strongest_frequency": {"value": 784.15, "unit": "Hz"}});
+        let strings = |command: Value| agree("There are **3.5** beats.", &[command], &[notes.clone()], "Two strings of 329.6 Hz and 333.1 Hz. How many beats?", false).state;
+        assert_eq!(strings(json!({"op": "audio", "tracks": [{"pattern": "G3:1"}]})), Agreement::Unchecked);
+        let odd = json!({"ok": true, "kind": "scalar", "value": 44.44, "unit": "s^2/m^3"});
+        assert_eq!(standing("How many minutes?", "It takes **40.104 minutes**.", "a/b", odd), Agreement::Unchecked);
+        assert_eq!(agree("It is **61.2 cm³**.", &[json!({"op": "eval", "code": "x*pi"})], &[volume()], asked, true).state, Agreement::Unchecked);
         // Cut and not rounded.
         assert_eq!(standing("Which x? Three decimals.", "x = **1.952**", "solve(exp(x) + x - 9, x)", json!({"ok": true, "value": 1.95265})), Agreement::Differs);
         // Small whole numbers, which have no mark of their own in the text.

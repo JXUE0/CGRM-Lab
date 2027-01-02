@@ -75,6 +75,16 @@ pub struct Limits {
     pub no_thinking: bool,
 }
 
+/// Whether a text ends in the same piece again and again, such as a drawing of `|` that never ends. The rule of a table and
+/// a long list of zeros are shorter.
+pub fn goes_round(text: &str) -> bool {
+    const TAIL: usize = 800;
+    let bytes = text.trim_end().as_bytes();
+    let Some(from) = bytes.len().checked_sub(TAIL) else { return false };
+    let tail = &bytes[from..];
+    (1..=80).any(|period| tail[period..] == tail[..TAIL - period])
+}
+
 /// What every server took before the limit grew, for the ones whose models hold less.
 const SMALL_MAX_TOKENS: u32 = 2048;
 
@@ -556,7 +566,7 @@ fn stream_here<F: FnMut(&str, bool)>(
                         drop(reader);
                         return Err("Cancelled by user.".into());
                     }
-                    if full.len() > limits.max_visible {
+                    if full.len() > limits.max_visible || goes_round(&full) {
                         too_long = true;
                         drop(reader);
                         break;
@@ -629,6 +639,14 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn a_text_that_goes_round_is_told_from_a_long_one() {
+        assert!(goes_round(&("The stairs:\n".to_string() + &"       |\n".repeat(120))));
+        assert!(goes_round(&"and so on, ".repeat(90)));
+        let table: String = (0..60).map(|i| format!("| {i} | {} |\n", i * i)).collect();
+        assert!(!goes_round(&table) && !goes_round(&"|".repeat(200)));
+    }
 
     #[test]
     fn an_address_works_as_people_write_it() {

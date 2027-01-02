@@ -16,7 +16,7 @@ use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{agree, check_reply, claims_cgrm, describe, takes_it, Agreement};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
-use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
+use crate::llm_client::{chat_completion_stream_ex, goes_round, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
 use crate::numbers::{scan, NumberCheck};
 use crate::sci_module::by_hand;
 
@@ -203,6 +203,12 @@ fn said(role: &str, content: impl Into<String>) -> ChatMsg {
     ChatMsg { role: role.into(), content: content.into() }
 }
 
+/// Whether a question gives some unit. To `x = 1, 2, 3; y = 3.1, 5.2, 6.8` two models added the s and the cm of an example
+/// of Lab, and the slope of 2.01 came out as 0.0201 m/s.
+fn gives_unit(question: &str, unit: &str) -> bool {
+    unit.is_empty() || scan(question).iter().any(|w| w.has_unit()) || question.split(|c: char| !c.is_alphanumeric() && c != '/' && c != '^').any(|w| w == unit)
+}
+
 const INVENTED: &str = "The model told a result that CGRM never gave, so Lab asked it again";
 
 /// For an answer that speaks of results when nothing ran.
@@ -275,14 +281,14 @@ fn leave_the_making(makes: &[&str]) -> String {
     if things.is_empty() {
         return String::new();
     }
-    format!("\n\n(CGRM-Lab makes {} for me in another step. So don't write a program for it, don't say that you can't make it, and don't speak of this note: answer the rest of my question.)", things.join(" and "))
+    format!("\n\n(CGRM-Lab makes {} for me in another step. So don't write a program for it, don't draw it with characters, don't say that you can't make it, and don't speak of this note: answer the rest of my question.)", things.join(" and "))
 }
 
 /// Whether a question wants a number, a name or a yes, and not only a thing to see or hear.
 fn wants_a_value(prompt: &str) -> bool {
     const WORDS: &[&str] = &[
         "cuánt", "cuant", "cuál", "cual ", "cuales", "dónde", "donde", "calcula", "halla", "encuentra", "obtén", "obten ", "averigua", "resuelve", "estima", "dime", "qué volumen", "que volumen",
-        "qué masa", "qué peso", "qué área", "qué tan", "se deduce", "es posible", "es mayor", "es menor", "hay ", "pesa", "how many", "how much", "how far", "how long", "how fast", "how high", "how big", "how heavy",
+        "qué masa", "qué peso", "qué área", "qué porcentaje", "qué parte", "qué fracción", "qué distancia", "qué velocidad", "qué temperatura", "qué altura", "qué longitud", "qué tiempo", "qué número", "qué valor", "qué probabilidad", "qué tan", "se deduce", "es posible", "es mayor", "es menor", "hay ", "pesa", "how many", "how much", "how far", "how long", "how fast", "how high", "how big", "how heavy",
         "how old", "how soon", "how often", "how late", "what", "which", "where", "when ", "calculate", "find ", "solve", "compute", "determine", "estimate", "tell me", "does it follow", "is it ", "are they", "do they",
         "ajusta", "fit a", "who ", "quién", "quien ",
     ];
@@ -585,7 +591,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
         let mut msgs = Vec::with_capacity(history.len() + 2);
-        let free = if toggles.mode == RoutingMode::Off || !given.is_empty() { Vec::new() } else { closed(registry, toggles, &[]) };
+        // With the list in front, Qwen3.5 4B told a sum in tags that nobody runs. A question for a number doesn't need it.
+        let alone = toggles.mode == RoutingMode::Off || !given.is_empty() || (toggles.first && wants_a_value(prompt) && !asks_to_make(prompt));
+        let free = if alone { Vec::new() } else { closed(registry, toggles, &[]) };
         msgs.extend(may_ask(&free).map(|text| said("system", text)));
         msgs.extend_from_slice(history);
         msgs.push(said("user", asked.clone()));
@@ -660,8 +668,15 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     on_event(ProgressEvent::Stage("writing"));
     let mut msgs = history.to_vec();
     msgs.push(said("user", format!("{prompt}{}", leave_the_making(&makes))));
-    let alone = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
+    let mut alone = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
     turn.add_completion(&alone);
+    if goes_round(&alone.content) {
+        let again = EndpointConfig { temperature: cfg.temperature.max(RETRY_TEMPERATURE), ..cfg.clone() };
+        turn.process_log.push("The model repeated the same text, so it answers again".into());
+        on_event(ProgressEvent::Stage("writing"));
+        alone = ask(&again, &msgs, ALONE, None, cancel, &mut on_event)?;
+        turn.add_completion(&alone);
+    }
     let answer = sanitize_visible_reply(&alone.content);
     if answer.is_empty() {
         return run_commands(work, active_ids, None, turn, &mut on_event);
@@ -901,6 +916,9 @@ fn run_commands(
                 Some(_) => "making",
             }));
             let t_cmd = Instant::now();
+            if cmd["op"] == "assert" && cmd["o"].is_array() && !gives_unit(question, cmd["unit"].as_str().unwrap_or_default()) {
+                cmd.as_object_mut().unwrap().remove("unit");
+            }
             let mut res = registry.dispatch_command(&mut turn.ctx, &active_ids, cmd);
             let better = res.as_object_mut().and_then(|r| r.remove("written"));
             let ok = res["ok"].as_bool().unwrap_or(false);
@@ -1636,6 +1654,14 @@ mod tests {
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
         assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
+    }
+
+    #[test]
+    fn units_that_nobody_gave_are_told_apart() {
+        let bare = "Fit a line to x = 1, 2, 3 and y = 3.1, 5.2, 6.8.";
+        assert!(!gives_unit(bare, "s") && !gives_unit(bare, "cm") && gives_unit(bare, ""));
+        assert!(gives_unit("t = 1, 2, 3 s and d = 2.1, 3.9, 6.2 m", "cm"));
+        assert!(gives_unit("pressures of 1.1, 1.3 and 1.9 atm", "atm"));
     }
 
     fn answered_first(prompt: &str, replies: Vec<&str>) -> (TurnOutcome, Agreement, Vec<String>) {

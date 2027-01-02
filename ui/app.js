@@ -551,7 +551,7 @@ async function listen() {
     on("turn:stage", ({ key }) => {
       // Only an answer that is already on the screen gets compared or revised. A stop in a comparison stops both sides.
       const checking = !state.live.compare && (state.live.checking || key === "comparing");
-      set({ stage: key, checking, text: key === "revising" ? `${state.live.text}\n\n` : state.live.text });
+      set({ stage: key, checking, text: key === "writing" ? "" : key === "revising" ? `${state.live.text}\n\n` : state.live.text });
       drawBusy();
     }),
     // While CGRM checks, nothing shows the thoughts, and drawing again would take away what the person selects.

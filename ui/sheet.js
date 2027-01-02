@@ -230,7 +230,12 @@ function standing(sheet, turn, top) {
   if (a.state === "differs") {
     const { revision, corrected } = turn.answered || {};
     const then = revision ? t(corrected ? "differsChanged" : "differsKept") : "";
-    return [resultBlock("fails.words", t("differs"), [gives && !made ? t("differsGives", gives) : t("differsSome"), t("differsWhy"), then].filter(Boolean).join(" ")), ...piece];
+    // A route is only a list of roads. A piece and an argument are easy to describe wrong, and the person can look at them.
+    const last = sheet.results.findLast((r) => r?.ok && ["solid", "logic", "scalar"].includes(r.kind));
+    const why = last?.kind === "solid" ? [t("differsPiece")]
+      : last?.kind === "logic" && last.verdict !== "shortest_path" && gives ? [t("differsLogic", gives)]
+      : [gives && !made ? t("differsGives", gives) : t("differsSome"), t("differsWhy")];
+    return [resultBlock("fails.words", t("differs"), [...why, then].filter(Boolean).join(" ")), ...piece];
   }
   if (a.state === "part") {
     if (sheet.doubts?.length && top?.classList.contains("unknown")) return [top];

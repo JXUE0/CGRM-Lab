@@ -102,6 +102,23 @@ impl Written {
         self.unit.as_ref().map(|u| u.dims) == other.unit.as_ref().map(|u| u.dims)
     }
 
+    /// Whether both can be the same quantity: 40 minutes is never so many s²/m³.
+    pub fn could_be(&self, known: &Known) -> bool {
+        let Some(unit) = &self.unit else { return true };
+        known.dims.is_none_or(|d| d == ZERO_DIMS || d == unit.dims)
+    }
+
+    /// Its value in the unit of `like`, such as `1 mm`, when it is one of those.
+    pub fn in_units_of(&self, like: &str) -> Option<f64> {
+        let like = scan(like).into_iter().next()?;
+        let (mine, unit) = (self.unit.as_ref()?, like.unit.as_ref()?);
+        (mine.dims == unit.dims).then(|| self.readings[0].0 * mine.scale / unit.scale)
+    }
+
+    pub fn has_unit(&self) -> bool {
+        self.unit.is_some()
+    }
+
     pub fn matches(&self, known: &Known) -> bool {
         self.fits(known, |value| self.shows(value))
     }
