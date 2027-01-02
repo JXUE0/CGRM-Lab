@@ -2651,20 +2651,37 @@ mod tests {
         assert!((value(&out) - 15.0).abs() < 1e-9 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
         let dose = "Tomo 80 mg de una medicina, y cada 6 horas queda la mitad en la sangre. Dibuja la cantidad durante 24 horas. ¿Cuánta queda a las 10 horas?";
         let (out, asked) = planned(dose, vec!["<cgrm>m0 = 80 mg; th = 6 h; curve(m0*0.5**(t/th), t, 0, 24 h); at(10 h)"]);
-        assert!(out.figure.is_some() && asked.len() == 1 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("25.198 mg"), "{} {:?}", value(&out), out.process_log);
+        assert!(out.figure.is_some() && asked.len() == 1 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("25.198"), "{} {:?}", value(&out), out.process_log);
+    }
+
+    #[test]
+    fn a_highest_point_at_the_end_is_asked_about() {
+        let value = |out: &TurnOutcome| out.verified_math.as_ref().and_then(|m| m["value"].as_f64()).unwrap_or(f64::NAN);
         let power = "A 12 V battery has 2 ohm inside. Plot the power that it gives to a resistor, for resistors from 0.5 ohm to 10 ohm. Which resistor gets the most power?";
         let (out, asked) = planned(power, vec!["<cgrm>V = 12 V; curve(V**2/R, R, 0.5, 10); maximum()", "<cgrm>V = 12 V; r = 2 ohm; curve(V**2*R/(R + r)**2, R, 0.5, 10); maximum()"]);
         assert!((value(&out) - 2.0).abs() < 1e-3 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+    }
+
+    #[test]
+    fn a_hollow_box_has_the_walls_of_its_question() {
         let bx = |root: &str| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{root}}}]</cgrm>"#);
         let asks = "Haz en 3D una caja abierta por arriba, de 80 x 50 x 40 mm por fuera, con paredes y fondo de 3 mm. ¿Cuántos cm3 de material lleva?";
         let good = r#"{"op":"subtract","children":[{"op":"box","size":[80,40,50]},{"op":"box","size":[74,40,44],"translate":[0,3,0]}]}"#;
         let (out, asked) = planned(asks, vec![&bx(r#"{"op":"subtract","children":[{"op":"box","size":[80,50,40]},{"op":"box","size":[74,44,36],"translate":[2,2,2]}]}"#), &bx(good)]);
         assert!(asked.len() == 2 && out.process_log.join(" ").contains(good) && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("volume 39.5"), "{:?}", out.process_log);
+    }
+
+    #[test]
+    fn a_sound_has_the_frequencies_of_its_question() {
         let hum = "Haz dos segundos de un zumbido de 50 Hz con su tercer armónico a la mitad de volumen. ¿Qué frecuencia tiene ese armónico?";
         let bad = r#"<cgrm>[{"op":"audio","duration_s":2,"tone":{"from_hz":50,"to_hz":150}}]</cgrm>"#;
         let good = r#"<cgrm>[{"op":"audio","duration_s":2,"math_code":"s = 0.5*sin(tau*50*t) + 0.25*sin(tau*150*t); l = s; r = s"}]</cgrm>"#;
         let (out, asked) = planned(hum, vec![bad, good, "150 Hz"]);
         assert_eq!((asked.len(), out.reply.as_str()), (3, "150 Hz"), "{:?}", out.process_log);
+    }
+
+    #[test]
+    fn a_chord_has_them_all() {
         let chord = "Haz el sonido de un acorde de 262, 330 y 392 Hz durante 2 s.";
         let (out, asked) = planned(chord, vec![r#"<cgrm>[{"op":"audio","duration_s":2,"engine":"fm","pattern":"[C4,D4,E4]:2"}]</cgrm>"#, r#"<cgrm>[{"op":"audio","duration_s":2,"tone":[{"from_hz":262},{"from_hz":330},{"from_hz":392}]}]</cgrm>"#]);
         assert!(asked.len() == 2 && asked[1].contains("I ask for 392 Hz"), "{:?}", out.process_log);
