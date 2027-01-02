@@ -26,16 +26,34 @@ const DRAWS: &[&str] = &["curve(", "mark(", "plot(", "residuals(", "show(", "tit
 /// Words that ask for something that CGRM works out of a list.
 const OF_DATA: &[&str] = &[
     "ajust", "recta", "pendiente", "tendencia", "regres", "mínimos cuadrados", "minimos cuadrados", "media", "promedio", "mediana", "desviación", "desviacion", "varianza", "dispersión", "dispersion",
-    "correlación", "correlacion", "error estándar", "error estandar", "gráfica", "grafica", "gráfico", "grafico", "dibuja", "representa",
-    "fit", "line", "slope", "trend", "regression", "least squares", "mean", "average", "median", "deviation", "variance", "spread", "correlation", "standard error", "plot", "graph", "chart", "draw",
+    "correlación", "correlacion", "error estándar", "error estandar",
+    "fit", "line", "slope", "trend", "regression", "least squares", "mean", "average", "median", "deviation", "variance", "spread", "correlation", "standard error",
 ];
+
+const OF_PLOT: &[&str] = &["gráfica", "grafica", "gráfico", "grafico", "dibuja", "representa", "plot", "graph", "chart", "draw"];
+
+/// Words that ask for a number, whatever it is.
+const OF_NUMBER: &[&str] = &["calcula", "halla", "encuentra", "determina", "estima", "obtén", "obten", "deduce", "cuánt", "cuant", "qué", "cuál", "calculate", "find", "determine", "estimate", "obtain", "how", "what", "which", "get"];
+
+/// Whether one of the words starts somewhere in the text. "Recta" is in "rectangular" too.
+fn has(text: &str, words: &[&str]) -> bool {
+    let low = text.to_lowercase();
+    words.iter().any(|w| low.match_indices(w).any(|(i, _)| !low[..i].ends_with(char::is_alphanumeric) && !low[i..].starts_with("rectang")))
+}
+
+/// Whether a question that goes on from a table still speaks of it. "And who was Huygens?" doesn't.
+pub fn goes_on(text: &str) -> bool {
+    text.contains(|c: char| c.is_ascii_digit()) || has(text, OF_DATA) || has(text, OF_PLOT)
+}
+
+/// Whether a question wants its data drawn and no number, which needs no model.
+pub fn only_plot(question: &str) -> bool {
+    has(question, OF_PLOT) && !has(question, OF_DATA) && !has(question, OF_NUMBER) && !question.contains('?')
+}
 
 /// Which short way a question has, if any. `plots` is whether its words ask for a plot.
 pub fn asks(question: &str, columns: &[Column], plots: bool) -> Option<Asks> {
-    let low = question.to_lowercase();
-    // "recta" is in "rectangular" too.
-    let starts = |w: &str| low.match_indices(w).any(|(i, _)| !low[..i].ends_with(char::is_alphanumeric) && !low[i..].starts_with("rectang"));
-    if !columns.is_empty() && OF_DATA.iter().any(|w| starts(w)) {
+    if !columns.is_empty() && (has(question, OF_DATA) || has(question, OF_PLOT)) {
         return Some(Asks::Data);
     }
     plots.then_some(Asks::Curve)
@@ -216,6 +234,9 @@ pub fn plot(question: &str, columns: &[Column], formulas: &[String], results: &[
     let low = question.to_lowercase();
     let rest = if low.contains("resid") { "; residuals({f})" } else { "" };
     let Some((x, y, f)) = fit_of(formulas) else {
+        if let Some((x, y)) = line_of(question, columns) {
+            return vec![format!("plot({x}, {y})")];
+        }
         let [x, y, ..] = columns else { return Vec::new() };
         return if x.values.len() == y.values.len() { vec![format!("plot({}, {})", x.name, y.name)] } else { Vec::new() };
     };
@@ -267,6 +288,15 @@ mod tests {
         assert_eq!(way("¿Qué número sigue? 2, 4, 8, 16", false), None);
         assert_eq!(way("Two dice with the faces 1, 2, 3, 4, 5, 6. How likely is a 7?", false), None);
         assert_eq!(way("A box has a rectangular base. Its sides are 10, 20, 30 mm. What is its volume?", false), None);
+    }
+
+    #[test]
+    fn a_plot_of_the_data_alone_is_told_apart() {
+        assert!(only_plot("L = 1, 2, 3 m; T = 2, 2.8, 3.5 s. Dibuja T**2 frente a L.") && only_plot("Plot these points: x = 1, 2; y = 3, 4"));
+        assert!(!only_plot("Dibuja T frente a L y calcula g") && !only_plot("Plot the data with their line") && !only_plot("Plot T against L. Is it straight?"));
+        assert!(goes_on("¿Y con 450 Hz?") && goes_on("And now plot it") && !goes_on("And who was Huygens?"));
+        let q = "L = 1, 2, 3 m; T = 2, 2.8, 3.5 s. Dibuja L frente a T**2.";
+        assert_eq!(plot(q, &columns(q), &[], &[]), ["plot(T**2, L)"]);
     }
 
     #[test]

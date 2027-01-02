@@ -569,8 +569,14 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
 
     // The model writes the formula, and Lab and CGRM do the rest. Nothing of this asks the model which way to take.
     if auto && toggles.sci {
-        let data = columns(&routed);
-        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && asks_for_plot_of(&routed)) {
+        // A question that goes on from another keeps its data, and the lists of its own take their place.
+        let mut data = columns(&routed[..routed.len() - prompt.len()]);
+        for c in columns(prompt) {
+            data.retain(|d| d.name != c.name);
+            data.push(c);
+        }
+        let goes_on = routed.len() == prompt.len() || formulas::goes_on(prompt);
+        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && asks_for_plot_of(&routed)).filter(|_| goes_on) {
             let work = Work { cfg, history, prompt, routed: &routed, question: &question, asked: prompt.to_string(), registry, toggles, cancel, itself: false, explain };
             return run_formulas(work, asks, &data, turn, &mut on_event);
         }
@@ -727,6 +733,13 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
     if !data.is_empty() {
         turn.process_log.push(format!("Lab read the data of the question: {}", data.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
+    if asks == Asks::Data && !work.explain && formulas::only_plot(work.routed) {
+        calculate(&work, &mut turn, asks, data, None, "", 1, on_event);
+        if turn.used.contains(&"canvas") {
+            let status = turn.used_status();
+            return Ok(turn.finish(String::new(), status, question));
+        }
+    }
     let mut again = cfg.clone();
     let mut doubted = None;
     let mut before = String::new();
@@ -818,6 +831,7 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
         }
         (command, result)
     };
+    let wrote = plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
     for (command, of_model) in plan {
         let (command, result) = run(&mut *turn, command);
         if result["ok"] == true {
@@ -839,7 +853,7 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
     let codes: Vec<String> = commands.iter().zip(&results).filter(|(c, r)| c["op"] == "eval" && r["ok"] == true).filter_map(|(c, _)| Some(c["code"].as_str()?.to_string())).collect();
     if tried.error.is_none() && !text.is_empty() {
         tried.error = match asks {
-            Asks::Data if codes.is_empty() => Some("There is no formula for CGRM in that.".to_string()),
+            Asks::Data if !wrote => Some("There is no formula for CGRM in that.".to_string()),
             Asks::Curve if !draws.iter().any(|d| d.starts_with("curve(")) => Some("Nothing is drawn yet: end with curve(formula, variable, from, to).".to_string()),
             _ => None,
         };
@@ -1914,6 +1928,27 @@ mod tests {
         assert!(drawn.contains("plot(L, T**2, f); residuals(f); show(g)"), "{drawn}");
         assert!(asked[0].contains("The line of T**2 against L is ready"));
         assert_eq!(crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).split("; ").last(), Some("g = 9.71 ± 0.14 m/s^2"));
+    }
+
+    #[test]
+    fn data_that_only_want_a_plot_need_no_model() {
+        let table = "L = 0.4, 0.5, 0.6, 0.7 m\nT = 1.20, 1.35, 1.47, 1.63 s";
+        let (out, asked) = planned(&format!("{table}\nDibuja T frente a L."), vec![]);
+        assert_eq!((asked.len(), out.reply.as_str(), out.figure.is_some(), &out.status), (0, "", true, &TurnStatus::CgrmUsed(vec!["canvas".into()])), "{:?}", out.process_log);
+    }
+
+    #[test]
+    fn a_question_that_goes_on_from_a_table_keeps_its_data() {
+        let (base, reqs) = spawn_scripted_server(["<cgrm>g = 4*pi**2/f_slope", "A Dutch scientist."].map(|r| (true, r.to_string(), 20, 10)).to_vec());
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let history = [said("user", PENDULUM), said("assistant", "g = 9.71 ± 0.14 m/s^2")];
+        let go = |prompt: &str| run_turn(&cfg, &history, prompt, &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("a turn");
+        let out = go("Y ahora con T = 1.30, 1.45, 1.57, 1.73, 1.84, 1.96, 2.07 s, ajusta la recta otra vez.");
+        let g = out.verified_math.unwrap()["value"].as_f64().unwrap();
+        assert!(g > 9.0 && g < 9.6, "{g}");
+        let out = go("And who was Huygens?");
+        assert_eq!((out.reply.as_str(), out.status), ("A Dutch scientist.", TurnStatus::PassiveBypassed));
+        assert_eq!(reqs.lock().unwrap().len(), 2);
     }
 
     #[test]

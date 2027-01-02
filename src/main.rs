@@ -747,6 +747,7 @@ fn check_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: String
             turn.llm_ms += old.llm_ms;
             turn.rounds += old.rounds;
             turn.process_log.splice(0..0, old.process_log);
+            turn.thinking = [old.thinking, turn.thinking].iter().map(|t| t.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join("\n\n");
             with_session(&state, &session_id, |sess| {
                 *sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")? = turn;
                 let _ = save_session(sess);

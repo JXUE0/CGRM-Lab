@@ -504,7 +504,7 @@ export function turnView(turn, sheet, actions) {
   function comparison() {
     const side = (title, reply, check, usage, off) => h("div",
       h("h2", title, h("span.count", t("tokens", usage?.total_tokens ?? "?"))),
-      reply?.trim() ? [explanation(reply, check?.marks), copyButton(reply, "copyAnswer"), numberCheck(check)] : h("p.note", t("noExplanation")),
+      reply?.trim() ? [explanation(reply, check?.marks), copyButton(reply, "copyAnswer"), numberCheck(check)] : h("p.note", t(off || !commands.length ? "noExplanation" : "byCommand")),
       turn.compare_use_off_in_context === off
         ? h("p.note", t("usedForNext"))
         : h("button.link", { type: "button", onclick: () => actions.useOff(off) }, t("useForNext")));

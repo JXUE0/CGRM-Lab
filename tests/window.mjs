@@ -13,12 +13,7 @@ const [exe, shots] = process.argv.slice(2).map((p) => resolve(p));
 const SCRIPT = [
   {
     about: "pendulum",
-    commands: [
-      { op: "assert", s: "L", r: "x", o: [0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1], unit: "m" },
-      { op: "assert", s: "T", r: "y", o: [1.2, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97], unit: "s", err: 0.01 },
-      { op: "eval", code: "f = fit_line(L, T**2); g = 4*pi**2/f_slope" },
-      { op: "figure", code: 'title("Gravity from a pendulum"); plot(L, T**2, f); residuals(f); show(g)' },
-    ],
+    formulas: "g = 4*pi**2/f_slope",
     reply: `For small swings the period follows
 \\[ T = 2\\pi\\sqrt{\\frac{L}{g}} \\quad\\Rightarrow\\quad T^2 = \\frac{4\\pi^2}{g}\\,L \\]
 so the slope of the line gives gravity.
@@ -48,11 +43,7 @@ The result is **g = 9.71 ± 0.14 m/s²**, which is 1.0 % below the standard 9.81
   },
   {
     about: "filter",
-    commands: [
-      { op: "assert", s: "R", r: "v", o: 4.7, unit: "kohm" },
-      { op: "assert", s: "C", r: "v", o: 100, unit: "uF" },
-      { op: "eval", code: "tau = R*C" },
-    ],
+    formulas: "R = 4.7 kohm; C = 100 uF; tau = R*C; curve(1 - exp(-t/tau), t, 0, 5*tau)",
     reply: "The time constant is \\(\\tau = RC\\) = **0.47 s**. After five of them, 2.35 s, the filter is full.",
   },
 ];
@@ -62,8 +53,7 @@ SCRIPT.unshift(
   {
     // The formula of another law, which a model copied from an example. It has the right unit.
     about: "seven strings",
-    commands: [...SCRIPT[0].commands.slice(0, 2), { op: "eval", code: "f = fit_line(L, T**2); g = 2/f_slope" }],
-    again: [],
+    formulas: "g = 2/f_slope",
     reply: "The slope gives **g = 0.492 m/s²**.",
   }
 );
@@ -71,13 +61,7 @@ SCRIPT.push(
   {
     // g_0 is a constant of CGRM, and the plot showed it beside the calculated gravity.
     about: "three strings",
-    commands: [
-      { op: "assert", s: "L", r: "v", o: [0.4, 0.7, 1], unit: "m" },
-      { op: "assert", s: "T", r: "v", o: [1.27, 1.68, 2.01], unit: "s", err: 0.01 },
-      { op: "eval", code: "t2 = T**2; f = fit_line(L, t2)" },
-      { op: "eval", code: "g_0 = 4*pi**2/f_slope" },
-      { op: "figure", code: 'title("Period and length"); plot(L, t2, f); residuals(f); show(g_0 in m/s^2)' },
-    ],
+    formulas: "L = [0.4, 0.7, 1] m; f = fit_line(L, T**2); g_0 = 4*pi**2/f_slope",
     reply: "The slope gives the gravity: **g = 9.8 m/s²**.",
   },
   { about: "Huygens", commands: [], reply: "He was a Dutch scientist who made the first good clock with a pendulum, in 1656." },
@@ -148,7 +132,7 @@ const model = createServer((req, res) => {
     const { messages } = JSON.parse(body);
     requests.push(messages);
     const own = ["CGRM ran nothing", "Nobody has checked", "To check that answer", "Here you don't answer"]; // what Lab says by itself
-    const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>") && !own.some((x) => m.content.startsWith(x)))?.content || "";
+    const asked = messages.findLast((m) => m.role === "user" && (!m.content.includes("<res>") || m.content.includes("CGRM already calculated it")) && !m.content.includes("Write all the formulas again") && !own.some((x) => m.content.startsWith(x)))?.content || "";
     const script = SCRIPT.find((s) => asked.includes(s.about));
     const last = messages.at(-1).content;
     const alone = messages[0].role !== "system" && !last.includes("<res>") && !last.includes("<picture>");
@@ -158,8 +142,10 @@ const model = createServer((req, res) => {
         ? script.second
       : alone
         ? script?.reply ?? "I think it is about 0.5 s."
-        : script.again && last.includes("Send all the commands again")
-          ? `<cgrm>${JSON.stringify(script.again)}</cgrm>`
+        : last.includes("CGRM already calculated it")
+          ? script.reply
+        : script.formulas
+          ? `<cgrm>${script.formulas}</cgrm>`
         : last.includes("<res>") || last.includes("write the answer now") || !script.commands.length
           ? script.reply
           : `<cgrm>${JSON.stringify(script.commands)}</cgrm>`;
@@ -201,12 +187,28 @@ try {
   assert.ok(await evaluate("document.fonts.check('16px \"Host Grotesk\"') && document.fonts.check('16px \"GFS Neohellenic\"')"), "the fonts are in the app");
   await look("1-start");
 
-  // An answer with data and a plot
+  // What the model answered alone, which CGRM checks when the person asks for it
+  const said = (what) => until(what, "!document.querySelector('#live') && !!document.querySelector('#main > .sheet:last-child .text .katex, #main > .sheet:last-child .text p')");
+  const check = async (what) => {
+    assert.equal(requests.at(-1)[0].role, "user", "a model alone gets nothing of Lab");
+    assert.equal(await evaluate("document.querySelectorAll('#main > .sheet:last-child .result').length"), 0, "nothing looks checked");
+    await click("#main > .sheet:last-child .check button", "Have CGRM check it");
+    await until(what, "!document.querySelector('#live') && !!document.querySelector('#main > .sheet:last-child .result')");
+  };
+
+  // Measurements with a plot: the model writes one formula, and nothing else is asked
   await click(".example", "Gravity");
   await answered("the answer");
   await until("the plot", "document.querySelector('.picture img')?.naturalWidth > 0");
   let text = await sheet();
   assert.match(text, /9\.7\d ± 0\.14\s*m\/s²/, "the engine's result");
+  assert.match(text, /The model only wrote the command/);
+  assert.equal(requests.length, 1);
+  assert.ok(requests[0].length === 2 && requests[0][0].content.length < 2400, `the guide has ${requests[0][0].content.length} letters`);
+  await look("2-formula");
+  await click("#main .text button, #main .col button", "Ask the model to explain it");
+  await until("the explanation", "!document.querySelector('#live') && document.querySelector('.text')?.innerText.includes('so the slope')");
+  text = await sheet();
   assert.match(text, /3 of 4 numbers match CGRM/, "the check of the text");
   assert.match(text, /on its own: 1\.0 %/);
   assert.doesNotMatch(text, /in doubt/, "a right g is not doubted");
@@ -241,7 +243,9 @@ try {
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
   await click(".example", "Did it rain?");
-  await answered("the verdict");
+  await said("the answer of the model alone");
+  await look("4-alone");
+  await check("the verdict");
   text = await sheet();
   assert.match(text, /It doesn't follow/);
   assert.match(text, /The case that breaks it/);
@@ -260,7 +264,8 @@ try {
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
   await click(".example", "Five talks");
-  await answered("the order");
+  await said("the answer about the talks");
+  await check("the order");
   assert.match(await sheet(), /There is only one solution/);
   await look("6-puzzle");
 
@@ -271,7 +276,7 @@ try {
   await answered("the sound");
   await until("the player", "document.querySelector('audio')?.duration > 3.9 && document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(await evaluate("document.querySelector('.result').innerText"), /^4\s+Checked\.[^]*Beats per second\. It is the difference/, "what was asked, and not the strongest frequency");
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^4\s+Beats per second\. It is the difference/, "what was asked, and not the strongest frequency");
   assert.match(text, /44[04][\d.]* Hz/);
   await look("10-sound");
   await type(".step input[inputmode=decimal]", "2");
@@ -285,6 +290,7 @@ try {
   await until("the views", "document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
   assert.match(text, /Mass\. Measured on its exact shape/);
+  assert.match(text, /The model only wrote the command/);
   const grams = async () => Number((await sheet()).match(/Mass\s+([\d.]+) g/)[1]);
   const heavy = await grams();
   const expected = (60 * 40 - Math.PI * (25 + 4 * 4)) * 8 * 2.7e-3;
@@ -321,7 +327,8 @@ try {
   await until("the examples again", "document.querySelector('.example')");
   await type("#question", "A tile is out of place by x = 0 +/- 0.5 mm. Calculate the square of x.");
   await click("#ask", "Ask");
-  await answered("the square");
+  await said("the square of the model");
+  await check("the square");
   assert.match(await evaluate("document.querySelector('.result').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
   await look("14-approximate");
 
@@ -333,7 +340,6 @@ try {
   await answered("the doubtful g");
   assert.ok(requests.some((m) => /law of a pendulum/.test(m.at(-1).content)), "the model is asked again");
   assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /^0\.49\d* ± [^]*g is in doubt\. With the slope of your line/);
-  assert.match(await evaluate("document.querySelector('.check').innerText"), /^The result above is in doubt/);
   await look("15-doubt");
 
   // One gravity on the sheet, and not the constant too
@@ -343,7 +349,7 @@ try {
   await click("#ask", "Ask");
   await answered("the named gravity");
   await until("its plot", "document.querySelector('.picture img')?.naturalWidth > 0");
-  assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*Checked\.[^]*\bg, calculated by CGRM/);
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*\bg, calculated by CGRM/);
   const told = await evaluate("document.querySelector('.picture img').alt");
   console.log("RECORD plot", told);
   assert.doesNotMatch(told, /9\.80?[67]/);
@@ -407,7 +413,9 @@ try {
   await until("the examples again", "document.querySelector('.example')");
   await type("#question", "A crate holds 6 bags of 12 kg. How much do they weigh in all?");
   await click("#ask", "Ask");
-  await until("the answer before the check", "document.querySelector('#live .text')?.innerText.includes('90 kg') && document.querySelector('#live .stage')");
+  await said("the answer of the crate");
+  await click("#main .check button", "Have CGRM check it");
+  await until("the answer while it is checked", "document.querySelector('#live .text')?.innerText.includes('90 kg') && document.querySelector('#live .stage')");
   assert.match(await evaluate("document.querySelector('#live .check').innerText"), /nothing in it is confirmed yet/);
   await look("19-checking");
   await answered("the difference");
@@ -419,6 +427,8 @@ try {
   // A check that the person skips leaves the answer, and says that nobody checked it
   await type("#question", "A lighthouse has 200 steps of 20 cm. How tall is it?");
   await click("#ask", "Ask");
+  await until("the answer of the lighthouse", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
+  await click("#main > .sheet:last-child .check button", "Have CGRM check it");
   await until("the way to skip it", "document.querySelector('#ask').textContent === 'Skip the check'");
   await click("#ask", "Skip the check");
   await until("the answer alone", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
@@ -429,7 +439,7 @@ try {
   // With and without CGRM
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
-  await type("#question", "A filter has R = 4.7 kohm and C = 100 uF. Calculate its time constant.");
+  await type("#question", "A filter has R = 4.7 kohm and C = 100 uF. Calculate its time constant and plot its charge, 1 - exp(-t/tau), for five of them.");
   await click("#compare", "Compare");
   await answered("the comparison");
   text = await sheet();

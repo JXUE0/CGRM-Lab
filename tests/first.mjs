@@ -117,6 +117,8 @@ try {
   assert.doesNotMatch(await page(), /Lab needs a model|One download|Downloading/);
 
   await click(".example", "Did it rain?");
+  await until("the answer of the model", "!document.querySelector('#live') && !!document.querySelector('#main .check button')");
+  await click("#main .check button", "Have CGRM check it");
   await until("the answer", "document.querySelector('#main .result')?.innerText.includes(\"It doesn't follow\") && !document.querySelector('#live')");
   assert.deepEqual(problems, []);
 
@@ -155,6 +157,8 @@ try {
   ({ evaluate, until, look, click, problems } = await drive(shots, broken));
   await until("the only model", online);
   await click(".example", "Did it rain?");
+  await until("the answer of the model", "!document.querySelector('#live') && !!document.querySelector('#main .check button')");
+  await click("#main .check button", "Have CGRM check it");
   await until("the answer of the only model", answered);
   assert.deepEqual([...new Set(sent)], [running], "the question goes to the model that the window shows");
   assert.deepEqual(problems, []);
@@ -189,6 +193,8 @@ try {
   await until("the model that runs", online);
   assert.equal(JSON.parse(readFileSync(join(third, "cgrm-lab", "config.json"), "utf8")).endpoint.model, running);
   await click("#ask", "Ask");
+  await until("the answer of the model", "!document.querySelector('#live') && !!document.querySelector('#main .check button')");
+  await click("#main .check button", "Have CGRM check it");
   await until("the answer", answered);
   assert.deepEqual(sent.slice(0, 2), ["vendor/last-model", running]);
 
@@ -203,7 +209,7 @@ try {
   const rain = "Si llueve, la calle se moja. La calle está mojada. ¿Se deduce que llovió?";
   await speak("es");
   const sheets = "document.querySelectorAll('#sheets .open').length";
-  for (const [times, done] of [[4, "document.querySelector('#main .note')?.innerText.includes('gastó todo su espacio en pensar')"], [1, "document.querySelector('#main .result')?.innerText.includes('No se deduce')"]]) {
+  for (const [times, done] of [[4, "document.querySelector('#main .note')?.innerText.includes('gastó todo su espacio en pensar')"], [1, "document.querySelector('#main .text')?.innerText.includes('another reason')"]]) {
     thinks = times;
     room.length = 0;
     const before = await evaluate(sheets);
@@ -212,10 +218,14 @@ try {
     await type("#question", rain);
     await click("#ask", "Preguntar");
     await until("the end of the thinking", `${done} && !document.querySelector('#live') && ${sheets} > ${before}`);
-    assert.ok(room.every((n) => n >= 1500) && room.length === (times === 4 ? 4 : 3), `${room}`);
+    if (times === 1) {
+      await click("#main .check button", "Que CGRM lo compruebe");
+      await until("the check", "!document.querySelector('#live') && document.querySelector('#main .result')?.innerText.includes('No se deduce')");
+    }
+    assert.ok(room.every((n) => n >= 1500) && room.length === (times === 4 ? 2 : 3), `${room}`);
     await evaluate("document.querySelectorAll('#main details').forEach((d) => (d.open = true))");
     const steps = await evaluate("[...document.querySelectorAll('.log li')].map((l) => l.innerText)");
-    assert.ok(steps.length >= 3 && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
+    assert.ok(steps.length >= (times === 4 ? 2 : 3) && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
     assert.match(steps.join("\n"), /se quedó sin espacio mientras pensaba/);
     assert.doesNotMatch(await page(), /no necesitó ninguna mochila/);
     assert.match(await copied("Copiar el razonamiento"), /^The user says that it rains\.[^]*the command entails\./);
