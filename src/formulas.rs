@@ -1,6 +1,7 @@
 //! The short way for measurements and plots: Lab reads the data of the question, the model writes only the formula, and
 //! CGRM calculates and draws. A model that did the sums itself wrote 2500 tokens for a pendulum and slipped in two.
 
+use crate::curve;
 use crate::law;
 use crate::table::{line_of, unit_of, Column};
 
@@ -22,7 +23,7 @@ pub enum Said {
     Draw(String),
 }
 
-const DRAWS: &[&str] = &["curve(", "mark(", "plot(", "residuals(", "show(", "title(", "label("];
+const DRAWS: &[&str] = &["at(", "reaches(", "minimum(", "maximum(", "curve(", "mark(", "plot(", "residuals(", "show(", "title(", "label("];
 
 /// Words that ask for something that CGRM works out of a list.
 const OF_DATA: &[&str] = &[
@@ -31,13 +32,13 @@ const OF_DATA: &[&str] = &[
     "fit", "line", "slope", "trend", "regression", "least squares", "mean", "average", "median", "deviation", "variance", "spread", "correlation", "standard error",
 ];
 
-const OF_PLOT: &[&str] = &["gráfica", "grafica", "gráfico", "grafico", "dibuja", "representa", "plot", "graph", "chart", "draw"];
+pub const OF_PLOT: &[&str] = &["gráfica", "grafica", "gráfico", "grafico", "dibuja", "representa", "plot", "graph", "chart", "draw"];
 
 /// Words that ask for a number, whatever it is.
 const OF_NUMBER: &[&str] = &["calcula", "halla", "encuentra", "determina", "estima", "obtén", "obten", "deduce", "cuánt", "cuant", "qué", "cuál", "calculate", "find", "determine", "estimate", "obtain", "how", "what", "which", "get"];
 
 /// Whether one of the words starts somewhere in the text. "Recta" is in "rectangular" too.
-fn has(text: &str, words: &[&str]) -> bool {
+pub fn has(text: &str, words: &[&str]) -> bool {
     let low = text.to_lowercase();
     words.iter().any(|w| low.match_indices(w).any(|(i, _)| !low[..i].ends_with(char::is_alphanumeric) && !low[i..].starts_with("rectang")))
 }
@@ -86,6 +87,29 @@ pub fn guessed_line(question: &str, columns: &[Column]) -> Option<(String, Strin
     }
 }
 
+/// What a model is told when it draws a curve and forgets the number.
+pub const NUMBER_TOO: &str = "My question asks for a number too. After curve(...) add what I ask for: at(value), reaches(height), minimum(), maximum(), or a formula with its name.";
+
+/// Whether a question asks for a number, and not only for a plot.
+pub fn asks_a_number(question: &str) -> bool {
+    question.contains('?') || has(question, OF_NUMBER)
+}
+
+/// What a model would write, for a question that says it: its own law for two lists, or its own curve with its two ends.
+/// A number that Lab can't read in the question needs the model.
+pub fn own_formula(question: &str, asks: Asks, columns: &[Column], line: Option<&(String, String)>) -> Option<String> {
+    if asks == Asks::Data {
+        let (a, b) = pair(question, columns, line)?;
+        let (name, right) = curve::equation(question, &[&a, &b])?;
+        return Some(format!("<cgrm>{name} = {right}</cgrm>"));
+    }
+    let (name, right) = curve::equation(question, &[])?;
+    let ends = curve::ends(question)?;
+    let var = ends.var.clone().or_else(|| curve::free_name(&right, &|n| n == "pi"))?;
+    let only = curve::free_name(&right, &|n| n == "pi").is_some_and(|n| n == var);
+    (only && (!asks_a_number(question) || !curve::points(question, &var).is_empty())).then(|| format!("<cgrm>{name} = {right}; curve({right}, {var}, {}, {})</cgrm>", ends.from, ends.to))
+}
+
 fn wants_a_line(question: &str) -> bool {
     let low = question.to_lowercase();
     let fits = ["ajust", "recta", "regres", "pendiente", "fit", "line", "slope", "regression", "least squares"].iter().any(|w| low.contains(w));
@@ -114,8 +138,8 @@ pub fn guide(asks: Asks, question: &str, columns: &[Column], line: Option<&(Stri
     const RULES: &str = "Inside <cgrm></cgrm> go only formulas, separated by ; and each one with a name. Powers are **. A value of my question goes in as it is: d = 0.6 m. Write no conversion factor, no uncertainty and no words.";
     if asks == Asks::Curve {
         return format!(
-            "{START}\n{RULES}\ncurve(formula, variable, from, to) draws it, and it goes last. mark(value) marks a point of it.\n\
-             Example: \"Plot 3 sin(2x) for x from 0 to 5\"\n<cgrm>curve(3*sin(2*x), x, 0, 5)</cgrm>\n\
+            "{START}\n{RULES}\ncurve(formula, variable, from, to) draws it. After it goes what I ask of it: at(value) is how high it is there, reaches(height) is where it gets to that height, and minimum() and maximum() are its turns. CGRM finds them, so don't work them out.\n\
+             Example: \"Plot 3 sin(2x) for x from 0 to 5. Where is its first 1.5?\"\n<cgrm>curve(3*sin(2*x), x, 0, 5); reaches(1.5)</cgrm>\n\
              Example: \"A coil of 30 mH and 6 ohm is connected to 9 V. Find its time constant and plot the current for five of them.\"\n\
              <cgrm>L = 30 mH; R = 6 ohm; V0 = 9 V; tau = L/R; curve(V0/R*(1 - exp(-t/tau)), t, 0, 5*tau)</cgrm>"
         );
@@ -168,7 +192,7 @@ fn statements(text: &str) -> Vec<String> {
 }
 
 /// `d = 0.6 m`, `k = 3 ± 0.1 N/m` or `t = [0, 5, 10] min`, and nothing when it is a formula.
-fn value(statement: &str) -> Option<Column> {
+pub fn value(statement: &str) -> Option<Column> {
     let (name, rest) = statement.split_once('=')?;
     let name = name.trim();
     if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
@@ -216,22 +240,31 @@ fn split_number(text: &str) -> Option<(String, &str)> {
     Some((text[..at].to_string(), &text[at..]))
 }
 
+/// A formula as people and models write it, with the signs of CGRM.
+pub fn plain(text: &str) -> String {
+    let code = if text.contains('\\') { from_latex(text) } else { text.to_string() };
+    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
+    with_times(&code)
+}
+
 /// What a model wrote, statement by statement. The law in words before the tag is for its own reasoning.
 pub fn read(text: &str) -> Vec<Said> {
     let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
     let tagged = !inside.is_empty();
-    let code = if tagged { inside.join(";") } else { text.to_string() };
-    let code = if code.contains('\\') { from_latex(&code) } else { code };
-    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
-    let code = with_times(&code);
+    let code = plain(&if tagged { inside.join(";") } else { text.to_string() });
     let is_formula = |s: &str| {
         let name = s.split('=').next().unwrap_or_default().trim();
         let named = s.contains('=') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
         // Without the tags, a line of prose is no formula.
-        if tagged { !s.contains("  ") || named } else { named && !s.contains(": ") }
+        if tagged { !s.contains("  ") || named } else { named }
     };
     statements(&code)
         .into_iter()
+        .map(|s| match s.rsplit_once(": ") {
+            // "Boyle's law: P*V = k"
+            Some((words, law)) if law.contains('=') && !words.contains(['=', '(']) => law.to_string(),
+            _ => s,
+        })
         .filter_map(|s| match s.strip_prefix("assert(").and_then(|s| s.strip_suffix(')')) {
             Some(inside) => inside.contains('=').then(|| inside.to_string()),
             None => Some(s),
@@ -363,6 +396,27 @@ fn parts_of_a_fit(statement: &str) -> Vec<String> {
     };
     let name = if name.starts_with("f_") { part } else { name };
     vec![format!("f = {call}"), format!("{name} = f_{part}")]
+}
+
+/// A formula with what it can only mean here: `IR` is I*R when I is a list, and the deviation is the one that the question
+/// names.
+pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
+    let mut out = formula.to_string();
+    for name in law::names_in(formula) {
+        let c: Vec<char> = name.chars().collect();
+        if let [a, b] = c.as_slice() {
+            let list = |c: &char| columns.iter().any(|l| l.name == c.to_string());
+            if (list(a) || list(b)) && a.is_alphabetic() && b.is_alphabetic() && !columns.iter().any(|l| l.name == name) && name != "pi" {
+                out = law::renamed(&out, &name, &format!("{a}*{b}"));
+            }
+        }
+    }
+    let (sample, population) = (has(question, &["muestra", "muestral", "sample"]), has(question, &["población", "poblacion", "population"]));
+    match (sample, population) {
+        (true, false) => out.replace("pstdev(", "stdev("),
+        (false, true) => out.replace("pstdev(", "stdev(").replace("stdev(", "pstdev("),
+        _ => out,
+    }
 }
 
 /// The two lists and the name of the last fit of some formulas.

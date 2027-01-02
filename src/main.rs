@@ -8,6 +8,7 @@ mod canvas_dsl;
 mod check;
 mod commands;
 mod coprocessor;
+mod curve;
 mod figure;
 mod formulas;
 mod law;

@@ -16,6 +16,7 @@ use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{agree, check_reply, claims_cgrm, describe, takes_it, Agreement};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, asks_for_plot_of, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
+use crate::curve::{self, Curve, Point};
 use crate::formulas::{self, Asks, Said};
 use crate::law;
 use crate::llm_client::{chat_completion_stream_ex, goes_round, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
@@ -309,6 +310,17 @@ fn wants_the_thing(prompt: &str) -> bool {
     asks_to_make(prompt) || asks_for_plot(prompt) || ["suena", "sound like", "let me hear", "oír", "oir ", "show me", "muéstrame", "enséñame"].iter().any(|w| low.contains(w))
 }
 
+/// Whether a question asks for a number that a sound or a piece doesn't have in its measures.
+fn asks_what_nobody_measured(prompt: &str, used: &[&'static str]) -> bool {
+    const OF_SOUND: &[&str] = &["frecuencia", "frequenc", "hz", "hertz", "dura", "long", "last", "batido", "pulsaci", "beat", "longitud de onda", "wavelength", "loud", "nivel", "level", "suena", "sound"];
+    const OF_SOLID: &[&str] = &["volum", "cm3", "cm³", "mm3", "mm³", "masa", "mass", "pesa", "peso", "weigh", "gram", "kg", "heavy", "material", "tamaño", "size", "mide", "centro", "center", "choca", "collid", "touch", "toca", "superficie", "surface"];
+    let low = prompt.to_lowercase();
+    let mut asked = low.split_inclusive(['.', '?', '\n']).filter(|s| s.ends_with('?')).map(|s| s.rsplit('¿').next().unwrap_or(s));
+    let measures: Vec<&str> = [("audio", OF_SOUND), ("solid", OF_SOLID)].iter().filter(|(id, _)| used.contains(id)).flat_map(|(_, words)| words.iter().copied()).collect();
+    // "Can you make the sound of a bell?" asks for no number.
+    !measures.is_empty() && asked.any(|s| formulas::asks_a_number(s.trim_end_matches('?')) && !measures.iter().any(|w| s.contains(w)))
+}
+
 /// What a turn has gathered so far.
 struct Turn {
     ctx: TurnContext,
@@ -589,7 +601,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             data.retain(|d| d.name != c.name);
             data.push(c);
         }
-        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && asks_for_plot_of(&routed)) {
+        if let Some(asks) = formulas::asks(&routed, &data, toggles.canvas && (asks_for_plot_of(&routed) || curve::wants(&routed))) {
             let work = Work { cfg, history, prompt, routed: &routed, question: &question, asked: prompt.to_string(), registry, toggles, cancel, itself: false, explain };
             return run_formulas(work, asks, &data, turn, &mut on_event);
         }
@@ -601,6 +613,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let known = !active_ids.is_empty();
     if auto && !active_ids.iter().any(|id| MAKERS.contains(id) && wants_the_thing(&routed)) {
         active_ids.clear();
+    }
+    // A sound or a piece needs only its own guide, and a drawing only when the words ask for one.
+    if auto && active_ids.iter().any(|id| matches!(*id, "audio" | "solid")) {
+        active_ids.retain(|id| matches!(*id, "audio" | "solid") || (*id == "canvas" && formulas::has(&routed, formulas::OF_PLOT)));
     }
     // Whether the model asked for the backpack by its name.
     let mut itself = false;
@@ -752,11 +768,25 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         turn.process_log.push(format!("Lab read the data of the question: {}", data.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     if asks == Asks::Data && !work.explain && formulas::only_plot(work.routed) {
-        calculate(&work, &mut turn, asks, data, (None, false), "", 1, on_event);
+        calculate(&work, &mut turn, data, (None, false), "", 1, on_event);
         if turn.used.contains(&"canvas") {
             let status = turn.used_status();
             return Ok(turn.finish(String::new(), status, question));
         }
+    }
+    let attempt = |turn: &mut Turn, text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)| match asks {
+        Asks::Data => calculate(&work, turn, data, (line.as_ref(), named), text, round, on_event),
+        Asks::Curve => draw_curve(&work, turn, text, round, on_event),
+    };
+    // A question that writes its own law or its own curve needs no model for it.
+    if let Some(own) = formulas::own_formula(work.routed, asks, data, line.as_ref()) {
+        let tried = attempt(&mut turn, &own, 1, on_event);
+        if tried.error.is_none() && tried.doubt.is_none() {
+            turn.process_log.extend(tried.law.map(|law| format!("The formula of the question: {law}")));
+            return shown(&work, turn, on_event);
+        }
+        start_again(&mut turn);
+        turn.trace.clear();
     }
     let mut again = cfg.clone();
     let mut doubted = None;
@@ -765,19 +795,12 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         on_event(ProgressEvent::Stage(if round > 1 { "correcting" } else { "asking" }));
         let comp = ask(&again, &conv, FORMULAS, Some("</cgrm>"), cancel, on_event)?;
         turn.add_completion(&comp);
-        let tried = calculate(&work, &mut turn, asks, data, (line.as_ref(), named), &comp.content, round, on_event);
+        let tried = attempt(&mut turn, &comp.content, round, on_event);
         let doubt = tried.doubt.filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
         let Some(why) = tried.error.or(doubt.clone()) else {
-            turn.process_log.extend(tried.law.map(|law| format!("The law that the model wrote: {law}")));
-            if !work.explain {
-                let status = turn.used_status();
-                return Ok(turn.finish(String::new(), status, question));
-            }
-            let (commands, results) = turn.ran();
-            let comp = explain_again(cfg, history, prompt, &commands, &results, false, cancel, |event| on_event(event))?;
-            turn.add_completion(&comp);
-            let status = turn.used_status();
-            return Ok(turn.finish(comp.content, status, question));
+            let what = if asks == Asks::Data { "law" } else { "formula" };
+            turn.process_log.extend(tried.law.map(|law| format!("The {what} that the model wrote: {law}")));
+            return shown(&work, turn, on_event);
         };
         doubted = doubt.or(doubted);
         let note = format!("The formula isn't right yet, so the model corrects it: {why}");
@@ -794,7 +817,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
     }
     // The line of the question needs no model, so at least that is here. The rest is the model's, and the sheet says so.
     if asks == Asks::Data {
-        calculate(&work, &mut turn, asks, data, (line.as_ref(), named), "", MAX_TOOL_ROUNDS + 1, on_event);
+        calculate(&work, &mut turn, data, (line.as_ref(), named), "", MAX_TOOL_ROUNDS + 1, on_event);
     }
     turn.process_log.push("No formula of the model worked, so it answers alone".into());
     on_event(ProgressEvent::Stage("writing"));
@@ -805,33 +828,30 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
     Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), question))
 }
 
+/// Ends the short way: with what CGRM gives, and with words only for who asked for them.
+fn shown(work: &Work, mut turn: Turn, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<TurnOutcome, String> {
+    let mut reply = String::new();
+    if work.explain {
+        let (commands, results) = turn.ran();
+        let comp = explain_again(work.cfg, work.history, work.prompt, &commands, &results, false, work.cancel, |event| on_event(event))?;
+        turn.add_completion(&comp);
+        reply = comp.content;
+    }
+    let status = turn.used_status();
+    Ok(turn.finish(reply, status, work.question))
+}
+
 /// Runs the data, the line and the formulas of one try from nothing, and draws the plot.
 #[allow(clippy::too_many_arguments)]
-fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, named): (Option<&(String, String)>, bool), text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)) -> Tried {
+fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Option<&(String, String)>, bool), text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)) -> Tried {
     let Work { question, registry, toggles, .. } = *work;
-    // The sheet runs every command that worked, and a new try takes the place of the one before.
-    for result in turn.trace.iter_mut().flat_map(|step| &mut step.results).filter(|r| r["ok"] == true) {
-        *result = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
-    }
-    turn.ctx = TurnContext::new();
-    turn.used.clear();
+    start_again(turn);
     on_event(ProgressEvent::Stage("calculating"));
     let started = Instant::now();
-    let assert = |c: &Column| {
-        let single = |v: &[f64]| if v.len() == 1 { json!(v[0]) } else { json!(v) };
-        let mut command = json!({"op": "assert", "s": c.name, "r": "v", "o": single(&c.values)});
-        if !c.err.is_empty() {
-            command["err"] = single(&c.err);
-        }
-        if let Some(unit) = &c.unit {
-            command["unit"] = json!(unit);
-        }
-        command
-    };
+    let assert = assert_of;
     let eval = |code: &str| json!({"op": "eval", "code": code});
     let mut plan: Vec<(Value, bool)> = data.iter().map(|c| (assert(c), false)).collect();
     plan.extend(line.map(|(x, y)| (eval(&format!("f = fit_line({x}, {y})")), false)));
-    let mut draws = Vec::new();
     let mut again = false;
     let mut tried = Tried::default();
     let parts = formulas::read(text);
@@ -846,8 +866,8 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
         Said::Value(c) if data.iter().all(|d| d.name != c.name) => Some((assert(c), true)),
         _ => None,
     }));
-    let written: Vec<&String> = parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(f) } else { None }).collect();
-    draws.extend(parts.iter().filter_map(|p| if let Said::Draw(d) = p { Some(d.clone()) } else { None }));
+    let meant: Vec<String> = parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(formulas::meant(f, work.routed, data)) } else { None }).collect();
+    let written: Vec<&String> = meant.iter().collect();
     let is_fit = |f: &str| formulas::fit_of(&[f.to_string()]).is_some();
     // A law is solved with the last line that is fitted, and it knows its line better than a guess.
     let guess = line.filter(|_| !named).map(|(x, y)| format!("f = fit_line({x}, {y})"));
@@ -862,7 +882,10 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
         if let (None, [x, y]) = (&fit, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
             // The list with a margin is what was measured.
             let (x, y) = if !x.err.is_empty() && y.err.is_empty() { (y, x) } else { (x, y) };
-            if let Some((x, y)) = law::line(f, &x.name, &y.name) {
+            // With a part that stays, only one way round can be solved: U = E - r*I is U against I.
+            let solves = |(x, y): &(String, String)| matches!(law::solve(f, x, y, "f", &known), Some(Ok(_)));
+            let line = law::line(f, &x.name, &y.name);
+            if let Some((x, y)) = line.clone().filter(solves).or_else(|| law::line(f, &y.name, &x.name).filter(solves)).or(line) {
                 plan.retain(|(c, _)| guess.as_ref().is_none_or(|g| c["code"] != g.as_str()));
                 plan.push((eval(&format!("f = fit_line({x}, {y})")), false));
                 fit = Some((x, y, "f".to_string()));
@@ -928,7 +951,9 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
         (command, result)
     };
     // With a line, the algebra of a small model is right half of the times, so the law is asked for once more.
-    let plain = |f: &str| f.split_once('=').is_some_and(|(_, right)| matches!(right.trim().strip_prefix("f_"), Some("slope" | "intercept")));
+    let plain = |f: &str| {
+        f.split_once('=').is_some_and(|(name, right)| right.trim().strip_prefix("f_").is_some_and(|part| matches!(part, "slope" | "intercept") && (name.trim().ends_with(part) || formulas::asks_for_the_line(work.routed))))
+    };
     if let (Some((x, y)), true, true) = (&joined, laws.is_empty(), round < MAX_TOOL_ROUNDS && tried.error.is_none()) {
         if written.iter().any(|f| f.contains("f_") && !plain(f) && !is_fit(f)) {
             tried.error = Some(format!("That is solved already, and I need the law itself. Write only the law that joins {x} and {y}, as a book has it."));
@@ -969,31 +994,23 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
     }
     let codes: Vec<String> = commands.iter().zip(&results).filter(|(c, r)| c["op"] == "eval" && r["ok"] == true).filter_map(|(c, _)| Some(c["code"].as_str()?.to_string())).collect();
     if tried.error.is_none() && !text.is_empty() {
-        tried.error = match asks {
-            Asks::Data if !wrote => Some("There is no formula for CGRM in that.".to_string()),
-            Asks::Curve if !draws.iter().any(|d| d.starts_with("curve(")) => Some("Nothing is drawn yet: end with curve(formula, variable, from, to).".to_string()),
-            _ => None,
-        };
+        tried.error = Some("There is no formula for CGRM in that.".to_string()).filter(|_| !wrote);
     }
     if toggles.canvas && tried.error.is_none() {
         let named = |r: &Value| r["bound_vars"].as_object().into_iter().flatten().filter(|(_, q)| q["value"].is_number()).map(|(name, _)| name.clone()).collect::<Vec<_>>();
         let mut shown: Vec<String> = commands.iter().zip(&results).filter(|(c, r)| c["op"] == "eval" && r["ok"] == true && r["kind"] != "fit").flat_map(|(_, r)| named(r)).collect();
         shown.dedup();
         shown.truncate(3);
-        let ways = if asks == Asks::Curve { vec![draws.join("; ")] } else { formulas::plot(work.routed, data, &codes, &shown) };
-        for (i, code) in ways.iter().enumerate() {
+        for code in formulas::plot(work.routed, data, &codes, &shown) {
             let (command, result) = run(&mut *turn, json!({"op": "figure", "code": code}));
             if result["ok"] == true {
                 turn.uses("canvas");
                 if let Some(drawn) = &turn.ctx.latest_figure {
                     on_event(ProgressEvent::LiveFigure(figure_outcome(drawn.clone())));
                 }
-            } else if i + 1 < ways.len() || asks == Asks::Data {
+            } else {
                 // A plot with fewer results is still the plot, and without one the numbers stay.
                 continue;
-            } else {
-                let hint = result["hint"].as_str().map_or(String::new(), |h| format!(" {h}"));
-                tried.error = Some(format!("CGRM couldn't draw it: {}{hint}", result["error"].as_str().unwrap_or_default()));
             }
             commands.push(command);
             results.push(result);
@@ -1005,6 +1022,293 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
     turn.kernel_ms += kernel_ms;
     turn.trace.push(TraceStep { round, raw_block: text.trim().to_string(), commands, results, kernel_ms });
     tried
+}
+
+/// The plot of a formula, with what the question asks of it. The model gives the formula if the question has none, and CGRM
+/// finds the heights, the places and the turns.
+fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)) -> Tried {
+    let Work { question, registry, .. } = *work;
+    start_again(turn);
+    on_event(ProgressEvent::Stage("calculating"));
+    let started = Instant::now();
+    let mut tried = Tried::default();
+    let parts = formulas::read(text);
+    let ends = curve::ends(work.routed);
+    let values: Vec<&Column> = parts.iter().filter_map(|p| if let Said::Value(c) = p { Some(c) } else { None }).collect();
+    let draws: Vec<&String> = parts.iter().filter_map(|p| if let Said::Draw(d) = p { Some(d) } else { None }).collect();
+    let mut defined: Vec<String> = values.iter().map(|c| c.name.clone()).collect();
+    // A formula with a name that nobody gave is the curve, and the others are steps.
+    let (mut steps, mut free): (Vec<&String>, Vec<(String, String)>) = Default::default();
+    let against = ends.as_ref().and_then(|e| e.var.clone()).or_else(|| draws.iter().find_map(|d| curve::drawn(d, "")).map(|c| c.var));
+    for f in parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(f) } else { None }) {
+        let Some((name, right)) = f.split_once('=').map(|(l, r)| (l.trim().to_string(), r.trim().to_string())) else {
+            steps.push(f);
+            continue;
+        };
+        let names = law::names_in(&right);
+        let moves = against.as_ref().is_some_and(|v| names.contains(v) && !defined.contains(v)) || free.iter().any(|(n, _)| names.contains(n));
+        let loose = against.is_none() && curve::free_name(&right, &|n| n == "pi" || defined.iter().any(|d| d == n) || cgrm::science::lookup_codata(n).is_some()).is_some();
+        if moves || loose {
+            free.push((name, right));
+        } else {
+            defined.push(name);
+            steps.push(f);
+        }
+    }
+    let named = curve::equation(work.routed, &[]).map(|(name, _)| name);
+    let mut shape = draws.iter().find_map(|d| curve::drawn(d, named.as_deref().unwrap_or("y"))).or_else(|| {
+        let (name, code) = free.last()?;
+        let var = against.clone().or_else(|| curve::free_name(code, &|n| n == "pi" || defined.iter().any(|d| d == n) || free.iter().any(|(f, _)| f == n)))?;
+        let e = ends.as_ref()?;
+        Some(Curve { name: name.clone(), code: code.clone(), var, from: e.from.clone(), to: e.to.clone() })
+    });
+    if let Some(shape) = &mut shape {
+        if let Some((name, _)) = free.iter().find(|(name, right)| *name == shape.code || *right == shape.code) {
+            shape.name = name.clone();
+        }
+        // y = v*t, where v goes with t too
+        for _ in 0..free.len() {
+            for (name, right) in &free {
+                shape.code = law::renamed(&shape.code, name, &format!("({right})"));
+            }
+        }
+        // The ends of the question are right, and a model forgets their unit.
+        if let Some(e) = ends.as_ref().filter(|e| e.var.as_ref().is_none_or(|v| *v == shape.var)) {
+            (shape.from, shape.to) = (e.from.clone(), e.to.clone());
+        }
+    }
+    let Some(mut shape) = shape else {
+        tried.error = Some("Nothing is drawn yet: write curve(formula, variable, from, to), with the two ends of the plot.".to_string());
+        turn.trace.push(TraceStep { round, raw_block: text.trim().to_string(), commands: Vec::new(), results: Vec::new(), kernel_ms: 0.0 });
+        return tried;
+    };
+    tried.law = Some(format!("{} = {}", shape.name, shape.code));
+    let asked = curve::points(work.routed, &shape.var);
+    // What Lab reads in the question is right, and what the model works out of its own formula often isn't.
+    let mut points = asked.clone();
+    if asked.is_empty() {
+        points.extend(draws.iter().filter_map(|d| curve::point(d)));
+    } else {
+        let mut needed = law::names_in(&format!("{} {} {}", shape.code, shape.from, shape.to));
+        steps.reverse();
+        steps.retain(|f| {
+            let Some((name, right)) = f.split_once('=') else { return false };
+            let used = needed.iter().any(|n| n == name.trim());
+            if used {
+                needed.extend(law::names_in(right));
+            }
+            used
+        });
+        steps.reverse();
+    }
+    let marks: Vec<String> = draws.iter().filter(|d| d.starts_with("mark(") && asked.is_empty()).map(|d| d.to_string()).collect();
+
+    let eval = |code: &str| json!({"op": "eval", "code": code});
+    let mut plan: Vec<Value> = values.iter().map(|c| assert_of(c)).collect();
+    plan.extend(steps.iter().map(|f| eval(f)));
+    // "10 s" is a value with a unit, and a formula only takes its name.
+    let by_name = |text: &str, name: &str, plan: &mut Vec<Value>| match formulas::value(&format!("{name} = {text}")) {
+        Some(c) if c.unit.is_some() => {
+            plan.push(assert_of(&c));
+            name.to_string()
+        }
+        _ => text.to_string(),
+    };
+    let unit = formulas::value(&format!("a = {}", shape.to)).and_then(|c| c.unit);
+    shape.from = by_name(&shape.from.clone(), &format!("{}_start", shape.var), &mut plan);
+    shape.to = by_name(&shape.to.clone(), &format!("{}_end", shape.var), &mut plan);
+    let (mut commands, mut results): (Vec<Value>, Vec<Value>) = Default::default();
+    for command in plan {
+        let (command, result) = calculated(registry, turn, command, on_event);
+        if result["ok"] != true && tried.error.is_none() {
+            tried.error = Some(refused(&command, &result));
+        }
+        commands.push(command);
+        results.push(result);
+    }
+
+    // The heights between the two ends, to see where it passes a level or turns.
+    if tried.error.is_none() {
+        match heights(registry, turn, &shape) {
+            Err(why) => tried.error = Some(if why.contains("DIMENSION") { format!("{why} Give every value of my question with its unit: R = 15 kohm.") } else { why }),
+            Ok((lo, far, ys)) => {
+                let part = |p: f64| (lo + p * (far.1 - lo)) / far.0;
+                let mut more = Vec::new();
+                let mut wanted = Vec::new();
+                let (x, y) = (shape.var.clone(), shape.name.clone());
+                let place_last = curve::asks_where(work.routed);
+                for (i, point) in points.iter().enumerate() {
+                    let n = i + 1;
+                    match point {
+                        Point::At(v) => {
+                            let text = if v.parse::<f64>().is_ok() { unit.as_ref().map_or(v.clone(), |u| format!("{v} {u}")) } else { v.clone() };
+                            let v = by_name(&text, &format!("{x}_{n}"), &mut more);
+                            more.push(eval(&format!("{y}_{n} = {}", shape.with(&v))));
+                            wanted.push(format!("mark({v})"));
+                        }
+                        Point::Reaches(level) => {
+                            let level = by_name(level, &format!("{y}_{n}"), &mut more);
+                            let height = match level_of(registry, turn, &more, &level) {
+                                Ok(height) => height,
+                                Err(why) => {
+                                    tried.error.get_or_insert(why);
+                                    continue;
+                                }
+                            };
+                            let at = curve::crossings(&ys, height);
+                            if at.is_empty() {
+                                tried.error.get_or_insert(format!("Between its two ends this curve never gets to {level}. Check the formula and the ends."));
+                            }
+                            for (k, p) in at.iter().take(3).enumerate() {
+                                let name = if at.len() == 1 { format!("{x}_{n}") } else { format!("{x}_{n}{}", ["a", "b", "c"][k]) };
+                                more.push(eval(&format!("{name} = {}", shape.place(&level, part(*p)))));
+                                wanted.push(format!("mark({name})"));
+                            }
+                        }
+                        Point::Lowest | Point::Highest => {
+                            let lowest = *point == Point::Lowest;
+                            let Some((p, inside)) = curve::turning(&ys, lowest) else { continue };
+                            let end = if lowest { "min" } else { "max" };
+                            let place = if inside { shape.turn(part(p)) } else if p == 0.0 { shape.from.clone() } else { shape.to.clone() };
+                            if place_last {
+                                more.push(eval(&format!("{y}_{end} = {}", shape.with(&place))));
+                                more.push(eval(&format!("{x}_{end} = {place}")));
+                            } else {
+                                more.push(eval(&format!("{x}_{end} = {place}")));
+                                more.push(eval(&format!("{y}_{end} = {}", shape.with(&format!("{x}_{end}")))));
+                            }
+                            wanted.push(format!("mark({x}_{end})"));
+                        }
+                    }
+                }
+                for command in more {
+                    let (command, result) = calculated(registry, turn, command, on_event);
+                    if result["ok"] != true && tried.error.is_none() {
+                        tried.error = Some(refused(&command, &result));
+                    }
+                    commands.push(command);
+                    results.push(result);
+                }
+                let marks = if wanted.is_empty() { marks } else { wanted };
+                let base = shape.code_of_plot();
+                let ways = if marks.is_empty() { vec![base] } else { vec![format!("{base}; {}", marks.join("; ")), base] };
+                for (i, code) in ways.iter().enumerate() {
+                    let result = registry.dispatch_command(&mut turn.ctx, &["sci", "canvas"], &json!({"op": "figure", "code": code}));
+                    if result["ok"] == true {
+                        turn.uses("canvas");
+                        if let Some(drawn) = &turn.ctx.latest_figure {
+                            on_event(ProgressEvent::LiveFigure(figure_outcome(drawn.clone())));
+                        }
+                    } else if i + 1 < ways.len() {
+                        continue;
+                    } else {
+                        let hint = result["hint"].as_str().map_or(String::new(), |h| format!(" {h}"));
+                        tried.error.get_or_insert(format!("CGRM couldn't draw it: {}{hint}", result["error"].as_str().unwrap_or_default()));
+                    }
+                    commands.push(json!({"op": "figure", "code": code}));
+                    results.push(result);
+                    break;
+                }
+            }
+        }
+    }
+    let gave = commands.iter().zip(&results).any(|(c, r)| c["op"] == "eval" && r["ok"] == true);
+    if tried.error.is_none() && !gave && formulas::asks_a_number(work.routed) {
+        tried.error = Some(formulas::NUMBER_TOO.to_string());
+    }
+    tried.doubt = registry.doubts(&commands, &results, question).into_iter().next().map(|(_, d)| d.text);
+    let kernel_ms = started.elapsed().as_secs_f64() * 1000.0;
+    turn.kernel_ms += kernel_ms;
+    turn.trace.push(TraceStep { round, raw_block: text.trim().to_string(), commands, results, kernel_ms });
+    tried
+}
+
+/// The sheet runs every command that worked, and a new try takes the place of the one before.
+fn start_again(turn: &mut Turn) {
+    for result in turn.trace.iter_mut().flat_map(|step| &mut step.results).filter(|r| r["ok"] == true) {
+        *result = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
+    }
+    turn.ctx = TurnContext::new();
+    turn.used.clear();
+    turn.verified_math = None;
+}
+
+/// Runs one command of a calculation, as it was written in the end.
+fn calculated(registry: &ModuleRegistry, turn: &mut Turn, mut command: Value, on_event: &mut dyn FnMut(ProgressEvent)) -> (Value, Value) {
+    let mut result = registry.dispatch_command(&mut turn.ctx, &["sci"], &command);
+    if let Some(code) = result.as_object_mut().and_then(|r| r.remove("written")) {
+        command["code"] = code;
+    }
+    if result["ok"] == true && command["op"] == "eval" {
+        turn.uses("sci");
+        turn.verified_math = Some(result.clone());
+        on_event(ProgressEvent::LiveMath(result.clone()));
+    }
+    (command, result)
+}
+
+fn assert_of(c: &Column) -> Value {
+    let single = |v: &[f64]| if v.len() == 1 { json!(v[0]) } else { json!(v) };
+    let mut command = json!({"op": "assert", "s": c.name, "r": "v", "o": single(&c.values)});
+    if !c.err.is_empty() {
+        command["err"] = single(&c.err);
+    }
+    if let Some(unit) = &c.unit {
+        command["unit"] = json!(unit);
+    }
+    command
+}
+
+fn refused(command: &Value, result: &Value) -> String {
+    let hint = result["hint"].as_str().map_or(String::new(), |h| format!(" {h}"));
+    format!("CGRM refused `{}`: {}{hint}", command["code"].as_str().or(command["s"].as_str()).unwrap_or_default(), result["error"].as_str().unwrap_or("it is not right"))
+}
+
+/// A second engine with what was calculated so far, to try things that the sheet doesn't show.
+fn beside(registry: &ModuleRegistry, turn: &Turn, more: &[Value]) -> TurnContext {
+    let mut ctx = TurnContext::new();
+    for command in turn.ctx.commands.iter().chain(more) {
+        registry.dispatch_command(&mut ctx, &["sci"], command);
+    }
+    ctx
+}
+
+/// The height of a level in the units of CGRM.
+fn level_of(registry: &ModuleRegistry, turn: &Turn, more: &[Value], level: &str) -> Result<f64, String> {
+    let command = json!({"op": "eval", "code": level});
+    let result = registry.dispatch_command(&mut beside(registry, turn, more), &["sci"], &command);
+    result["value"].as_f64().ok_or_else(|| refused(&command, &result))
+}
+
+/// Where a curve starts, its far end with the last one, and its heights at 401 places between them.
+type Heights = (f64, (f64, f64), Vec<f64>);
+
+fn heights(registry: &ModuleRegistry, turn: &Turn, shape: &Curve) -> Result<Heights, String> {
+    let mut ctx = beside(registry, turn, &[]);
+    let mut number = |code: &str| {
+        let command = json!({"op": "eval", "code": code});
+        let result = registry.dispatch_command(&mut ctx, &["sci"], &command);
+        match result["value"].as_f64() {
+            Some(v) => Ok((v, result["unit"].as_str().map(str::to_string))),
+            None => Err(refused(&command, &result)),
+        }
+    };
+    let ((lo, _), (hi, unit)) = (number(&shape.from)?, number(&shape.to)?);
+    if lo.partial_cmp(&hi) != Some(std::cmp::Ordering::Less) {
+        return Err("A curve goes from a smaller value to a larger one.".to_string());
+    }
+    let (far, unit) = if shape.far() == shape.to { (hi, unit) } else { (lo, number(&shape.from)?.1) };
+    let places: Vec<f64> = (0..=400).map(|i| lo + (hi - lo) * f64::from(i) / 400.0).collect();
+    let mut list = json!({"op": "assert", "s": "u_", "r": "v", "o": places});
+    if let Some(unit) = unit.filter(|u| u != "1") {
+        list["unit"] = json!(unit);
+    }
+    registry.dispatch_command(&mut ctx, &["sci"], &list);
+    let command = json!({"op": "eval", "code": shape.with("u_")});
+    let result = registry.dispatch_command(&mut ctx, &["sci"], &command);
+    let ys: Option<Vec<f64>> = result["value"].as_array().map(|a| a.iter().map(|v| v.as_f64().unwrap_or(f64::NAN)).collect());
+    let told = json!({"op": "eval", "code": shape.code});
+    ys.map(|ys| (lo, (far, hi), ys)).ok_or_else(|| if result["ok"] == true { format!("`{}` doesn't change with {}.", shape.code, shape.var) } else { refused(&told, &result) })
 }
 
 /// The commands, their results and what is said of them. `before` is what the model answered alone.
@@ -1351,6 +1655,16 @@ fn run_commands(
         } else if let Some(answer) = &before {
             return settle(&work, answer, turn, on_event);
         } else if !explain {
+            if asks_what_nobody_measured(prompt, &turn.used) {
+                // The octaves that a sound goes up, or what the piece costs: the thing is here, and the number is the model's.
+                turn.process_log.push("CGRM made it, and doesn't measure what the question asks, so the model answers that alone".into());
+                on_event(ProgressEvent::Stage("writing"));
+                let mut msgs = history.to_vec();
+                msgs.push(said("user", prompt));
+                let alone = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+                turn.add_completion(&alone);
+                return Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), question));
+            }
             let status = turn.used_status();
             return Ok(turn.finish(String::new(), status, question));
         } else {
@@ -2117,11 +2431,85 @@ mod tests {
         let (out, asked) = planned(prompt, vec!["<cgrm>R = 4.7 kohm; C = 100 uF; tau = R*C; curve(1 - exp(-t/tau), t, 0, 5*tau)"]);
         assert_eq!((asked.len(), out.reply.as_str(), out.figure.is_some()), (1, "", true), "{:?}", out.process_log);
         assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 0.47).abs() < 1e-9);
-        let (out, asked) = planned("Plot y = x*exp(-x) for x from 0 to 8, and explain its shape.", vec!["<cgrm>curve(x*exp(-x), x, 0, 8)", "It rises and then it fades."]);
-        assert_eq!((asked.len(), out.reply.as_str()), (2, "It rises and then it fades."));
+        let (out, asked) = planned("Plot y = x*exp(-x) for x from 0 to 8, and explain its shape.", vec!["It rises and then it fades."]);
+        assert_eq!((asked.len(), out.reply.as_str(), out.figure.is_some()), (1, "It rises and then it fades.", true), "the question has the formula");
         let cube = r#"<cgrm>[{"op":"solid","material":"pla","root":{"op":"box","size":[20,20,20]}}]</cgrm>"#;
         let (out, asked) = planned("Haz en 3D un cubo de 20 mm de lado. ¿Qué volumen tiene, en cm3?", vec![cube]);
         assert_eq!((asked.len(), out.reply.as_str(), out.status), (1, "", TurnStatus::CgrmUsed(vec!["solid".into()])), "{:?}", out.process_log);
+    }
+
+    #[test]
+    fn a_question_with_its_formula_needs_no_model() {
+        for (prompt, wanted) in [
+            ("Plot y = 4*exp(-x/5)*cos(2*x) for x from 0 to 10. What is y at x = 3?", 2.107791),
+            ("Plot y = x**3 - 6*x + 1 for x from -3 to 3. How low does it get at its local minimum?", -4.656854),
+            ("Plot y = x**3 - 6*x + 1 for x from -3 to 3. At what x is its local minimum?", 1.414214),
+            ("A population follows P = 500/(1 + 24*exp(-0.6*t)), with t in years. Plot it for t from 0 to 15. When does it reach 250?", 5.296757),
+        ] {
+            let (out, asked) = planned(prompt, vec![]);
+            let got = out.verified_math.as_ref().and_then(|m| m["value"].as_f64()).unwrap_or(f64::NAN);
+            assert!((got - wanted).abs() < 1e-5 && out.figure.is_some() && asked.is_empty(), "{prompt} {got} {:?}", out.process_log);
+        }
+        let (out, asked) = planned("Dibuja y = sin(x) + sin(1.2*x) para x de 0 a 60.", vec![]);
+        assert!(out.figure.is_some() && asked.is_empty(), "{:?}", out.process_log);
+        let (out, asked) = planned("An invented law says q = a*n**3 + b. My data, without units: n = 1, 2, 3, 4, 5 and q = 5.2, 8.9, 18.7, 37.9, 69.4. Get a and b from a straight line, and draw it.", vec![]);
+        let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
+        assert!(told.contains("a = 0.51756") && told.contains("b = 4.730") && asked.is_empty(), "{told} {:?}", out.process_log);
+    }
+
+    #[test]
+    fn cgrm_looks_for_what_is_asked_of_a_curve() {
+        let value = |out: &TurnOutcome| out.verified_math.as_ref().and_then(|m| m["value"].as_f64()).unwrap_or(f64::NAN);
+        let ball = "Una pelota sale del suelo a 14 m/s con un ángulo de 35 grados. Dibuja su altura frente a la distancia hasta que cae y di a qué altura llega, sin aire.";
+        let (out, asked) = planned(ball, vec!["<cgrm>v0 = 14 m/s; a = 35 deg; R = v0**2*sin(2*a)/g_0; y = x*tan(a) - g_0*x**2/(2*v0**2*cos(a)**2); curve(y, x, 0, R)"]);
+        assert!((value(&out) - 3.28777).abs() < 2e-3 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+        let capacitor = "Un condensador de 220 uF cargado a 9 V se descarga por 15 kohm. Dibuja su tensión durante 10 s. ¿Cuánto queda a los 4 s?";
+        // The ends and the place are in the question, with their unit, and what the model works out by hand doesn't count.
+        for formulas in [
+            "<cgrm>C = 220 uF; V0 = 9 V; R = 15 kohm; V = V0*exp(-t/(R*C)); V4 = 1.2 V",
+            "<cgrm>C = 220 uF; V0 = 9 V; R = 15 kohm; tau = R*C; curve(V0*exp(-t/tau), t, 0, 10); mark(3)",
+        ] {
+            let (out, asked) = planned(capacitor, vec![formulas]);
+            assert!((value(&out) - 2.67808).abs() < 1e-4 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+        }
+        let (_, asked) = planned(&capacitor.replace("¿Cuánto queda a los 4 s?", "¿Cuándo baja a 2 V?"), vec!["<cgrm>V = 9*exp(-t/3.3)", "<cgrm>C = 220 uF; V0 = 9 V; R = 15 kohm; V = V0*exp(-t/(R*C))"]);
+        assert!(asked[1].contains("with its unit"), "{}", asked[1]);
+        let (out, _) = planned(&capacitor.replace("¿Cuánto queda a los 4 s?", "¿Cuándo baja a 2 V?"), vec!["<cgrm>C = 220 uF; V0 = 9 V; R = 15 kohm; V = V0*exp(-t/(R*C))"]);
+        assert!((value(&out) - 3.3 * 4.5f64.ln()).abs() < 1e-6, "{} {:?}", value(&out), out.process_log);
+        let (_, asked) = planned("Dibuja la curva de la tensión de un condensador de 3 uF y 9 V en 2 kohm durante 20 ms. ¿Cuánta carga perdió?", vec!["<cgrm>C = 3 uF; R = 2 kohm; V0 = 9 V; V = V0*exp(-t/(R*C))", "<cgrm>C = 3 uF; R = 2 kohm; V0 = 9 V; V = V0*exp(-t/(R*C)); Q = C*V0"]);
+        assert!(asked[1].contains("asks for a number too"));
+    }
+
+    #[test]
+    fn what_a_small_model_means_is_understood() {
+        let battery = "Una pila da U = 8.71, 8.44, 8.12, 7.86, 7.55 V cuando la corriente es I = 0.2, 0.4, 0.6, 0.8, 1.0 A. Con una recta, ¿cuánto vale su resistencia interna y qué tensión tiene sin corriente?";
+        for law in ["<cgrm>U = E - r*I; E = U + r*I", "<cgrm>U = E - Ir"] {
+            let (out, asked) = planned(battery, vec![law]);
+            let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
+            assert!(told.contains("r = 1.450") && told.contains("E = 9.006") && asked.len() == 1, "{told} {:?}", out.process_log);
+        }
+        let times = "Mi tiempo de reacción en seis intentos: 312, 298, 305, 321, 309 y 301 ms. Calcula la media y la desviación estándar de la muestra.";
+        let (out, _) = planned(times, vec!["<cgrm>media = mean(intentos); s = pstdev(intentos)"]);
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 0.0082865).abs() < 1e-6);
+        let (_, asked) = planned(PENDULUM, vec!["<cgrm>g = f_slope", "<cgrm>T = 2*pi*sqrt(L/g)"]);
+        assert!(asked[1].contains("I need the law itself"));
+    }
+
+    #[test]
+    fn a_number_that_nobody_measures_is_the_models() {
+        let glide = r#"<cgrm>[{"op":"audio","title":"Rise","duration_s":1,"tone":{"from_hz":250,"to_hz":900}}]</cgrm>"#;
+        let (out, asked) = planned("Haz un sonido que suba de 250 Hz a 900 Hz en 1 segundo. ¿Cuántas octavas sube?", vec![glide, "Sube 1.85 octavas."]);
+        assert_eq!((asked.len(), out.reply.as_str(), &out.status), (2, "Sube 1.85 octavas.", &TurnStatus::CgrmUsed(vec!["audio".into()])), "{:?}", out.process_log);
+        assert!(!asked[1].contains("CGRM") && !asked[0].contains("curve("));
+        let (out, asked) = planned("Haz un sonido que suba de 250 Hz a 900 Hz en 1 segundo. ¿Cuánto dura?", vec![glide]);
+        assert_eq!((asked.len(), out.reply.as_str()), (1, ""));
+    }
+
+    #[test]
+    fn a_piece_with_other_sizes_is_asked_for_again() {
+        let table = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"union","children":[{{"op":"box","size":[80,5,50]}},{{"op":"box","size":[5,40,5],"translate":[{x},-22.5,22.5]}},{{"op":"box","size":[5,40,5],"translate":[-{x},-22.5,-22.5]}}]}}}}]</cgrm>"#);
+        let (out, asked) = planned("Haz en 3D una mesa: un tablero de 80 x 50 mm y 5 mm de grueso, con dos patas de 5 x 5 mm y 40 mm de alto en las esquinas. ¿Cuántos cm3 lleva?", vec![&table(40.0), &table(37.5)]);
+        assert!(asked.len() == 2 && asked[1].contains("My question says 80 mm, and the whole piece measures 85"), "{:?}", out.process_log);
     }
 
     #[test]

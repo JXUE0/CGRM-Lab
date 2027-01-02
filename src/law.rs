@@ -305,6 +305,9 @@ pub fn with_names(law: &str, (a, b): (&str, &str), fit: Option<(&str, &str)>, kn
     let missing = match (has(a), has(b)) {
         (true, false) => b,
         (false, true) => a,
+        (false, false) if !law.contains("f_") && names.iter().filter(|n| *n != "pi").count() > 2 && !names.iter().any(|n| n != "pi" && known(n)) => {
+            return Some(Err(format!("My lists are called {a} and {b}. Write the law again with those names.")));
+        }
         _ => return None,
     };
     let mut strange: Vec<&String> = names.iter().filter(|n| !known(n) && !n.starts_with("f_")).collect();
@@ -321,7 +324,7 @@ pub fn with_names(law: &str, (a, b): (&str, &str), fit: Option<(&str, &str)>, kn
     })
 }
 
-fn renamed(text: &str, from: &str, to: &str) -> String {
+pub fn renamed(text: &str, from: &str, to: &str) -> String {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let (mut out, mut rest) = (String::new(), text);
     while let Some(i) = rest.find(from) {
@@ -479,6 +482,7 @@ mod tests {
         assert_eq!(of("h = g*t**2/2"), None);
         assert_eq!(of("v = g*t"), Some(Err("The lists are h and t, and that law has no h. Write it again with my names.".into())));
         assert_eq!(of("g = 2/f_slope"), None);
+        assert_eq!(of("C = Q/dT"), Some(Err("My lists are called h and t. Write the law again with those names.".into())));
         let why = "The lists are h and t, and that law has no h. Write it again with my names.";
         assert_eq!(with_names("t = sqrt(2*d/g)", ("h", "t"), None, &known), Some(Err(why.into())));
     }

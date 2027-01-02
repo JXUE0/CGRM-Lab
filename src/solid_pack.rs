@@ -80,8 +80,8 @@ impl Backpack for SolidPack {
         Duration::from_secs(30)
     }
 
-    fn doubt(&self, command: &Value, _: &Value, question: &str) -> Option<Doubt> {
-        doubt(command, question)
+    fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
+        doubt(command, question).or_else(|| wrong_size(result, question))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -206,6 +206,48 @@ fn doubt(command: &Value, question: &str) -> Option<Doubt> {
         }
         Doubt { key: "doubt_halfway", text }
     })
+}
+
+/// The sizes that a question gives together, "80 x 50 mm" or "100 x 70 x 8 mm", in mm.
+fn sizes(question: &str) -> Vec<f64> {
+    let low = question.to_lowercase().replace('×', "x").replace(" by ", " x ").replace(" por ", " x ");
+    let words: Vec<&str> = low.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ':' | ';')).filter(|w| !w.is_empty()).collect();
+    for i in 0..words.len() {
+        let mut out = Vec::new();
+        let mut j = i;
+        while let Some(n) = words.get(j).and_then(|w| w.trim_end_matches(',').parse::<f64>().ok()) {
+            out.push(n);
+            if words.get(j + 1) != Some(&"x") {
+                j += 1;
+                break;
+            }
+            j += 2;
+        }
+        let unit = match words.get(j).map(|w| w.trim_end_matches([',', '.', '?'])) {
+            Some("mm") => 1.0,
+            Some("cm") => 10.0,
+            Some("m") => 1000.0,
+            _ => continue,
+        };
+        if out.len() > 1 {
+            return out.into_iter().map(|n| n * unit).collect();
+        }
+    }
+    Vec::new()
+}
+
+/// A table whose legs stick out isn't the one of the question: the first sizes of a question are the ones of the whole.
+fn wrong_size(result: &Value, question: &str) -> Option<Doubt> {
+    let mut whole: Vec<f64> = result["size_xyz"]["value"].as_array()?.iter().filter_map(Value::as_f64).collect();
+    let said = whole.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" x ");
+    for size in sizes(question) {
+        let Some(i) = whole.iter().position(|w| (w - size).abs() <= 0.01 * size) else {
+            let text = format!("My question says {size} mm, and the whole piece measures {said} mm. The translate of a part moves its center, so a part at the edge of a piece goes half of its own size inside.");
+            return Some(Doubt { key: "doubt_size", text });
+        };
+        whole.remove(i);
+    }
+    None
 }
 
 /// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.

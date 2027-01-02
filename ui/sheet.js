@@ -153,7 +153,12 @@ function resultBlock(tone, title, note, small) {
   return h(`div.result.${tone}`, h("strong", title, small ? h("small", ` ${small}`) : null), note ? h("span", note) : null);
 }
 
-const LAW = "The law that the model wrote: ";
+// Where a result comes from, as the log has it: a wrong law gives a wrong result, so the sheet names it.
+const SOURCES = { "The formula of the question: ": "ofQuestion", "The law that the model wrote: ": "ofLaw", "The formula that the model wrote: ": "ofFormula" };
+function sourceOf(log = []) {
+  const [start, words] = Object.entries(SOURCES).find(([start]) => log.some((l) => l.startsWith(start))) || [];
+  return words && t(words, log.findLast((l) => l.startsWith(start)).slice(start.length));
+}
 const doubtOf = (sheet, i) => sheet.doubts?.find(([at]) => at === i)?.[1];
 
 /** The answer in one block: the last calculation, or the verdict of a backpack. */
@@ -612,9 +617,8 @@ export function turnView(turn, sheet, actions) {
       ? section(t("doubts"), null, h("ul.warnings", rest.map(([, d]) => h("li", t(d))))) : "");
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
-      const law = turn.process_log?.findLast((l) => l.startsWith(LAW))?.slice(LAW.length);
       slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer"), ...otherAnswer(s)]
-        : [h("p.note", law ? t("ofLaw", law) : t(statusOf() === "status_thought" ? "noAnswer" : commands.length ? "byCommand" : "noExplanation")),
+        : [h("p.note", sourceOf(turn.process_log) || t(statusOf() === "status_thought" ? "noAnswer" : commands.length ? "byCommand" : "noExplanation")),
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
       slots.check.replaceChildren(!s.commands.length ? aloneCheck(s.check, s.can_check && (() => actions.check())) : numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
     }
