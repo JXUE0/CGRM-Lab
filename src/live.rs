@@ -7,6 +7,7 @@
 //! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies. Once Lab is changed because of it, it is no exam any more,
 //! and another set takes its place: `tests/fresh2.json` was written after the first one was marked, before the change was measured.
 //! `tests/fresh3.json` is for the version where the model answers first, and `tests/fresh4.json` for what was mended after it.
+//! `tests/fresh5.json` is for the version where the model writes a short command for measurements, plots, pieces and sounds.
 //!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
@@ -119,6 +120,7 @@ fn real_model() {
         "fresh2" => include_str!("../tests/fresh2.json"),
         "fresh3" => include_str!("../tests/fresh3.json"),
         "fresh4" => include_str!("../tests/fresh4.json"),
+        "fresh5" => include_str!("../tests/fresh5.json"),
         _ => include_str!("../tests/live.json"),
     })
     .unwrap();
@@ -153,7 +155,7 @@ fn real_model() {
                     "tokens": [out.usage.prompt_tokens, out.usage.completion_tokens],
                     "ran": ran.iter().map(|(c, r)| json!([c, r])).collect::<Vec<_>>(),
                     "log": out.process_log, "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| json!([s.raw_block, s.results])).collect::<Vec<_>>(),
-                    "reply": out.reply, "answered": out.answered, "agreement": agreement, "own_numbers": out.number_check.map(|c| c.unmatched),
+                    "reply": out.reply, "told": crate::sheet::told(&registry, &out.trace), "figure": out.figure.is_some(), "status": out.status, "answered": out.answered, "agreement": agreement, "own_numbers": out.number_check.map(|c| c.unmatched),
                 })
             }
         };
