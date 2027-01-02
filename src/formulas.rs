@@ -536,7 +536,7 @@ fn has_word(text: &str, words: &[&str]) -> bool {
 
 /// A formula with what it can only mean here: `IR` is I*R when I is a list, and the deviation is the one that the question
 /// names.
-pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
+pub fn meant(formula: &str, question: &str, columns: &[Column], given: &[&str]) -> String {
     let mut out = formula.to_string();
     let named = |n: &str| columns.iter().any(|l| l.name == n);
     // The gravity of a law about something else is the one of the Earth.
@@ -549,8 +549,8 @@ pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
     }
     // The letters that a book has for two constants
     for (letter, name, about) in [("R", "R_gas", &["gas", "moles", "mol"][..]), ("e", "e_charge", &["electrons", "electrones", "photoelectric", "fotoeléctrico", "planck"][..])] {
-        let given = question.contains(&format!("{letter} ="));
-        if !named(letter) && !given && has_word(question, about) && formula.split_once('=').is_some_and(|(left, _)| left.trim() != letter) {
+        let other = question.contains(&format!("{letter} =")) || given.contains(&letter);
+        if !named(letter) && !other && has_word(question, about) && formula.split_once('=').is_some_and(|(left, _)| left.trim() != letter) {
             out = law::renamed(&out, letter, name);
         }
     }
@@ -564,7 +564,7 @@ pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
         let c: Vec<char> = name.chars().collect();
         if let [a, b] = c.as_slice() {
             let list = |c: &char| columns.iter().any(|l| l.name == c.to_string());
-            if (list(a) || list(b)) && a.is_alphabetic() && b.is_alphabetic() && !columns.iter().any(|l| l.name == name) && name != "pi" {
+            if (list(a) || list(b)) && a.is_alphabetic() && b.is_alphabetic() && !columns.iter().any(|l| l.name == name) && !["pi", "nu", "mu", "xi"].contains(&name.as_str()) && !given.contains(&name.as_str()) {
                 out = law::renamed(&out, &name, &format!("{a}*{b}"));
             }
         }

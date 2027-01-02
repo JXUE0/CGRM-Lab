@@ -877,7 +877,8 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
         Said::Value(c) if data.iter().all(|d| d.name != c.name) => Some((assert(c), true)),
         _ => None,
     }));
-    let meant: Vec<String> = parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(formulas::meant(f, work.routed, data)) } else { None }).collect();
+    let given: Vec<&str> = parts.iter().filter_map(|p| if let Said::Value(c) = p { Some(c.name.as_str()) } else { None }).collect();
+    let meant: Vec<String> = parts.iter().filter_map(|p| if let Said::Formula(f) = p { Some(formulas::meant(f, work.routed, data, &given)) } else { None }).collect();
     let written: Vec<&String> = meant.iter().collect();
     let is_fit = |f: &str| formulas::fit_of(&[f.to_string()]).is_some();
     // A law is solved with the last line that is fitted, and it knows its line better than a guess.
@@ -2373,7 +2374,7 @@ mod tests {
         let out = with_commands(&cfg, prompt, &reg, &cancel, |_| {}).expect("box");
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
-        assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
+        assert_eq!(sheet.doubts, [(0, "doubt_walls")]);
     }
 
     #[test]
