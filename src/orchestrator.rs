@@ -282,7 +282,7 @@ fn leave_the_making(makes: &[&str]) -> String {
         return String::new();
     }
     format!(
-        "\n\n(CGRM-Lab makes {} for me in another step. So give me only the number or the name that I ask for, with the sums that lead to it. Leave out any drawing with characters, any program and any description of it, don't say that you can't make it, and don't speak of this note.)",
+        "\n\n(CGRM-Lab makes {} for me in another step. So leave out any drawing with characters and any program for it, don't say that you can't make it, and don't speak of this note. Work out the rest of my question step by step, as you usually do.)",
         things.join(" and ")
     )
 }

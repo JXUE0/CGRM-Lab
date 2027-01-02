@@ -1,4 +1,4 @@
-# Temporary: pieces with a number, to see that the model no longer draws them with characters.
+# Temporary: pieces with a number, asked again with a note that keeps the reasoning.
 name: Real models
 
 on:
@@ -18,8 +18,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B fresh4 note, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "1", only: "k-washer-es,k-pipe-es,k-bracket-en" }
-          - { name: Qwen3.5 4B fresh3 note, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "1", only: "h-stairs-es,h-frame-es,h-trend-es" }
+          - { name: Qwen3.5 4B note 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "1", only: "k-washer-es,k-pipe-es" }
+          - { name: Qwen3.5 4B note 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh4, packs: "on", part: "0", parts: "1", only: "k-bracket-en,k-bubble-en" }
+          - { name: Qwen3.5 4B note 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "1", only: "h-stairs-es,h-frame-es" }
+          - { name: Qwen3.5 4B note 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "1", only: "h-trend-es,h-low-en" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
