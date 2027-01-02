@@ -163,7 +163,12 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let check = compare(end, &known, &asked);
     let mut same: Vec<String> = check.marks.iter().filter(|(_, s)| *s == Source::Engine).map(|(text, _)| text.clone()).collect();
     let own = check.unmatched;
-    let main: Vec<(f64, Option<&str>)> = values_of(result).into_iter().filter(|(v, _)| !given(*v)).collect();
+    let all = values_of(result);
+    let main: Vec<(f64, Option<&str>)> = all.iter().copied().filter(|(v, _)| !given(*v)).collect();
+    if main.is_empty() && !all.is_empty() {
+        // Coder 7B gave 2.194 to CGRM and asked for it back.
+        return of(Agreement::Unchecked);
+    }
     let told = scan(end);
     let found = main.iter().find_map(|(v, unit)| {
         let known = Known::engine(*v, *unit);
@@ -369,6 +374,9 @@ mod tests {
         assert_eq!(of("It looks like 54.45 cm³.\n\nBut with the holes it is **48.2 cm³**."), Agreement::Part);
         // The model copies its answer into the command, or gives back a value of the question.
         assert_eq!(standing(asked, "It is **61.2 cm³**.", "61.2", json!({"ok": true, "value": 61.2})), Agreement::Unchecked);
+        let copied = [json!({"op": "assert", "s": "x", "o": 2.194, "err": 0.001}), json!({"op": "eval", "code": "x"})];
+        let back = [json!({"ok": true}), json!({"ok": true, "value": 2.194, "err_rss": 0.001})];
+        assert_eq!(agree("x is 2.194.", &copied, &back, "Which x?", false).state, Agreement::Unchecked);
         assert_eq!(standing(asked, "There are 6.", "x/2", json!({"ok": true, "value": 6.0})), Agreement::Part);
         // A list after a title, and the digits of a piece.
         assert_eq!(of("In order: **12.5, 6**.\n\n### Final results\n\n* Volume: 54.45 cm³"), Agreement::Checked);
