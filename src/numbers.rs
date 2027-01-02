@@ -187,12 +187,15 @@ pub fn compare(text: &str, results: &[Known], question: &[Written]) -> NumberChe
                 None => number.shows(value),
             })
         };
+        // 3.1 % isn't pi.
+        let is_part = number.unit.as_ref().is_some_and(|u| u.dims == ZERO_DIMS);
+        let own = constants.iter().filter(|_| !is_part);
         let source = if !number.is_worth_comparing() {
             Source::Skipped
         } else if copied() {
             check.from_question += 1;
             Source::Question
-        } else if results.iter().chain(&constants).any(|k| number.matches(k)) {
+        } else if results.iter().chain(own).any(|k| number.matches(k)) {
             check.from_engine += 1;
             Source::Engine
         } else {
@@ -604,7 +607,7 @@ mod tests {
         assert_eq!(compare("2.4 ms", &results, &[]).from_engine, 1);
         // Nor are 1.05 radians 1.05 degrees, and a formula can give the degrees.
         let turns = [Known::engine(1.05, Some("dimensionless")), Known::engine(36.9, Some("dimensionless"))];
-        assert_eq!(compare("1.05°, 60.2° and 36.9°", &turns, &[]).unmatched, ["1.05°"]);
+        assert_eq!(compare("1.05°, 60.2° and 36.9°", &turns, &[]).unmatched, ["1.05 °"]);
     }
 
     #[test]
