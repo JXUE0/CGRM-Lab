@@ -338,7 +338,7 @@ try {
   await type("#question", "A pendulum with seven strings: L = 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1 m and T = 1.2, 1.35, 1.47, 1.63, 1.74, 1.86, 1.97 s, each +/- 0.01 s. Fit a line to T**2 against L and find g.");
   await click("#ask", "Ask");
   await answered("the doubtful g");
-  assert.ok(requests.some((m) => /law of a pendulum/.test(m.at(-1).content)), "the model is asked again");
+  assert.ok(requests.some((m) => /Write only the law that joins L and T/.test(m.at(-1).content)), "the model is asked again");
   assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /^0\.49\d* ± [^]*g is in doubt\. With the slope of your line/);
   await look("15-doubt");
 

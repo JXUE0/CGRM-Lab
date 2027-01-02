@@ -1,6 +1,7 @@
 //! The short way for measurements and plots: Lab reads the data of the question, the model writes only the formula, and
 //! CGRM calculates and draws. A model that did the sums itself wrote 2500 tokens for a pendulum and slipped in two.
 
+use crate::law;
 use crate::table::{line_of, unit_of, Column};
 
 /// What a question with a short way asks for.
@@ -54,7 +55,7 @@ pub fn only_plot(question: &str) -> bool {
 /// Which short way a question has, if any. `plots` is whether its words ask for a plot.
 pub fn asks(question: &str, columns: &[Column], plots: bool) -> Option<Asks> {
     // Two lists of the same measurements and a question about them: "how much is g?"
-    let pairs = matches!(columns, [x, y, ..] if x.values.len() == y.values.len() && x.values.len() > 2) && (has(question, OF_NUMBER) || question.contains('?'));
+    let pairs = matches!(columns, [x, _] if x.values.len() > 2) && pair(question, columns, None).is_some() && (has(question, OF_NUMBER) || question.contains('?'));
     if !columns.is_empty() && (has(question, OF_DATA) || has(question, OF_PLOT) || pairs) {
         return Some(Asks::Data);
     }
@@ -88,8 +89,22 @@ fn wants_a_line(question: &str) -> bool {
     fits && !other
 }
 
+const OF_STATISTICS: &[&str] = &[
+    "media", "promedio", "mediana", "desviación", "desviacion", "varianza", "dispersión", "dispersion", "correlación", "correlacion", "mean", "average", "median", "deviation", "variance", "correlation", "spread",
+];
+
+/// The two lists that a law joins. What the model knows of them is the law, and the rest is exact work.
+pub fn pair(question: &str, columns: &[Column], line: Option<&(String, String)>) -> Option<(String, String)> {
+    let of = |side: &str| law::names_in(side).into_iter().find(|n| columns.iter().any(|c| c.name == *n));
+    match (line, columns) {
+        (Some((x, y)), _) => Some((of(x)?, of(y)?)),
+        (None, [x, y]) if x.values.len() == y.values.len() && x.unit.is_some() && y.unit.is_some() && !has(question, OF_STATISTICS) => Some((x.name.clone(), y.name.clone())),
+        _ => None,
+    }
+}
+
 /// What the model gets, and nothing else of Lab.
-pub fn guide(asks: Asks, columns: &[Column], line: Option<&(String, String)>) -> String {
+pub fn guide(asks: Asks, question: &str, columns: &[Column], line: Option<&(String, String)>) -> String {
     const START: &str = "CGRM calculates exactly, with units and uncertainties. You don't calculate: you write the formulas for my question, and CGRM gives me the numbers.";
     const RULES: &str = "Inside <cgrm></cgrm> go only formulas, separated by ; and each one with a name. Powers are **. A value of my question goes in as it is: d = 0.6 m. Write no conversion factor, no uncertainty and no words.";
     if asks == Asks::Curve {
@@ -111,16 +126,23 @@ pub fn guide(asks: Asks, columns: &[Column], line: Option<&(String, String)>) ->
             format!("{} ({} values{}{err})", c.name, c.values.len(), c.unit.as_ref().map_or(String::new(), |u| format!(" in {u}")))
         })
         .collect();
-    let line = line.map_or(String::new(), |(x, y)| {
-        format!(" The line of {y} against {x} is ready too, as f_slope and f_intercept. If there is no law and I only ask for the line, write <cgrm>slope = f_slope; intercept = f_intercept</cgrm>.")
-    });
+    if let Some((a, b)) = pair(question, columns, line) {
+        return format!(
+            "I measured {}. Which law joins {a} and {b}? Write only that law inside <cgrm></cgrm>, as a book has it and with these names. CGRM fits it to my data, solves it for what I ask, and gives the numbers, their uncertainty and the plot. So don't solve the law, and don't write a fit, a slope, an uncertainty or any words.\n\
+             A value that my question gives goes first, as it is: d = 0.6 m. Powers are **. If I also ask for something that comes from the result, its formula goes after the law.\n\
+             Example: \"A string of 0.6 m sounds at nu when a force F stretches it. Fit a line to nu**2 against F and find its linear density mu.\"\n\
+             <cgrm>d = 0.6 m; nu = sqrt(F/mu)/(2*d)</cgrm>\n\
+             Only if there is no law and I ask for nothing but the line:\n\
+             <cgrm>slope = f_slope; intercept = f_intercept</cgrm>",
+            loaded.join(" and ")
+        );
+    }
     format!(
-        "{START}\nMy data are ready, so don't copy them: {}.{line}\n{RULES}\n\
-         If a law joins my data, write it as a book has it, with the names of my data, and don't solve it: CGRM fits it, and solves it for the name that nobody knows. If I ask for more, its formula goes after the law.\n\
+        "{START}\nMy data are ready, so don't copy them: {}.\n{RULES}\n\
          Functions: mean(x), median(x), stdev(x), pstdev(x), sem(x), sum(x), len(x), min(x), max(x), sqrt, exp, log, pi. f = fit_line(x, y) gives f_slope and f_intercept. \
          f = fit_poly(x, y, 2) gives f_c0, f_c1 and f_c2. f = fit_curve(y, A*exp(-k*x), A=1, k=0.1) gives f_A and f_k. CGRM draws the plot by itself.\n\
-         Example: \"A string of 0.6 m sounds at nu when a force F stretches it. Fit a line to nu**2 against F and find its linear density.\"\n\
-         <cgrm>d = 0.6 m; nu = sqrt(F/mu)/(2*d)</cgrm>",
+         Example: \"I weighed a coin four times: 7.1, 7.3, 7.2, 7.2 g. What are the mean and its standard error?\"\n\
+         <cgrm>m = mean(data); error = sem(data)</cgrm>",
         loaded.join(", ")
     )
 }
@@ -204,6 +226,11 @@ pub fn read(text: &str) -> Vec<Said> {
     };
     statements(&code)
         .into_iter()
+        .filter_map(|s| match s.strip_prefix("assert(").and_then(|s| s.strip_suffix(')')) {
+            Some(inside) => inside.contains('=').then(|| inside.to_string()),
+            None => Some(s),
+        })
+        .filter(|s| !is_margin(s))
         .flat_map(|s| parts_of_a_fit(&s))
         .filter_map(|s| {
             if DRAWS.iter().any(|d| s.starts_with(d)) {
@@ -254,6 +281,12 @@ fn of_the_fit(statement: &str) -> String {
         Some((a, b)) if a.trim() == b.trim() => format!("{} = {}", a.trim().trim_start_matches("f_"), b.trim()),
         _ => s,
     }
+}
+
+/// An uncertainty worked out by hand, which CGRM gives by itself with every result.
+fn is_margin(statement: &str) -> bool {
+    let name = statement.split_once('=').map_or("", |(name, _)| name.trim()).to_lowercase();
+    ["unc", "err", "uncertainty", "incertidumbre"].iter().any(|w| name.starts_with(&format!("{w}_")) || name.ends_with(&format!("_{w}")))
 }
 
 /// `slope = fit_line(x, y).slope` is a fit and what is read from it.
@@ -367,6 +400,7 @@ mod tests {
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
         assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
+        assert_eq!(read("<cgrm>assert(T2); assert(t2 = t**2); g_unc = sem(f_slope)/4; unc_g = 2</cgrm>"), [formula("t2 = t**2")]);
         assert_eq!(read("<cgrm>f_slope = fit_line(1/x, y).slope; m = fit_line(x, y)[0]; f = fit_line(x, y)</cgrm>"), ["f = fit_line(1/x, y)", "slope = f_slope", "f = fit_line(x, y)", "m = f_slope", "f = fit_line(x, y)"].map(formula));
         assert_eq!(read("<cgrm>L = 0.4, 0.5, 0.6 m; f_slope = f.slope; b = f[1]; 0.5; f_slope = f_slope</cgrm>"), ["slope = f_slope", "b = f_intercept", "slope = f_slope"].map(formula));
         assert_eq!(read("<cgrm>f_slope; f_intercept</cgrm>"), [formula("f_slope"), formula("f_intercept")]);
@@ -374,6 +408,9 @@ mod tests {
 
     #[test]
     fn only_measurements_and_plots_take_the_short_way() {
+        let two = |q: &str| pair(q, &columns(q), None).is_some();
+        assert!(two("h = 1, 2, 3 m; t = 0.45, 0.64, 0.78 s. ¿Cuánto vale g?") && !two("A = 5, 6, 7 and B = 6, 7, 9. How much is it in total?"));
+        assert!(!two("A = 5, 6, 7 m and B = 6, 7, 9 m. Which has the higher mean?"));
         let way = |q: &str, plots: bool| asks(q, &columns(q), plots);
         assert_eq!(way("Ajusta una recta a T**2 frente a L: L = 1, 2, 3 m; T = 2, 2.8, 3.5 s", true), Some(Asks::Data));
         assert_eq!(way("I measured 2.31, 2.35, 2.29 g. What is the mean?", false), Some(Asks::Data));
@@ -429,10 +466,13 @@ mod tests {
     fn the_guide_is_short() {
         let q = "L = 0.4, 0.5, 0.6 m; T = 1.20, 1.35, 1.47 s, each ± 0.01 s. Fit a line to T**2 against L";
         let cols = columns(q);
-        let text = guide(Asks::Data, &cols, known_line(q, &cols).as_ref());
-        assert!(text.contains("L (3 values in m), T (3 values in s, each ± 0.01)") && text.contains("The line of T**2 against L is ready"), "{text}");
+        let text = guide(Asks::Data, q, &cols, known_line(q, &cols).as_ref());
+        assert!(text.contains("L (3 values in m) and T (3 values in s, each ± 0.01)") && text.contains("Which law joins L and T?"), "{text}");
         // Some 480 tokens, where the guide of every command is 1500
-        assert!(text.len() < 2400, "{}", text.len());
-        assert!(guide(Asks::Curve, &[], None).len() < 1100);
+        assert!(text.len() < 1500, "{}", text.len());
+        let one = columns("I measured 2.31, 2.35, 2.29 g");
+        let text = guide(Asks::Data, "I measured 2.31, 2.35, 2.29 g", &one, None);
+        assert!(text.contains("data (3 values in g)") && text.contains("sem(x)") && text.len() < 1500, "{}", text.len());
+        assert!(guide(Asks::Curve, "", &[], None).len() < 1100);
     }
 }

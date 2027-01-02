@@ -742,7 +742,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
     let known = formulas::known_line(work.routed, data).filter(|_| asks == Asks::Data);
     let named = known.is_some();
     let line = known.or_else(|| formulas::guessed_line(work.routed, data).filter(|_| asks == Asks::Data));
-    let mut conv = vec![said("system", formulas::guide(asks, data, line.as_ref()))];
+    let mut conv = vec![said("system", formulas::guide(asks, work.routed, data, line.as_ref()))];
     conv.extend_from_slice(history);
     conv.push(said("user", prompt));
     let sound = conv.len();
@@ -853,7 +853,8 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
         fit = formulas::fit_of(&code_of(&plan));
     }
     let (mut solved, mut laws): (Vec<String>, Vec<&String>) = Default::default();
-    for f in &written {
+    let joined = formulas::pair(work.routed, data, line);
+    for f in written.iter().filter(|_| joined.is_some()) {
         let names = law::names_in(f);
         if let (None, [x, y]) = (&fit, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
             // The list with a margin is what was measured.
@@ -904,6 +905,13 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
         }
         (command, result)
     };
+    // With a line, the algebra of a small model is right half of the times, so the law is asked for once more.
+    let plain = |f: &str| f.split_once('=').is_some_and(|(_, right)| matches!(right.trim().strip_prefix("f_"), Some("slope" | "intercept")));
+    if let (Some((x, y)), true, true) = (&joined, laws.is_empty(), round < MAX_TOOL_ROUNDS && tried.error.is_none()) {
+        if written.iter().any(|f| f.contains("f_") && !plain(f) && !is_fit(f)) {
+            tried.error = Some(format!("That is solved already, and I need the law itself. Write only the law that joins {x} and {y}, as a book has it."));
+        }
+    }
     let wrote = again || plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
     // A model that only gives the line, or forgets it, leaves the rest to CGRM.
     let fits = code_of(&plan);
@@ -2007,13 +2015,13 @@ mod tests {
 
     #[test]
     fn a_table_needs_only_a_formula_of_the_model() {
-        let (out, asked) = planned(PENDULUM, vec!["T**2 = (4*pi**2/g)*L, so f_slope = 4*pi**2/g\n<cgrm>g = 4*pi**2/f_slope"]);
+        let (out, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(L/g)"]);
         let g = out.verified_math.as_ref().unwrap();
         assert!((g["value"].as_f64().unwrap() - 9.7074).abs() < 1e-3 && (g["err_rss"].as_f64().unwrap() - 0.1413).abs() < 1e-3, "{g}");
         assert_eq!((asked.len(), out.reply.as_str(), &out.status), (1, "", &TurnStatus::CgrmUsed(vec!["sci".into(), "canvas".into()])), "{:?}", out.process_log);
         let drawn = out.figure.as_ref().expect("the plot").payload.as_array().unwrap().last().unwrap()["code"].to_string();
         assert!(drawn.contains("plot(L, T**2, f); residuals(f); show(g)"), "{drawn}");
-        assert!(asked[0].contains("The line of T**2 against L is ready"));
+        assert!(asked[0].contains("Which law joins L and T?"));
         assert_eq!(crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).split("; ").last(), Some("g = 9.71 ± 0.14 m/s^2"));
     }
 
@@ -2046,7 +2054,7 @@ mod tests {
 
     #[test]
     fn a_question_that_goes_on_from_a_table_keeps_its_data() {
-        let (base, reqs) = spawn_scripted_server(["<cgrm>g = 4*pi**2/f_slope", "A Dutch scientist."].map(|r| (true, r.to_string(), 20, 10)).to_vec());
+        let (base, reqs) = spawn_scripted_server(["<cgrm>T = 2*pi*sqrt(L/g)", "A Dutch scientist."].map(|r| (true, r.to_string(), 20, 10)).to_vec());
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let history = [said("user", PENDULUM), said("assistant", "g = 9.71 ± 0.14 m/s^2")];
         let go = |prompt: &str| run_turn(&cfg, &history, prompt, &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("a turn");
@@ -2060,11 +2068,11 @@ mod tests {
 
     #[test]
     fn a_wrong_formula_is_mended_and_a_hopeless_one_leaves_the_line() {
-        let (out, asked) = planned(PENDULUM, vec!["<cgrm>g = 2/f_slope", "<cgrm>g = 4*pi**2/f_slope"]);
-        assert!(asked[1].contains("the law of a pendulum") && asked.len() == 2);
+        let (out, asked) = planned(PENDULUM, vec!["<cgrm>g = 2/f_slope", "<cgrm>T = 2*pi*sqrt(L/g)"]);
+        assert!(asked[1].contains("Write only the law that joins L and T") && asked.len() == 2);
         assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 9.7074).abs() < 1e-3);
         let (out, asked) = planned(PENDULUM, vec!["<cgrm>g = wobble(f_slope)", "<cgrm>g = wobble(f_slope)", "I can't.", "g is **10.1 m/s²**."]);
-        assert!(asked[1].contains("CGRM refused `g = wobble(f_slope)`") && !asked[3].contains("CGRM"));
+        assert!(asked[1].contains("Write only the law that joins L and T") && !asked[3].contains("CGRM"));
         assert_eq!((out.reply.as_str(), out.figure.is_some()), ("g is **10.1 m/s²**.", true), "{:?}", out.process_log);
         assert_eq!(out.answered.map(|a| a.first), Some("g is **10.1 m/s²**.".into()));
     }
