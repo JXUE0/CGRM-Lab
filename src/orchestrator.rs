@@ -591,6 +591,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let mut active_ids = registry.active_ids_for_prompt(&routed, toggles);
     // What a model alone can't make is made with a command. For the rest it answers alone: on questions that Lab had never
     // seen, Qwen3.5 4B was right in 23 of 26 by itself and in 17 when it had to write commands for everything.
+    let known = !active_ids.is_empty();
     if auto && !active_ids.iter().any(|id| MAKERS.contains(id) && wants_the_thing(&routed)) {
         active_ids.clear();
     }
@@ -604,8 +605,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
         let mut msgs = Vec::with_capacity(history.len() + 2);
-        // The list of what it can ask for goes only where the question wants something made.
-        let free = if auto && asks_to_make(prompt) { closed(registry, toggles, &[]) } else { Vec::new() };
+        // The list of what it can ask for goes only where the question wants something made, and its words don't say what.
+        let free = if auto && !known && asks_to_make(prompt) { closed(registry, toggles, &[]) } else { Vec::new() };
         msgs.extend(may_ask(&free).map(|text| said("system", text)));
         msgs.extend_from_slice(history);
         msgs.push(said("user", asked.clone()));
