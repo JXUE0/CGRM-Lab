@@ -401,6 +401,8 @@ mod tests {
         assert_eq!(one("h = (1/2)*g*t**2", "t**2", "h", &[]), "g = 2*f_slope");
         assert_eq!(one("E = C*V**2/2", "V**2", "E", &[]), "C = 2*f_slope");
         assert_eq!(one("V = I*R", "V", "I", &[]), "R = 1/f_slope");
+        assert_eq!(one("E = ((1)/(2))*C*V**2", "V**2", "E", &[]), "C = 2*f_slope");
+        assert_eq!(one("T**(2) = ((4*pi**2)/(g)) * L", "L", "T**2", &[]), "g = 4*pi**2/f_slope");
         assert_eq!(one("nu = sqrt(F/mu)/(2*d)", "F", "nu**2", &["d"]), "mu = 1/(4*d**2*f_slope)");
         assert_eq!(one("sin(i) = n*sin(r)", "sin(r)", "sin(i)", &[]), "n = f_slope");
         assert_eq!(one("P**2 = K*a**3", "a**3", "P**2", &[]), "K = f_slope");

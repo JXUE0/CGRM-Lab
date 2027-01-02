@@ -221,6 +221,7 @@ pub fn read(text: &str) -> Vec<Said> {
     let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
     let tagged = !inside.is_empty();
     let code = if tagged { inside.join(";") } else { text.to_string() };
+    let code = if code.contains('\\') { from_latex(&code) } else { code };
     let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
     let code = with_times(&code);
     let is_formula = |s: &str| {
@@ -244,9 +245,53 @@ pub fn read(text: &str) -> Vec<Said> {
             let s = of_the_fit(&s);
             // A list written loose: "0.5" on its own, or "L = 0.4, 0.5 m". The data are loaded already.
             let loose = s.parse::<f64>().is_ok() || (s.contains(',') && !s.contains(['(', '[']));
-            value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(s.clone())))
+            value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(with_products(&s))))
         })
         .collect()
+}
+
+/// `T = 2\pi\sqrt{\frac{L}{g}}` as a formula.
+fn from_latex(text: &str) -> String {
+    let mut s = text.to_string();
+    for (from, to) in [("\\left", ""), ("\\right", ""), ("\\dfrac", "\\frac"), ("\\tfrac", "\\frac"), ("\\cdot", "*"), ("\\times", "*"), ("\\,", " "), ("\\;", " "), ("\\(", ""), ("\\)", ""), ("\\[", ""), ("\\]", ""), ("$", "")] {
+        s = s.replace(from, to);
+    }
+    // Where the braces that open at `from` close
+    let group = |s: &str, from: usize| -> Option<(usize, usize)> {
+        let start = from + s[from..].find(|c: char| !c.is_whitespace())?;
+        let mut depth = 0;
+        let end = s[start..].char_indices().find(|(_, c)| {
+            depth += i32::from(*c == '{') - i32::from(*c == '}');
+            depth == 0
+        })?;
+        s[start..].starts_with('{').then_some((start + 1, start + end.0))
+    };
+    while let Some(i) = s.find("\\frac") {
+        let Some((a, b)) = group(&s, i + 5) else { break };
+        let Some((c, d)) = group(&s, b + 1) else { break };
+        s = format!("{}(({})/({})){}", &s[..i], &s[a..b], &s[c..d], &s[d + 1..]);
+    }
+    s.replace("\\pi", " pi ").replace('{', "(").replace('}', ")").replace('\\', " ")
+}
+
+/// `(1/2) C V**2`, as a book has it, with its signs.
+fn with_products(formula: &str) -> String {
+    let c: Vec<char> = formula.chars().collect();
+    let mut out = String::with_capacity(formula.len());
+    for (i, &ch) in c.iter().enumerate() {
+        if ch == ' ' {
+            let after = c[i..].iter().find(|c| **c != ' ');
+            let operand = |c: &char| c.is_alphanumeric() || *c == '_';
+            if out.ends_with(|c: char| operand(&c) || c == ')') && after.is_some_and(|c| operand(c) || *c == '(') {
+                out.push('*');
+            } else if !out.ends_with([' ', '*']) {
+                out.push(' ');
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 /// `4π²` and `2 pi √(L/g)` with the signs that CGRM needs.
@@ -291,7 +336,7 @@ fn of_the_fit(statement: &str) -> String {
 /// An uncertainty worked out by hand, which CGRM gives by itself with every result.
 fn is_margin(statement: &str) -> bool {
     let name = statement.split_once('=').map_or("", |(name, _)| name.trim()).to_lowercase();
-    ["unc", "err", "uncertainty", "incertidumbre"].iter().any(|w| name.starts_with(&format!("{w}_")) || name.ends_with(&format!("_{w}")))
+    ["unc", "err", "error", "uncertainty", "incertidumbre"].iter().any(|w| name.starts_with(&format!("{w}_")) || name.ends_with(&format!("_{w}")))
 }
 
 /// `slope = fit_line(x, y).slope` is a fit and what is read from it.
@@ -403,8 +448,17 @@ mod tests {
         assert_eq!(read("<cgrm>C = 2*f_slope; E0 = 2e-3*J</cgrm>"), [formula("C = 2*f_slope"), col("E0", &[2e-3], &[], "J")]);
         assert_eq!(read("<cgrm>curve(3*sin(2*x), x, 0, 5)</cgrm>"), [Said::Draw("curve(3*sin(2*x), x, 0, 5)".into())]);
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
-        assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
+        assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi*r**2", "A = pi*r**2", "c = 3*pi*(a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
+        for (written, meant) in [
+            (r"E = \frac{1}{2} C V^2", "E = ((1)/(2))*C*V**2"),
+            (r"T = 2\pi\sqrt{\frac{L}{g}}", "T = 2*pi*sqrt(((L)/(g)))"),
+            (r"\( T^{2} = \frac{4 \pi^2}{g} \cdot L \)", "T**(2) = ((4*pi **2)/(g)) *L"),
+            ("h = (1/2) g t**2", "h = (1/2)*g*t**2"),
+            ("V = I R", "V = I*R"),
+        ] {
+            assert_eq!(read(&format!("<cgrm>{written}</cgrm>")), [formula(meant)]);
+        }
         assert_eq!(read("<cgrm>T^2 = (4*pi^2/g)*L</cgrm>"), [formula("T**2 = (4*pi**2/g)*L")]);
         assert_eq!(read("<cgrm>assert(T2); assert(t2 = t**2); g_unc = sem(f_slope)/4; unc_g = 2</cgrm>"), [formula("t2 = t**2")]);
         assert_eq!(read("<cgrm>f_slope = fit_line(1/x, y).slope; m = fit_line(x, y)[0]; f = fit_line(x, y)</cgrm>"), ["f = fit_line(1/x, y)", "slope = f_slope", "f = fit_line(x, y)", "m = f_slope", "f = fit_line(x, y)"].map(formula));
