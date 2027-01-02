@@ -297,6 +297,41 @@ pub fn names_in(text: &str) -> Vec<String> {
     out
 }
 
+/// A law with another name for one of the lists, such as t = sqrt(2*d/g) where the heights are h. The line says which
+/// name it is: with g in the place of h there would be no line.
+pub fn with_names(law: &str, (a, b): (&str, &str), (x, y): (&str, &str), known: &dyn Fn(&str) -> bool) -> Option<Result<String, String>> {
+    let names = names_in(law);
+    let has = |n: &str| names.iter().any(|m| m == n);
+    let missing = match (has(a), has(b)) {
+        (true, false) => b,
+        (false, true) => a,
+        _ => return None,
+    };
+    let mut strange: Vec<&String> = names.iter().filter(|n| !known(n) && !n.starts_with("f_")).collect();
+    strange.dedup();
+    if strange.len() < 2 {
+        return None;
+    }
+    let fits: Vec<String> = strange.iter().map(|n| renamed(law, n, missing)).filter(|l| matches!(solve(l, x, y, "f", known), Some(Ok(_)))).collect();
+    Some(match fits.as_slice() {
+        [one] => Ok(one.clone()),
+        _ => Err(format!("The lists are {a} and {b}, and that law has no {missing}. Write it again with my names.")),
+    })
+}
+
+fn renamed(text: &str, from: &str, to: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let (mut out, mut rest) = (String::new(), text);
+    while let Some(i) = rest.find(from) {
+        let end = i + from.len();
+        let whole = !rest[..i].ends_with(word) && !rest[end..].starts_with(word) && (i > 0 || !out.ends_with(word));
+        out.push_str(&rest[..i]);
+        out.push_str(if whole { to } else { from });
+        rest = &rest[end..];
+    }
+    out + rest
+}
+
 /// What a law and the line of `y` against `x` say of the names that nobody knows: `g = 4*pi**2/f_slope`.
 /// `Err` is what the model has to hear, and nothing at all comes of a formula that is no law of these data.
 pub fn solve(law: &str, x: &str, y: &str, fit: &str, known: &dyn Fn(&str) -> bool) -> Option<Result<Vec<String>, String>> {
@@ -431,6 +466,17 @@ mod tests {
         assert_eq!(of("z = u*sqrt(s) + k", "s", "z").as_deref(), Some("z against sqrt(s)"));
         assert_eq!(of("1/f = 1/p + 1/q", "p", "q").as_deref(), Some("1/q against 1/p"));
         assert_eq!(of("z = u*s + k*s**2", "s", "z"), None);
+    }
+
+    #[test]
+    fn a_law_with_another_name_for_a_list_is_understood() {
+        let known = |n: &str| ["h", "t", "pi", "m"].contains(&n);
+        let of = |law: &str| with_names(law, ("h", "t"), ("h", "t**2"), &known);
+        assert_eq!(of("t = sqrt(2*d/g)"), Some(Ok("t = sqrt(2*h/g)".into())));
+        assert_eq!(of("y = g*t**2/2"), Some(Ok("h = g*t**2/2".into())));
+        assert_eq!(of("h = g*t**2/2"), None);
+        assert_eq!(of("v = g*t"), Some(Err("The lists are h and t, and that law has no h. Write it again with my names.".into())));
+        assert_eq!(of("g = 2/f_slope"), None);
     }
 
     #[test]

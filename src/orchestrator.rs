@@ -866,7 +866,15 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
             }
         }
         let Some((x, y, name)) = &fit else { continue };
-        match law::solve(f, x, y, name, &known) {
+        let pair = joined.as_ref().map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
+        let named = law::with_names(f, pair, (x, y), &known);
+        if let Some(Err(why)) = &named {
+            laws.push(f);
+            tried.error.get_or_insert(why.clone());
+            continue;
+        }
+        let own = named.and_then(Result::ok);
+        match law::solve(own.as_ref().unwrap_or(f), x, y, name, &known) {
             Some(Ok(found)) => {
                 laws.push(f);
                 // The focal length of a lens is an f too, and the plot needs the line.
@@ -2051,6 +2059,8 @@ mod tests {
         let fall = "h = 0.5, 1, 1.5, 2, 2.5 m; t = 0.32, 0.45, 0.55, 0.64, 0.71 s, each ± 0.01 s. Plot these falls and find g.";
         let (out, _) = planned(fall, vec!["<cgrm>h = g*t**2/2"]);
         assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 9.9).abs() < 0.1 && out.figure.is_some(), "{:?}", out.process_log);
+        let (out, _) = planned(fall, vec!["<cgrm>d = g*t**2/2"]);
+        assert!(out.verified_math.is_some_and(|g| (g["value"].as_f64().unwrap() - 9.9).abs() < 0.1), "{:?}", out.process_log);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(g/L)", "<cgrm>T = 2*pi*sqrt(L/g)"]);
         assert!(asked[1].contains("is not a line of T**2 against L"));
     }
