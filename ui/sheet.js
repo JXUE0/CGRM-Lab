@@ -155,9 +155,11 @@ function resultBlock(tone, title, note, small) {
 
 // Where a result comes from, as the log has it: a wrong law gives a wrong result, so the sheet names it.
 const SOURCES = { "The formula of the question: ": "ofQuestion", "The law that the model wrote: ": "ofLaw", "The formula that the model wrote: ": "ofFormula" };
+const PART = "The whole curve changes too fast for one plot, so this is its first part: ";
 function sourceOf(log = []) {
   const [start, words] = Object.entries(SOURCES).find(([start]) => log.some((l) => l.startsWith(start))) || [];
-  return words && t(words, log.findLast((l) => l.startsWith(start)).slice(start.length));
+  const part = log.findLast((l) => l.startsWith(PART));
+  return words && [t(words, log.findLast((l) => l.startsWith(start)).slice(start.length)), part && t("onlyPart", part.slice(PART.length))].filter(Boolean).join(" ");
 }
 const doubtOf = (sheet, i) => sheet.doubts?.find(([at]) => at === i)?.[1];
 

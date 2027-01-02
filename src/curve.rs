@@ -4,7 +4,7 @@
 
 use crate::formulas::{has, plain, value, OF_PLOT};
 use crate::law::{names_in, renamed};
-use crate::table::unit_of;
+use crate::table::{same_kind, unit_of};
 
 /// What is drawn: `y = code`, with `var` between two ends.
 #[derive(Debug, Clone, PartialEq)]
@@ -214,8 +214,9 @@ fn right_side(c: &[char], names: &[&str]) -> String {
     out.trim().to_string()
 }
 
-/// What a question asks of the curve, in the order of its words.
-pub fn points(question: &str, var: &str) -> Vec<Point> {
+/// What a question asks of the curve, in the order of its words. `unit` is the one of its ends: a stone thrown at 11 m/s
+/// is no place of a plot against time.
+pub fn points(question: &str, var: &str, unit: Option<&str>) -> Vec<Point> {
     let w = words(question);
     let low: Vec<String> = w.iter().map(|(_, w)| w.to_lowercase()).collect();
     let is = |i: usize, options: &[&str]| low.get(i).is_some_and(|w| options.contains(&w.as_str()));
@@ -234,8 +235,10 @@ pub fn points(question: &str, var: &str) -> Vec<Point> {
         // "a los 4 s", "after 4 s"
         let skip = usize::from(is(i, &["a"]) && is(i + 1, &["los", "las"])) + usize::from(is(i, &["después", "despues"]) && is(i + 1, &["de"]));
         if skip > 0 || is(i, &["after", "tras", "at"]) {
-            if let Some((n, Some(unit), _)) = amount(&w, i + 1 + skip) {
-                add(Point::At(format!("{n} {unit}")));
+            if let Some((n, Some(own), _)) = amount(&w, i + 1 + skip) {
+                if unit.is_some_and(|u| same_kind(u, &own)) {
+                    add(Point::At(format!("{n} {own}")));
+                }
             }
         }
         let reaches = is(i, &["reach", "reaches", "reached", "alcanza", "alcance", "alcanzará", "alcanzan"])
@@ -300,6 +303,11 @@ pub fn free_name(code: &str, known: &dyn Fn(&str) -> bool) -> Option<String> {
         [one] => Some(one.clone()),
         _ => None,
     }
+}
+
+/// The unit that the far end of a plot is written with.
+pub fn unit_at(end: &str) -> Option<String> {
+    value(&format!("a = {end}")).and_then(|c| c.unit)
 }
 
 impl Curve {
@@ -413,8 +421,10 @@ mod tests {
             ("How low does it get at its local minimum?", "x", vec![Lowest]),
             ("Dibuja su altura y di a qué altura llega, sin aire.", "x", vec![Highest]),
             ("Plot it for x from 0 to 10.", "x", vec![]),
+            ("A stone goes up at 11 m/s. Plot its height for 2 s. How high does it get?", "t", vec![Highest]),
+            ("A cup of tea at 88 °C. How hot is it after 30 minutes?", "t", vec![At("30 min".into())]),
         ] {
-            assert_eq!(points(question, var), wants, "{question}");
+            assert_eq!(points(question, var, Some("s")), wants, "{question}");
         }
     }
 

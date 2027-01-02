@@ -276,6 +276,15 @@ fn stops_halfway(children: &Value) -> Option<String> {
     };
     let (piece, holes) = children.as_array()?.split_first()?;
     let (bottom, top) = ends(piece)?;
+    // A piece that starts in a corner has its center at half of its size, and here every part is centered in 0.
+    let half = |n: &Value, axis: usize| n["size"][axis].as_f64().or(n["diameter"].as_f64()).or(n["radius"].as_f64().map(|r| 2.0 * r)).map(|s| s / 2.0);
+    let at = |n: &Value, axis: usize| n["translate"][axis].as_f64().unwrap_or(0.0);
+    let corner = holes.iter().filter(|h| !turned(h) && !turned(piece)).any(|h| {
+        [0, 2].iter().any(|axis| half(piece, *axis).is_some_and(|s| at(h, *axis) != 0.0 && ((at(h, *axis) - at(piece, *axis)).abs() - s).abs() < 1e-6))
+    });
+    if corner {
+        return Some("The center of a hole is on the edge of its piece, so it comes out of its side. Every part is already centered in 0: a hole in the middle has no translate, and one near an edge goes inside by its own half.".to_string());
+    }
     holes.iter().filter(|h| h["op"] == "cylinder" || h["op"] == "box").find_map(|h| {
         let (from, to) = ends(h)?;
         let inside = |y: f64| y > bottom + 1e-6 && y < top - 1e-6;

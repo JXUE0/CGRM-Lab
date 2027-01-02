@@ -87,6 +87,34 @@ pub fn guessed_line(question: &str, columns: &[Column]) -> Option<(String, Strin
     }
 }
 
+/// What can be asked for, with its unit. A law that is wrong nearly always gives another one.
+const KINDS: &[(&[&str], &str)] = &[
+    (&["resistividad", "resistivity"], "ohm*m"),
+    (&["resistencia", "resistance"], "ohm"),
+    (&["aceler", "deceler", "acceler", "gravedad", "gravity"], "m/s^2"),
+    (&["velocidad", "rapidez", "speed", "velocity"], "m/s"),
+    (&["fuerza", "force"], "N"),
+    (&["densidad", "density"], "kg/m^3"),
+    (&["constante del muelle", "constante elástica", "constante elastica", "constante del resorte", "spring constant", "stiffness", "rigidez"], "N/m"),
+    (&["capacitancia", "capacitance"], "F"),
+    (&["inductancia", "inductance"], "H"),
+    (&["radio", "radius", "distancia focal", "focal length", "focal distance"], "m"),
+    (&["semidesintegración", "semidesintegracion", "half-life", "half life", "periodo", "período", "constante de tiempo", "time constant", "vida media"], "s"),
+    (&["capacidad calorífica", "capacidad calorifica", "heat capacity"], "J/K"),
+    (&["potencia", "power"], "W"),
+    (&["frecuencia", "frequency"], "Hz"),
+];
+
+/// The units of what a question asks for, from its first words that ask on.
+pub fn wanted_units(question: &str) -> Vec<&'static str> {
+    let low = question.to_lowercase();
+    let starts = |w: &str| low.match_indices(w).find(|(i, _)| !low[..*i].ends_with(char::is_alphanumeric)).map(|(i, _)| i);
+    let Some(from) = OF_NUMBER.iter().filter_map(|w| starts(w)).min() else { return Vec::new() };
+    // The density of a string is in kg/m.
+    let other = has(question, &["lineal", "linear", "superficial", "por metro", "per metre", "per meter", "térmica", "termica", "thermal", "angular"]);
+    KINDS.iter().filter(|(words, _)| !other && has(&low[from..], words)).map(|(_, unit)| *unit).collect()
+}
+
 /// What a model is told when it draws a curve and forgets the number.
 pub const NUMBER_TOO: &str = "My question asks for a number too. After curve(...) add what I ask for: at(value), reaches(height), minimum(), maximum(), or a formula with its name.";
 
@@ -107,7 +135,7 @@ pub fn own_formula(question: &str, asks: Asks, columns: &[Column], line: Option<
     let ends = curve::ends(question)?;
     let var = ends.var.clone().or_else(|| curve::free_name(&right, &|n| n == "pi"))?;
     let only = curve::free_name(&right, &|n| n == "pi").is_some_and(|n| n == var);
-    (only && (!asks_a_number(question) || !curve::points(question, &var).is_empty())).then(|| format!("<cgrm>{name} = {right}; curve({right}, {var}, {}, {})</cgrm>", ends.from, ends.to))
+    (only && (!asks_a_number(question) || !curve::points(question, &var, curve::unit_at(&ends.to).as_deref()).is_empty())).then(|| format!("<cgrm>{name} = {right}; curve({right}, {var}, {}, {})</cgrm>", ends.from, ends.to))
 }
 
 fn wants_a_line(question: &str) -> bool {
@@ -174,6 +202,15 @@ pub fn guide(asks: Asks, question: &str, columns: &[Column], line: Option<&(Stri
          <cgrm>m = mean(data); error = sem(data)</cgrm>",
         loaded.join(", ")
     )
+}
+
+/// Whether a text has a comma outside its brackets.
+fn lists(text: &str) -> bool {
+    let mut depth = 0;
+    text.chars().any(|c| {
+        depth += i32::from(matches!(c, '(' | '[')) - i32::from(matches!(c, ')' | ']'));
+        c == ',' && depth == 0
+    })
 }
 
 /// Splits where no bracket is open.
@@ -243,6 +280,7 @@ fn split_number(text: &str) -> Option<(String, &str)> {
 /// A formula as people and models write it, with the signs of CGRM.
 pub fn plain(text: &str) -> String {
     let code = if text.contains('\\') { from_latex(text) } else { text.to_string() };
+    let code = code.replace("T1/2", "T_half").replace("t1/2", "t_half").replace("T_1/2", "T_half").replace("t_1/2", "t_half");
     let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
     with_times(&code)
 }
@@ -277,7 +315,7 @@ pub fn read(text: &str) -> Vec<Said> {
             }
             let s = of_the_fit(&s);
             // A list written loose: "0.5" on its own, or "L = 0.4, 0.5 m". The data are loaded already.
-            let loose = s.parse::<f64>().is_ok() || (s.contains(',') && !s.contains(['(', '[']));
+            let loose = s.parse::<f64>().is_ok() || lists(&s);
             value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(with_products(&s))))
         })
         .collect()
@@ -398,10 +436,31 @@ fn parts_of_a_fit(statement: &str) -> Vec<String> {
     vec![format!("f = {call}"), format!("{name} = f_{part}")]
 }
 
+/// Whether one of the words is in the text by itself. "g" is in "grade" too.
+fn has_word(text: &str, words: &[&str]) -> bool {
+    let low = text.to_lowercase();
+    low.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| words.contains(&w))
+}
+
 /// A formula with what it can only mean here: `IR` is I*R when I is a list, and the deviation is the one that the question
 /// names.
 pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
     let mut out = formula.to_string();
+    let named = |n: &str| columns.iter().any(|l| l.name == n);
+    // The gravity of a law about something else is the one of the Earth.
+    if !has_word(question, &["g", "gravedad", "gravity", "gravitational"]) {
+        for g in ["g", "gravity", "gravedad"].iter().filter(|g| !named(g)) {
+            if formula.split_once('=').is_some_and(|(left, _)| left.trim() != *g) {
+                out = law::renamed(&out, g, "g_0");
+            }
+        }
+    }
+    // One list with no name of its own is the data of the example.
+    if let [only] = columns {
+        for name in ["data", "datos", "x"].iter().filter(|n| !named(n)) {
+            out = law::renamed(&out, name, &only.name);
+        }
+    }
     for name in law::names_in(formula) {
         let c: Vec<char> = name.chars().collect();
         if let [a, b] = c.as_slice() {

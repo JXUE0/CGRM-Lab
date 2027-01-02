@@ -394,6 +394,19 @@ impl Coprocessor for CgrmSciModule {
 /// A result in the unit of the person: a level that falls 0.5 cm/min, and not 0.0000833 m/s. One that measures something
 /// else stays as it is.
 fn shown_in(result: &mut Value, unit: &str) {
+    if unit == "degC" {
+        // A temperature, and not a change of one: its margin stays as it is.
+        let degrees = |q: &mut Value| {
+            if let (Some(v), Some("K")) = (q["value"].as_f64(), q["unit"].as_str()) {
+                q["value"] = json!(v - 273.15);
+                q["unit"] = json!(unit);
+            }
+        };
+        if let Some(named) = result["bound_vars"].as_object_mut() {
+            named.values_mut().for_each(degrees);
+        }
+        return degrees(result);
+    }
     let mut apart = TurnContext::new();
     let mut ask = |c: Value| CgrmSciModule.execute_cmd(&mut apart, &c);
     ask(json!({"op": "assert", "s": "shown", "r": "v", "o": 1, "unit": unit}));

@@ -192,6 +192,10 @@ fn tidy(v: f64, err: f64) -> String {
 /// that nobody had made.
 fn in_words(sheet: &Sheet) -> String {
     let number = |q: &Value| {
+        // A number with no unit and no margin comes bare.
+        if let Some(v) = q.as_f64() {
+            return Some(tidy(v, 0.0));
+        }
         let margin = q["err_rss"].as_f64().filter(|e| *e > 0.0).unwrap_or(0.0);
         let err = if margin > 0.0 { format!(" ± {}", tidy(margin, margin)) } else { String::new() };
         q["value"].as_f64().map(|v| format!("{}{err}{}", tidy(v, margin), q["unit"].as_str().map_or(String::new(), |u| format!(" {u}"))))

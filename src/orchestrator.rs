@@ -22,7 +22,7 @@ use crate::law;
 use crate::llm_client::{chat_completion_stream_ex, goes_round, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
 use crate::numbers::{scan, NumberCheck};
 use crate::sci_module::by_hand;
-use crate::table::{columns, Column};
+use crate::table::{columns, same_kind, Column};
 
 const MAX_TOOL_ROUNDS: usize = 3;
 // The thinking of a model counts in its tokens. Half of these were not enough for one that can't stop thinking.
@@ -623,7 +623,11 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     if !given.is_empty() {
         on_event(ProgressEvent::Stage("reading"));
     }
-    let asked = format!("{prompt}{}", run_given(&mut turn, registry, given));
+    let mut asked = format!("{prompt}{}", run_given(&mut turn, registry, given));
+    if !explain && active_ids.iter().any(|id| matches!(*id, "audio" | "solid")) {
+        // Coder 7B answered the octaves in words, and made no sound.
+        asked.push_str("\n\n(Write only the command that makes it, in <cgrm>[...]</cgrm>, and no answer.)");
+    }
 
     // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
@@ -752,6 +756,8 @@ struct Tried {
     doubt: Option<String>,
     /// The law of the model. The result is exact for that law, and a wrong law gives a wrong result.
     law: Option<String>,
+    /// How much of a curve is drawn, when it isn't all of it.
+    part: Option<String>,
 }
 
 /// The short way of measurements and plots: the formulas of the model, with the data that Lab read.
@@ -783,6 +789,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         let tried = attempt(&mut turn, &own, 1, on_event);
         if tried.error.is_none() && tried.doubt.is_none() {
             turn.process_log.extend(tried.law.map(|law| format!("The formula of the question: {law}")));
+            turn.process_log.extend(tried.part);
             return shown(&work, turn, on_event);
         }
         start_again(&mut turn);
@@ -800,6 +807,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         let Some(why) = tried.error.or(doubt.clone()) else {
             let what = if asks == Asks::Data { "law" } else { "formula" };
             turn.process_log.extend(tried.law.map(|law| format!("The {what} that the model wrote: {law}")));
+            turn.process_log.extend(tried.part);
             return shown(&work, turn, on_event);
         };
         doubted = doubt.or(doubted);
@@ -899,7 +907,9 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
             continue;
         }
         let Some((x, y, name)) = &fit else { continue };
-        let own = named.and_then(Result::ok);
+        // "slope = rho/A" says the law too: what multiplies x is the slope.
+        let of_slope = f.split_once('=').filter(|(l, r)| ["slope", "pendiente"].contains(&l.trim()) && !r.contains("f_") && !law::names_in(r).is_empty()).map(|(_, r)| format!("{y} = ({})*({x})", r.trim()));
+        let own = named.and_then(Result::ok).or(of_slope);
         match law::solve(own.as_ref().unwrap_or(f), x, y, name, &known) {
             Some(Ok(found)) => {
                 laws.push(f);
@@ -974,8 +984,15 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
             plan.push((command, false));
         }
     }
+    let units = formulas::wanted_units(work.routed);
     for (command, of_model) in plan {
-        let (command, result) = run(&mut *turn, command);
+        let (mut command, mut result) = run(&mut *turn, command);
+        // The unit that a person knows: ohm*m and not m^3*kg/(s^3*A^2)
+        let known = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && u.contains(['^', '*'])).and_then(|u| units.iter().find(|w| **w != u && same_kind(w, u)));
+        if let Some(unit) = known {
+            command["in"] = json!(unit);
+            (command, result) = run(&mut *turn, command);
+        }
         if result["ok"] == true {
             if command["op"] == "eval" {
                 turn.uses("sci");
@@ -995,6 +1012,13 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
     let codes: Vec<String> = commands.iter().zip(&results).filter(|(c, r)| c["op"] == "eval" && r["ok"] == true).filter_map(|(c, _)| Some(c["code"].as_str()?.to_string())).collect();
     if tried.error.is_none() && !text.is_empty() {
         tried.error = Some("There is no formula for CGRM in that.".to_string()).filter(|_| !wrote);
+    }
+    // A deceleration in s^2/m is of another law, however well the line fits.
+    if tried.error.is_none() && !solved.is_empty() && !units.is_empty() && data.iter().all(|c| c.unit.is_some()) {
+        let mut given = results.iter().zip(&commands).filter(|(r, c)| c["op"] == "eval" && r["ok"] == true && r["kind"] != "fit").filter_map(|(r, _)| r["unit"].as_str());
+        if !given.any(|u| units.iter().any(|w| same_kind(w, u))) {
+            tried.error = Some(format!("I ask for something in {}, and nothing of that law has this unit. Write the right law for it, as a book has it.", units.join(" or ")));
+        }
     }
     if toggles.canvas && tried.error.is_none() {
         let named = |r: &Value| r["bound_vars"].as_object().into_iter().flatten().filter(|(_, q)| q["value"].is_number()).map(|(name, _)| name.clone()).collect::<Vec<_>>();
@@ -1032,7 +1056,7 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
     on_event(ProgressEvent::Stage("calculating"));
     let started = Instant::now();
     let mut tried = Tried::default();
-    let parts = formulas::read(text);
+    let parts = without_calls(formulas::read(text));
     let ends = curve::ends(work.routed);
     let values: Vec<&Column> = parts.iter().filter_map(|p| if let Said::Value(c) = p { Some(c) } else { None }).collect();
     let draws: Vec<&String> = parts.iter().filter_map(|p| if let Said::Draw(d) = p { Some(d) } else { None }).collect();
@@ -1083,7 +1107,8 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
         return tried;
     };
     tried.law = Some(format!("{} = {}", shape.name, shape.code));
-    let asked = curve::points(work.routed, &shape.var);
+    let unit = curve::unit_at(&shape.to);
+    let asked = curve::points(work.routed, &shape.var, unit.as_deref());
     // What Lab reads in the question is right, and what the model works out of its own formula often isn't.
     let mut points = asked.clone();
     if asked.is_empty() {
@@ -1114,7 +1139,6 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
         }
         _ => text.to_string(),
     };
-    let unit = formulas::value(&format!("a = {}", shape.to)).and_then(|c| c.unit);
     shape.from = by_name(&shape.from.clone(), &format!("{}_start", shape.var), &mut plan);
     shape.to = by_name(&shape.to.clone(), &format!("{}_end", shape.var), &mut plan);
     let (mut commands, mut results): (Vec<Value>, Vec<Value>) = Default::default();
@@ -1181,8 +1205,14 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
                         }
                     }
                 }
+                let celsius = ["°C", "ºC", "degC", "℃"].iter().any(|u| work.routed.contains(u));
                 for command in more {
-                    let (command, result) = calculated(registry, turn, command, on_event);
+                    let (mut command, mut result) = calculated(registry, turn, command, on_event);
+                    // A question in °C wants its temperatures so. Under 200 K it is a difference.
+                    if celsius && command["op"] == "eval" && result["unit"] == "K" && result["value"].as_f64().is_some_and(|v| v > 200.0) {
+                        command["in"] = json!("degC");
+                        (command, result) = calculated(registry, turn, command, on_event);
+                    }
                     if result["ok"] != true && tried.error.is_none() {
                         tried.error = Some(refused(&command, &result));
                     }
@@ -1191,7 +1221,11 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
                 }
                 let marks = if wanted.is_empty() { marks } else { wanted };
                 let base = shape.code_of_plot();
-                let ways = if marks.is_empty() { vec![base] } else { vec![format!("{base}; {}", marks.join("; ")), base] };
+                let mut ways = if marks.is_empty() { vec![base.clone()] } else { vec![format!("{base}; {}", marks.join("; ")), base] };
+                // A curve that changes too fast for one plot is drawn in a part, and the sheet says so.
+                let whole = ways.len();
+                let part = |n: i32| if shape.from == "0" { format!("({})/{n}", shape.to) } else { format!("{0} + ({1} - ({0}))/{n}", shape.from, shape.to) };
+                ways.extend([2, 4, 8].map(|n| Curve { to: part(n), ..shape.clone() }.code_of_plot()));
                 for (i, code) in ways.iter().enumerate() {
                     let result = registry.dispatch_command(&mut turn.ctx, &["sci", "canvas"], &json!({"op": "figure", "code": code}));
                     if result["ok"] == true {
@@ -1199,7 +1233,10 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
                         if let Some(drawn) = &turn.ctx.latest_figure {
                             on_event(ProgressEvent::LiveFigure(figure_outcome(drawn.clone())));
                         }
-                    } else if i + 1 < ways.len() {
+                        if i >= whole {
+                            tried.part = Some(format!("The whole curve changes too fast for one plot, so this is its first part: 1/{}", 2 << (i - whole)));
+                        }
+                    } else if i + 1 < ways.len() && (i + 1 < whole || result["error"].as_str().is_some_and(|e| e.contains("too fast"))) {
                         continue;
                     } else {
                         let hint = result["hint"].as_str().map_or(String::new(), |h| format!(" {h}"));
@@ -1221,6 +1258,28 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
     turn.kernel_ms += kernel_ms;
     turn.trace.push(TraceStep { round, raw_block: text.trim().to_string(), commands, results, kernel_ms });
     tried
+}
+
+/// `T(t) = 21 + 67*exp(-k*t)`, and `T(t)` in what follows, with only the name.
+fn without_calls(parts: Vec<Said>) -> Vec<Said> {
+    let calls: Vec<(String, String)> = parts
+        .iter()
+        .filter_map(|p| if let Said::Formula(f) = p { f.split_once('=') } else { None })
+        .filter_map(|(left, _)| {
+            let (name, inside) = left.trim().strip_suffix(')')?.split_once('(')?;
+            let word = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+            (word(name) && word(inside)).then(|| (left.trim().to_string(), name.to_string()))
+        })
+        .collect();
+    let plain = |text: &str| calls.iter().fold(text.to_string(), |t, (call, name)| t.replace(call, name));
+    parts
+        .into_iter()
+        .map(|p| match p {
+            Said::Formula(f) => Said::Formula(plain(&f)),
+            Said::Draw(d) => Said::Draw(plain(&d)),
+            value => value,
+        })
+        .collect()
 }
 
 /// The sheet runs every command that worked, and a new try takes the place of the one before.
@@ -1655,18 +1714,7 @@ fn run_commands(
         } else if let Some(answer) = &before {
             return settle(&work, answer, turn, on_event);
         } else if !explain {
-            if asks_what_nobody_measured(prompt, &turn.used) {
-                // The octaves that a sound goes up, or what the piece costs: the thing is here, and the number is the model's.
-                turn.process_log.push("CGRM made it, and doesn't measure what the question asks, so the model answers that alone".into());
-                on_event(ProgressEvent::Stage("writing"));
-                let mut msgs = history.to_vec();
-                msgs.push(said("user", prompt));
-                let alone = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
-                turn.add_completion(&alone);
-                return Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), question));
-            }
-            let status = turn.used_status();
-            return Ok(turn.finish(String::new(), status, question));
+            break;
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -1680,6 +1728,22 @@ fn run_commands(
             });
             break;
         }
+    }
+
+    // The thing is here, with its measures or with what Lab doubts of it, and nobody asked for words.
+    if !explain && makes.iter().any(|id| turn.used.contains(id)) {
+        if asks_what_nobody_measured(prompt, &turn.used) {
+            // The octaves that a sound goes up, or what the piece costs: the number is the model's.
+            turn.process_log.push("CGRM made it, and doesn't measure what the question asks, so the model answers that alone".into());
+            on_event(ProgressEvent::Stage("writing"));
+            let mut msgs = history.to_vec();
+            msgs.push(said("user", prompt));
+            let alone = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+            turn.add_completion(&alone);
+            return Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), question));
+        }
+        let status = turn.used_status();
+        return Ok(turn.finish(String::new(), status, question));
     }
 
     // Stream final synthesis turn
@@ -2493,6 +2557,51 @@ mod tests {
         assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 0.0082865).abs() < 1e-6);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>g = f_slope", "<cgrm>T = 2*pi*sqrt(L/g)"]);
         assert!(asked[1].contains("I need the law itself"));
+    }
+
+    #[test]
+    fn what_goes_wrong_in_a_curve_is_told_or_understood() {
+        let value = |out: &TurnOutcome| out.verified_math.as_ref().and_then(|m| m["value"].as_f64()).unwrap_or(f64::NAN);
+        let (out, asked) = planned("Plot y = cos(5*x) + cos(5.5*x) for x from 0 to 30.", vec![]);
+        assert!(out.figure.is_some() && asked.is_empty() && out.process_log.iter().any(|l| l.contains("its first part: 1/")), "{:?}", out.process_log);
+        // The speed of the start and the heat of the tea are no places of the plot.
+        let stone = "A stone is thrown straight up at 11 m/s from a height of 2 m. Plot its height against time for 2 s. How high does it get, without air?";
+        let (out, asked) = planned(stone, vec!["<cgrm>g = 9.81 m/s^2; v0 = 11 m/s; h0 = 2 m; h(t) = h0 + v0*t - 0.5*g*t^2; curve(h(t), t, 0, 2); reaches(maximum())"]);
+        assert!((value(&out) - 8.16718).abs() < 1e-3 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+        let tea = "A cup of tea at 88 °C cools in a room at 21 °C, and the difference halves every 14 minutes. Plot its temperature for 60 minutes. How hot is it after 30 minutes?";
+        let (out, asked) = planned(tea, vec!["<cgrm>T0 = 88 °C; Tr = 21 °C; th = 14 min; k = ln(2)/th; T(t) = Tr + (T0 - Tr)*exp(-k*t); curve(T(t), t, 0, 60); at(30)"]);
+        assert!((value(&out) - 36.171).abs() < 0.01 && out.verified_math.as_ref().unwrap()["unit"] == "degC" && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+    }
+
+    #[test]
+    fn a_law_with_another_unit_is_asked_for_again() {
+        let brake = "Un carrito frena siempre igual. Lanzado a v = 3, 5, 7, 9, 11 m/s recorre D = 0.71, 1.93, 3.82, 6.25, 9.41 m hasta pararse. ¿Cuánto vale su deceleración, según una recta de D frente a v**2?";
+        let (out, asked) = planned(brake, vec!["<cgrm>D = (1/2)*a*v**2", "<cgrm>D = v**2/(2*a)"]);
+        assert!(asked.len() == 2 && asked[1].contains("I ask for something in m/s^2"), "{:?}", out.process_log);
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 6.443).abs() < 1e-3);
+        let water = "depth (m)\tpressure (kPa)\n1\t111.4\n2\t121.0\n3\t131.1\n4\t140.6\n5\t150.7\n\nI measured the pressure under water at five depths. Fit a line to pressure against depth. What are the density of the water and the pressure at the surface?";
+        let (out, asked) = planned(water, vec!["<cgrm>pressure = density*gravity*depth + P0"]);
+        let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
+        assert!(told.contains("density = 1001") && asked.len() == 1, "{told} {:?}", out.process_log);
+        let wire = "s = 0.25, 0.5, 0.75, 1.0, 1.25 m; Rh = 1.38, 2.71, 4.11, 5.42, 6.80 ohm. Es un hilo de 0.1 mm^2. Ajusta una recta a Rh frente a s y calcula la resistividad.";
+        for law in ["<cgrm>A = 0.1 mm^2; Rh = rho*s/A", "<cgrm>A = 0.1 mm^2; slope = rho/A"] {
+            let (out, _) = planned(wire, vec![law]);
+            let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
+            assert!(told.contains("ohm*m") && (out.verified_math.unwrap()["value"].as_f64().unwrap() - 5.42e-7).abs() < 1e-9, "{told} {:?}", out.process_log);
+        }
+        let count = "t = 0, 20, 40, 60, 80 s y N = 1210, 905, 668, 502, 371. Ajusta una recta a ln(N) frente a t. ¿Cuál es el periodo de semidesintegración?";
+        let (out, _) = planned(count, vec!["<cgrm>ln(N) = -λ*t + ln(N0); T1/2 = ln(2)/λ"]);
+        assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 46.93).abs() < 0.01, "{:?}", out.process_log);
+        let rod = "I measured a rod seven times: 5.02, 4.97, 5.05, 5.01, 4.94, 5.03 and 4.99 cm. What are the mean and its standard error?";
+        let (out, asked) = planned(rod, vec!["<cgrm>m = mean(data); error = sem(data)"]);
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 1.4214e-4).abs() < 1e-7 && asked.len() == 1, "{:?}", out.process_log);
+    }
+
+    #[test]
+    fn a_hole_on_the_edge_is_doubted() {
+        let slab = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"subtract","children":[{{"op":"box","size":[90,6,60]}},{{"op":"box","size":[20,20,20],"translate":[{x},0,0]}}]}}}}]</cgrm>"#);
+        let (out, asked) = planned("Haz en 3D una losa de 90 x 60 x 6 mm con un agujero cuadrado de 20 mm de lado que la atraviesa en el centro. ¿Qué volumen tiene en cm3?", vec![&slab(45.0), &slab(0.0)]);
+        assert!(asked.len() == 2 && out.reply.is_empty() && asked[1].contains("on the edge of its piece"), "{:?}", out.process_log);
     }
 
     #[test]

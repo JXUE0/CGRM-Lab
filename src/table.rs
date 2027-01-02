@@ -60,6 +60,11 @@ pub fn unit_of(text: &str) -> Option<String> {
     (!text.is_empty() && !WORDS.contains(&text.as_str()) && !text.starts_with(|c: char| c.is_ascii_digit()) && parse_unit(&text).is_ok()).then_some(text)
 }
 
+/// Whether two units measure the same thing: kg/s^2 and N/m.
+pub fn same_kind(a: &str, b: &str) -> bool {
+    matches!((parse_unit(a), parse_unit(b)), (Ok(a), Ok(b)) if a.dims == b.dims)
+}
+
 /// A name that a formula can use: `tiempo` for "Tiempo", and `T_2` for "T 2".
 fn name_of(text: &str, taken: &[Column]) -> String {
     let plain = |c: char| match c {
