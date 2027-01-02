@@ -2441,7 +2441,7 @@ mod tests {
     #[test]
     fn a_question_with_its_formula_needs_no_model() {
         for (prompt, wanted) in [
-            ("Plot y = 4*exp(-x/5)*cos(2*x) for x from 0 to 10. What is y at x = 3?", 2.107791),
+            ("Plot y = 4*exp(-x/5)*cos(2*x) for x from 0 to 10. What is y at x = 3?", 2.107811),
             ("Plot y = x**3 - 6*x + 1 for x from -3 to 3. How low does it get at its local minimum?", -4.656854),
             ("Plot y = x**3 - 6*x + 1 for x from -3 to 3. At what x is its local minimum?", 1.414214),
             ("A population follows P = 500/(1 + 24*exp(-0.6*t)), with t in years. Plot it for t from 0 to 15. When does it reach 250?", 5.296757),

@@ -97,11 +97,15 @@ pub fn ends(question: &str) -> Option<Ends> {
             continue;
         }
         let Some((a, unit_a, next)) = amount(&w, i + 1) else { continue };
-        if !is(next, &["to", "and", "a", "hasta", "y", "up"]) {
+        // "de 3 uF y 9 V" gives two values, and not two ends.
+        if !is(next, if is(i, &["between", "entre"]) { &["and", "y"] } else { &["to", "a", "hasta", "up"] }) {
             continue;
         }
         let next = next + usize::from(is(next, &["up"]));
         let Some((b, unit_b, _)) = amount(&w, next + 1) else { continue };
+        if unit_a.is_some() && unit_a != unit_b {
+            continue;
+        }
         let var = i.checked_sub(1).map(|i| w[i].1).filter(|v| v.chars().count() <= 3 && v.chars().all(|c| c.is_alphanumeric() || c == '_') && v.starts_with(char::is_alphabetic));
         let var = var.filter(|_| i < 2 || is(i - 2, &["for", "para", "with", "con", "when", "donde", "where", "cuando", "if", "si"])).map(str::to_string);
         let unit = unit_a.or(unit_b.clone()).filter(|_| unit_b.is_some());
@@ -395,6 +399,7 @@ mod tests {
         assert_eq!(of("Plot its speed for the first 20 seconds"), some("", "0", "20 s"));
         assert_eq!(of("entre 2 y 8 cm"), some("", "2 cm", "8 cm"));
         assert_eq!(of("Un barco de 3 palos"), None);
+        assert_eq!(of("Dibuja la tensión de un condensador de 3 uF y 9 V durante 20 ms."), some("", "0", "20 ms"));
     }
 
     #[test]
