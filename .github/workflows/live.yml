@@ -1,4 +1,4 @@
-# Temporary: the questions with a measured table again, now with a formula of the model and nothing else.
+# Temporary: 30 new questions, with the short way of Lab and without Lab.
 name: Real models
 
 on:
@@ -18,24 +18,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B exam lab 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "0", parts: "4", only: "" }
-          - { name: Qwen3.5 4B exam lab 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "1", parts: "4", only: "" }
-          - { name: Qwen3.5 4B exam lab 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "2", parts: "4", only: "" }
-          - { name: Qwen3.5 4B exam lab 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "3", parts: "4", only: "" }
-          - { name: Qwen3.5 4B exam alone 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "0", parts: "5", only: "" }
-          - { name: Qwen3.5 4B exam alone 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "1", parts: "5", only: "" }
-          - { name: Qwen3.5 4B exam alone 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "2", parts: "5", only: "" }
-          - { name: Qwen3.5 4B exam alone 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "3", parts: "5", only: "" }
-          - { name: Qwen3.5 4B exam alone 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "4", parts: "5", only: "" }
-          - { name: Coder 7B exam lab 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "0", parts: "4", only: "" }
-          - { name: Coder 7B exam lab 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "1", parts: "4", only: "" }
-          - { name: Coder 7B exam lab 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "2", parts: "4", only: "" }
-          - { name: Coder 7B exam lab 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "on", part: "3", parts: "4", only: "" }
-          - { name: Coder 7B exam alone 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "0", parts: "5", only: "" }
-          - { name: Coder 7B exam alone 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "1", parts: "5", only: "" }
-          - { name: Coder 7B exam alone 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "2", parts: "5", only: "" }
-          - { name: Coder 7B exam alone 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "3", parts: "5", only: "" }
-          - { name: Coder 7B exam alone 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh5", packs: "off", part: "4", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam lab 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "1", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "2", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "3", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam alone 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "0", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "1", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "2", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "3", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "4", parts: "5", only: "" }
+          - { name: Coder 7B exam lab 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "1", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "2", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "3", parts: "4", only: "" }
+          - { name: Coder 7B exam alone 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "0", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "1", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "2", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "3", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "off", part: "4", parts: "5", only: "" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
