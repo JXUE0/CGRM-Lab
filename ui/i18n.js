@@ -111,6 +111,7 @@ const WORDS = {
   valuesCount: ["{0} values", "{0} valores"],
   n_slope: ["the slope", "la pendiente"],
   n_intercept: ["the intercept", "la ordenada en el origen"],
+  searched: ["CGRM looked for this point on the curve:", "CGRM buscó este punto en la curva:"],
   ofQuestion: ["CGRM used the formula of your question, {0}, and no model.", "CGRM usó la fórmula de tu pregunta, {0}, sin ningún modelo."],
   onlyPart: ["The whole curve changes too fast for one plot. The plot shows its first part ({0}).", "La curva entera cambia demasiado rápido para una sola gráfica. Aquí ves su primera parte ({0})."],
   ofFormula: ["CGRM worked with the formula that the model wrote: {0}. With another formula, the result would be another.", "CGRM trabajó con la fórmula que escribió el modelo: {0}. Con otra fórmula, el resultado sería otro."],

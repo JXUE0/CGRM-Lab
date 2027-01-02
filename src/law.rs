@@ -305,8 +305,17 @@ pub fn with_names(law: &str, (a, b): (&str, &str), fit: Option<(&str, &str)>, kn
     let missing = match (has(a), has(b)) {
         (true, false) => b,
         (false, true) => a,
-        (false, false) if !law.contains("f_") && names.iter().filter(|n| *n != "pi").count() > 2 && !names.iter().any(|n| n != "pi" && known(n)) => {
-            return Some(Err(format!("My lists are called {a} and {b}. Write the law again with those names.")));
+        (false, false) if !law.contains("f_") && names.iter().filter(|n| *n != "pi").count() > 2 && !names.iter().any(|n| !["pi", "g_0"].contains(&n.as_str()) && known(n)) => {
+            // P and d of a book are the pressure and the depth of the table.
+            let letter = |list: &str| {
+                let first = list.chars().next().filter(|_| list.chars().count() > 1)?.to_lowercase().to_string();
+                let mut same: Vec<&String> = names.iter().filter(|n| n.to_lowercase() == first).collect();
+                same.dedup();
+                if let [one] = same[..] { Some(one.clone()) } else { None }
+            };
+            let named = letter(a).zip(letter(b)).map(|(p, q)| renamed(&renamed(law, &p, a), &q, b));
+            let fits = |law: &String| fit.is_none_or(|(x, y)| matches!(solve(law, x, y, "f", known), Some(Ok(_))));
+            return Some(named.filter(fits).ok_or(format!("My lists are called {a} and {b}. Write the law again with those names.")));
         }
         _ => return None,
     };
@@ -482,6 +491,10 @@ mod tests {
         assert_eq!(of("h = g*t**2/2"), None);
         assert_eq!(of("v = g*t"), Some(Err("The lists are h and t, and that law has no h. Write it again with my names.".into())));
         assert_eq!(of("g = 2/f_slope"), None);
+        let book = with_names("P = rho*g_0*d + P0", ("depth", "pressure"), Some(("depth", "pressure")), &|n| ["depth", "pressure"].contains(&n));
+        assert!(matches!(book, Some(Err(_))), "nobody gave g_0 here");
+        let book = with_names("P = rho*9.81*d + P0", ("depth", "pressure"), Some(("depth", "pressure")), &|n| ["depth", "pressure"].contains(&n));
+        assert_eq!(book, Some(Ok("pressure = rho*9.81*depth + P0".into())));
         assert_eq!(of("C = Q/dT"), Some(Err("My lists are called h and t. Write the law again with those names.".into())));
         let why = "The lists are h and t, and that law has no h. Write it again with my names.";
         assert_eq!(with_names("t = sqrt(2*d/g)", ("h", "t"), None, &known), Some(Err(why.into())));

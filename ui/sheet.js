@@ -413,7 +413,8 @@ export function turnView(turn, sheet, actions) {
       const input = h("input", { value: commands[i].code, spellcheck: false, autocomplete: "off", "aria-label": t("calculations"),
         oninput: () => ((commands[i].code = input.value), changed()) });
       const out = h("div.lines");
-      box.append(h("div.calc", input, out));
+      // Lab wrote the search for a point of the curve, and nobody would change it.
+      box.append(h("div.calc", commands[i].code.includes("u_") ? h("div.note", t("searched")) : input, out));
       outputs.push((s) => {
         const r = s.results[i];
         const all = r.ok ? resultLines(r) : [];

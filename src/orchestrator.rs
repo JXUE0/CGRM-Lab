@@ -2583,6 +2583,9 @@ mod tests {
         let (out, asked) = planned(water, vec!["<cgrm>pressure = density*gravity*depth + P0"]);
         let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
         assert!(told.contains("density = 1001") && asked.len() == 1, "{told} {:?}", out.process_log);
+        let (out, asked) = planned(water, vec!["<cgrm>P = rho*g*d + P0"]);
+        let told = crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace);
+        assert!(told.contains("rho = 1001") && told.contains("P0 = 101.5") && asked.len() == 1, "{told} {:?}", out.process_log);
         let wire = "s = 0.25, 0.5, 0.75, 1.0, 1.25 m; Rh = 1.38, 2.71, 4.11, 5.42, 6.80 ohm. Es un hilo de 0.1 mm^2. Ajusta una recta a Rh frente a s y calcula la resistividad.";
         for law in ["<cgrm>A = 0.1 mm^2; Rh = rho*s/A", "<cgrm>A = 0.1 mm^2; slope = rho/A"] {
             let (out, _) = planned(wire, vec![law]);

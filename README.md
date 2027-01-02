@@ -27,7 +27,7 @@ This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is
 
 Then press one of the eight examples. There are two ways, and Lab chooses without asking the model:
 
-- **Measurements, fits, plots, pieces and sounds.** The model writes one short command and CGRM gives the result. A button asks the model to explain it.
+- **Measurements, fits, plots, pieces and sounds.** The model writes one short command and CGRM gives the result. A curve whose formula is in your question needs no model. A button asks for an explanation.
 - **Everything else.** The model answers alone, as it does anywhere. The sheet says so, and a button has CGRM check it.
 
 You need Windows 10 or 11, and about 8 GB of memory for the model. With no model, you can still calculate: type `=` and an expression.
@@ -131,7 +131,7 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/audio_pack.rs`, `src/solid_pack.rs` & `src/picture_pack.rs` | CGRM-Audio, CGRM-3D and CGRM-Inverse as backpacks |
 | `src/media.rs` | The sounds, pictures and files of the open sheets, made again from the commands and never stored |
 | `src/coprocessor.rs` & `src/sci_module.rs` | The list of modules, which ones a question needs, and the calculation and drawing modules |
-| `src/table.rs`, `src/formulas.rs` & `src/law.rs` | The short way of measurements: reads the table of a question, tells the model what to write, and solves the law for what the line gives |
+| `src/table.rs`, `src/curve.rs`, `src/formulas.rs` & `src/law.rs` | The short way of measurements and curves: reads the data and the formula of a question, tells the model what to write, and solves the law for what the line gives |
 | `src/orchestrator.rs` | The conversation with the model: commands, results, corrections and explanation, and the comparison with and without CGRM |
 | `src/commands.rs` | Reads the commands that a model wrote, and mends the brackets that small models miss |
 | `src/sheet.rs` | Runs the stored commands of a sheet again when it is opened or edited |

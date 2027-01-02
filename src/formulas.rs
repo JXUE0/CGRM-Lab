@@ -307,6 +307,7 @@ pub fn read(text: &str) -> Vec<Said> {
             Some(inside) => inside.contains('=').then(|| inside.to_string()),
             None => Some(s),
         })
+        .map(|s| s.strip_prefix("assert ").map(|s| s.trim().to_string()).unwrap_or(s))
         .filter(|s| !is_margin(s))
         .flat_map(|s| parts_of_a_fit(&s))
         .filter_map(|s| {
