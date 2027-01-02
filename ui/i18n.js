@@ -152,6 +152,7 @@ const WORDS = {
   differsWhy: ["Either of the two can be wrong, because the model also wrote the sums for CGRM.", "Puede fallar cualquiera de los dos, porque las cuentas de CGRM también las planteó el modelo."],
   differsPiece: ["The piece below measures something else than the answer of the model. Models often describe a piece wrong, so look whether it is the one that you asked for.", "La pieza de abajo no mide lo que dice la respuesta del modelo. Los modelos describen mal muchas piezas, así que mira si es la que pediste."],
   differsLogic: ["CGRM gets this: {0}. The answer of the model says something else. Look at the statements below: if they say what you asked, CGRM is right.", "A CGRM le sale esto: {0}. La respuesta del modelo dice otra cosa. Mira las frases de abajo: si dicen lo que preguntaste, CGRM tiene razón."],
+  differsFormula: ["When it is a formula or a route, CGRM is usually right. The model wrote it too, so look at it below.", "Cuando es una fórmula o una ruta, casi siempre acierta CGRM. También la escribió el modelo, así que mírala abajo."],
   differsChanged: ["When it saw this, the model changed its answer.", "Al verlo, el modelo cambió su respuesta."],
   differsKept: ["When it saw this, the model kept its answer.", "Al verlo, el modelo mantuvo su respuesta."],
   isPart: ["Not fully checked", "Sin comprobar del todo"],

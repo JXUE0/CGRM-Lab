@@ -82,7 +82,14 @@ pub fn goes_round(text: &str) -> bool {
     let bytes = text.trim_end().as_bytes();
     let Some(from) = bytes.len().checked_sub(TAIL) else { return false };
     let tail = &bytes[from..];
-    (1..=80).any(|period| tail[period..] == tail[..TAIL - period])
+    // A drawing that grows, such as a slope of spaces and a `\`, has few signs and no period.
+    let few = bytes.len().checked_sub(2 * TAIL).is_some_and(|from| {
+        let mut seen: Vec<u8> = bytes[from..].to_vec();
+        seen.sort_unstable();
+        seen.dedup();
+        seen.len() <= 5
+    });
+    few || (1..=80).any(|period| tail[period..] == tail[..TAIL - period])
 }
 
 /// What every server took before the limit grew, for the ones whose models hold less.
@@ -644,6 +651,8 @@ mod tests {
     fn a_text_that_goes_round_is_told_from_a_long_one() {
         assert!(goes_round(&("The stairs:\n".to_string() + &"       |\n".repeat(120))));
         assert!(goes_round(&"and so on, ".repeat(90)));
+        let slope: String = (0..60).map(|i| format!("{}\\\n", " ".repeat(i))).collect();
+        assert!(goes_round(&slope));
         let table: String = (0..60).map(|i| format!("| {i} | {} |\n", i * i)).collect();
         assert!(!goes_round(&table) && !goes_round(&"|".repeat(200)));
     }

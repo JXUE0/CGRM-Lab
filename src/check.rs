@@ -161,11 +161,17 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let asked = scan(question);
     let typed = |c: &Value, v: f64| {
         let in_code = |code: &str| literals(code).iter().any(|(_, x)| *x == v) || code_is(code, v);
-        c["o"].as_f64() == Some(v) || (c["op"] == "eval" && c["code"].as_str().is_some_and(in_code))
+        // A tone of 174.61 Hz is heard at 174.6 Hz, and that says nothing of whether the model chose the right one.
+        let played = c["op"] == "audio" && {
+            let mut numbers = Vec::new();
+            numbers_in(c, &mut numbers);
+            ["math_code", "code"].iter().filter_map(|k| c[*k].as_str()).for_each(|code| numbers.extend(literals(code).iter().map(|(_, x)| *x)));
+            numbers.iter().any(|x| (x - v).abs() <= 2e-3 * v.abs())
+        };
+        played || c["o"].as_f64() == Some(v) || (c["op"] == "eval" && c["code"].as_str().is_some_and(in_code))
     };
     let given = |v: f64| commands.iter().any(|c| typed(c, v) && !is_in(&asked, v, c["unit"].as_str()));
-    let mut known = numbers_of(ran.iter().map(|(_, r)| *r));
-    known.retain(|k| !given(k.value));
+    let (echoed, known): (Vec<Known>, Vec<Known>) = numbers_of(ran.iter().map(|(_, r)| *r)).into_iter().partition(|k| given(k.value));
     let check = compare(end, &known, &asked);
     let told = scan(end);
     let of_engine = || told.iter().zip(&check.marks).filter(|(_, (_, source))| *source == Source::Engine).map(|(w, _)| w);
@@ -211,6 +217,8 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
         (Some(_), ..) => Agreement::Part,
         (None, true, false, true) => Agreement::Checked,
         (None, _, false, _) => Agreement::Part,
+        // The commands only give the model its own number back.
+        (None, _, true, _) if told.iter().any(|w| echoed.iter().any(|k| w.is_worth_comparing() && w.matches(k))) => Agreement::Unchecked,
         // "40.1 minutes" and a result in s²/m³ are two things.
         (None, false, true, _) if !told.iter().any(|w| main.iter().any(|(v, unit)| w.could_be(&Known::engine(*v, *unit)))) => Agreement::Unchecked,
         (None, false, true, _) | (None, true, true, false) if !known.is_empty() => Agreement::Differs,
@@ -219,23 +227,24 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     Agreed { state: sure(state), same, own }
 }
 
+fn numbers_in(v: &Value, out: &mut Vec<f64>) {
+    match v {
+        Value::Number(n) => out.extend(n.as_f64()),
+        Value::Array(list) => list.iter().for_each(|v| numbers_in(v, out)),
+        Value::Object(map) => map.values().for_each(|v| numbers_in(v, out)),
+        _ => {}
+    }
+}
+
 /// Whether a command made another piece or another sound than the one of the question, because it leaves out one of its
 /// sizes or frequencies: a plate of 8 x 10 x 50 mm instead of 80 x 50 x 10, or the notes G3 and G#3 for 329.6 and 333.1 Hz.
 fn is_another(command: &Value, result: &Value, question: &str) -> bool {
-    fn numbers(v: &Value, out: &mut Vec<f64>) {
-        match v {
-            Value::Number(n) => out.extend(n.as_f64()),
-            Value::Array(list) => list.iter().for_each(|v| numbers(v, out)),
-            Value::Object(map) => map.values().for_each(|v| numbers(v, out)),
-            _ => {}
-        }
-    }
     let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
     let asked = scan(question);
     match result["kind"].as_str() {
         Some("solid") => {
             let mut used = Vec::new();
-            numbers(&command["root"], &mut used);
+            numbers_in(&command["root"], &mut used);
             // A radius for a diameter, and a wall as the difference of two sizes.
             let has = |size: f64| used.iter().any(|a| [size, size / 2.0, size * 2.0].iter().any(|s| same(a.abs(), *s)) || used.iter().any(|b| same((a - b).abs(), size) || same((a - b).abs(), size * 2.0)));
             asked.iter().filter_map(|w| w.in_units_of("1 mm")).any(|size| !has(size))
@@ -468,6 +477,11 @@ mod tests {
         let notes = json!({"ok": true, "kind": "audio", "strongest_frequency": {"value": 784.15, "unit": "Hz"}});
         let strings = |command: Value| agree("There are **3.5** beats.", &[command], &[notes.clone()], "Two strings of 329.6 Hz and 333.1 Hz. How many beats?", false).state;
         assert_eq!(strings(json!({"op": "audio", "tracks": [{"pattern": "G3:1"}]})), Agreement::Unchecked);
+        // The frequency that the model chose comes back from its own tone.
+        let heard = json!({"ok": true, "kind": "audio", "strongest_frequency": {"value": 174.6, "unit": "Hz"}, "duration": {"value": 2.0, "unit": "s"}});
+        let tone = |command: Value| agree("It is **174.61 Hz**.", &[command], &[heard.clone()], "A tone seven semitones above 110 Hz. Which frequency?", false).state;
+        assert_eq!(tone(json!({"op": "audio", "tone": {"from_hz": 174.61, "to_hz": 174.61}})), Agreement::Unchecked);
+        assert_eq!(tone(json!({"op": "audio", "math_code": "s = sin(tau*174.61*t)"})), Agreement::Unchecked);
         let odd = json!({"ok": true, "kind": "scalar", "value": 44.44, "unit": "s^2/m^3"});
         assert_eq!(standing("How many minutes?", "It takes **40.104 minutes**.", "a/b", odd), Agreement::Unchecked);
         assert_eq!(agree("It is **61.2 cm³**.", &[json!({"op": "eval", "code": "x*pi"})], &[volume()], asked, true).state, Agreement::Unchecked);
