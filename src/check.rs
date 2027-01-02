@@ -168,7 +168,11 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
             same.push(w.digits.clone());
         }
     }
-    let state = match (found, main.is_empty(), same.is_empty(), own.is_empty()) {
+    // In "**g = 9.71 m/s²**, 1.0 % below the usual one" the answer is the bold one. The other number is told apart.
+    let strong: String = end.split("**").skip(1).step_by(2).collect::<Vec<_>>().join("; ");
+    let answers = |text: &String| !found.is_some_and(|(w, _)| strong.contains(&w.digits)) || strong.contains(text.split(' ').next().unwrap_or(text));
+    let clean = !own.iter().any(answers);
+    let state = match (found, main.is_empty(), same.is_empty(), clean) {
         // The question has that number too, so finding it in the answer says little.
         (Some((_, true)), ..) => Agreement::Part,
         (Some(_), _, _, true) => Agreement::Checked,
@@ -314,6 +318,8 @@ mod tests {
         assert_eq!(of("The volume is **61.2 cm³**."), Agreement::Differs);
         assert_eq!(of("The volume is 54.45 cm³ and it weighs 147.3 g."), Agreement::Part);
         assert_eq!(of("About **54.45 cm³**.\n\nNote: with 3.14 it is 54.43."), Agreement::Checked);
+        assert_eq!(of("The volume is **54.45 cm³**, 2.5 % more than a guess."), Agreement::Checked);
+        assert_eq!(of("The volume is **54.45 cm³** and it weighs **147.3 g**."), Agreement::Part);
         // The right number in the middle doesn't save a wrong end.
         assert_eq!(of("It looks like 54.45 cm³.\n\nBut with the holes it is **48.2 cm³**."), Agreement::Differs);
         // The model copies its answer into the command, or gives back a value of the question.

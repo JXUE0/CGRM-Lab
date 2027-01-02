@@ -215,10 +215,13 @@ function standing(sheet, turn, top) {
   const made = sheet.views.some(madeByPack);
   // A piece or a sound is a result of its own, whatever the numbers of the text.
   const piece = made ? [top] : [];
+  const alone = a.own.length ? t("partOwn", a.own.join(", ")) : "";
   if (a.state === "checked") {
-    if (!top || made) return [resultBlock("holds.words", t("isChecked"), t("isCheckedWhy")), ...piece];
+    // What the engine marks as approximate, or made with sizes that the model chose, says so in its own block.
+    if (!top || top.classList.contains("unknown")) return [resultBlock("holds.words", t("isChecked"), [t("isCheckedWhy"), alone].filter(Boolean).join(" ")), ...(top ? [top] : [])];
     const note = top.querySelector("span") || top.appendChild(h("span"));
-    note.prepend(h("b", `${t("isChecked")}.`), " ", t("isCheckedWhy"), " ");
+    note.prepend(h("b", `${t("isChecked")}.`), " ", [t("isCheckedWhy"), alone].filter(Boolean).join(" "), " ");
+    top.classList.replace("fails", "holds");
     return [top];
   }
   if (a.state === "differs") {
@@ -227,7 +230,8 @@ function standing(sheet, turn, top) {
     return [resultBlock("fails.words", t("differs"), [gives && !made ? t("differsGives", gives) : t("differsSome"), t("differsWhy"), then].filter(Boolean).join(" ")), ...piece];
   }
   if (a.state === "part") {
-    const words = [a.same.length ? t("partSame", a.same.join(", ")) : "", a.own.length ? t("partOwn", a.own.join(", ")) : "", sheet.doubts?.length ? t("partDoubt") : ""];
+    if (sheet.doubts?.length && top?.classList.contains("unknown")) return [top];
+    const words = [a.same.length ? t("partSame", a.same.join(", ")) : "", alone, sheet.doubts?.length ? t("partDoubt") : ""];
     return [resultBlock("unknown.words", t("isPart"), words.filter(Boolean).join(" ")), ...piece];
   }
   return [resultBlock("unknown.words", t("isUnchecked"), gives && !made ? t("isUncheckedGives", gives) : t("isUncheckedWhy")), ...piece];

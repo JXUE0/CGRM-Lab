@@ -7,7 +7,7 @@
 
 # CGRM-Lab: try CGRM with your own model
 
-A desktop app where each question to your model becomes a sheet: CGRM calculates, checks and draws, and the model explains.
+A desktop app where your model answers, and CGRM checks the answer and makes what a model alone can't: 3D pieces, sounds and plots.
 
 ![Period squared against the length of a pendulum, with its fitted line and residuals](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/figure/examples/pendulum-wide.svg)
 
@@ -25,7 +25,7 @@ This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is
 2. **The first time**, Windows may say that it protected your PC, because the program isn't signed yet. Press **More info** and then **Run anyway**.
 3. **Your model.** Lab looks for the ones on your computer. If there are several, you press the one to use, and Lab checks that it answers. If there is none, it tells you what to install, and a button downloads a good one of 4.0 GB.
 
-Then press one of the eight examples. Your question becomes a sheet with the result, the data that you can change, and the explanation of the model.
+Then press one of the eight examples. The model answers first, and you can read it at once. Then CGRM works it out apart, and the sheet says one of three things: **checked**, **it doesn't match** or **not checked**.
 
 You need Windows 10 or 11, and about 8 GB of memory for the model. With no model, you can still calculate: type `=` and an expression.
 
@@ -53,7 +53,7 @@ It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Ato
 
 | Task | What the app does |
 | :--- | :--- |
-| **Check an answer** | Says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. When a formula looks wrong, such as a pendulum's g that its own line contradicts, it asks the model again and, if the doubt stays, says so in the result. |
+| **Check an answer** | Works it out apart and says if it gets the same. If not, the sheet shows both, because either of the two can be wrong. It also says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. When a formula looks wrong, such as a pendulum's g that its own line contradicts, it asks the model again and, if the doubt stays, says so in the result. |
 | **Work with your data** | Takes lists of measurements with their units and uncertainties, and calculates means, tests and fits. |
 | **Change it** | A new number, premise or formula recalculates the sheet without the model, and marks what the explanation got out of date. |
 | **Test an argument** | Says whether a conclusion follows from its premises, with the case that breaks it. Also puzzles, rules, routes and small programs, with [CGRM-Logic](https://github.com/Xue-Studios/CGRM-Logic). |

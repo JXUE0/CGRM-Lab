@@ -53,7 +53,7 @@ The result is **g = 9.71 ± 0.14 m/s²**, which is 1.0 % below the standard 9.81
       { op: "assert", s: "C", r: "v", o: 100, unit: "uF" },
       { op: "eval", code: "tau = R*C" },
     ],
-    reply: "The time constant is \\(\\tau = RC\\) = 0.47 s. After five of them, 2.35 s, the filter is full.",
+    reply: "The time constant is \\(\\tau = RC\\) = **0.47 s**. After five of them, 2.35 s, the filter is full.",
   },
 ];
 
@@ -78,7 +78,7 @@ SCRIPT.push(
       { op: "eval", code: "g_0 = 4*pi**2/f_slope" },
       { op: "figure", code: 'title("Period and length"); plot(L, t2, f); residuals(f); show(g_0 in m/s^2)' },
     ],
-    reply: "The slope gives the gravity of the sheet.",
+    reply: "The slope gives the gravity: **g = 9.8 m/s²**.",
   },
   { about: "Huygens", commands: [], reply: "He was a Dutch scientist who made the first good clock with a pendulum, in 1656." },
   {
@@ -116,13 +116,22 @@ SCRIPT.push(
         },
       },
     ],
-    reply: "The plate weighs what the sheet says. The five holes go through it, so what they take out is their area by the 8 mm of thickness.",
+    reply: "It weighs about **49 g**. The five holes go through it, so what they take out is their area by the 8 mm of thickness.",
   },
   {
     about: "tile",
     commands: [{ op: "assert", s: "x", r: "v", o: 0, err: 0.5, unit: "mm" }, { op: "eval", code: "x**2" }],
-    reply: "The square of the gap is close to zero, and its margin is not an exact one.",
+    reply: "The square of the gap is **0.00 mm²**, and its margin is not an exact one.",
   },
+  {
+    // An answer that is on the screen while CGRM checks it, and that doesn't match.
+    about: "crate",
+    commands: [{ op: "assert", s: "m", r: "v", o: 12, unit: "kg" }, { op: "assert", s: "n", r: "v", o: 6 }, { op: "eval", code: "total = n*m" }],
+    wait: 4000,
+    reply: "Six bags are **90 kg**.",
+    second: "They are **72 kg**. I added the bags wrong before.",
+  },
+  { about: "lighthouse", commands: [], wait: 60000, reply: "It is about **40 m** tall." },
   { about: "disc", commands: [], reply: "There is one red disc in the center of a white ground." }
 );
 
@@ -137,18 +146,18 @@ const model = createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     const { messages } = JSON.parse(body);
-    const plans = messages.at(-1).content.includes("Only plan it, and don't answer yet");
-    if (!plans) requests.push(messages);
-    const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>") && !m.content.startsWith("CGRM ran nothing"))?.content || "";
+    requests.push(messages);
+    const own = ["CGRM ran nothing", "Nobody has checked", "To check that answer", "Here you don't answer"]; // what Lab says by itself
+    const asked = messages.findLast((m) => m.role === "user" && !m.content.includes("<res>") && !own.some((x) => m.content.startsWith(x)))?.content || "";
     const script = SCRIPT.find((s) => asked.includes(s.about));
     const last = messages.at(-1).content;
     const alone = messages[0].role !== "system" && !last.includes("<res>") && !last.includes("<picture>");
-    const text = plans
-      ? "Given: the values of the question. Put them in the formula."
-      : last.includes("I changed the data")
+    const text = last.includes("I changed the data")
       ? "With the new data the slope is different, so g changes too."
+      : last.startsWith("To check that answer")
+        ? script.second
       : alone
-        ? "I think it is about 0.5 s."
+        ? script?.reply ?? "I think it is about 0.5 s."
         : script.again && last.includes("Send all the commands again")
           ? `<cgrm>${JSON.stringify(script.again)}</cgrm>`
         : last.includes("<res>") || last.includes("write the answer now") || !script.commands.length
@@ -158,7 +167,8 @@ const model = createServer((req, res) => {
     const say = (content) => res.write(`data: ${JSON.stringify({ choices: [{ delta: { content } }] })}\n\n`);
     const usage = { prompt_tokens: 700, completion_tokens: 200, total_tokens: 900 };
     const end = () => res.end(`data: ${JSON.stringify({ choices: [], usage })}\n\ndata: [DONE]\n\n`);
-    if (plans || !script.slow) return say(text), end();
+    if (!alone && script.wait && !last.startsWith("To check")) return setTimeout(() => (say(text), end()), script.wait);
+    if (!script?.slow) return say(text), end();
     const words = text.split(/(?<= )/);
     const more = setInterval(() => (words.length ? say(words.splice(0, 4).join("")) : (clearInterval(more), end())), 60);
   });
@@ -235,7 +245,7 @@ try {
   text = await sheet();
   assert.match(text, /It doesn't follow/);
   assert.match(text, /The case that breaks it/);
-  const guide = requests.at(-2)[0].content;
+  const guide = requests.at(-1)[0].content;
   assert.ok(guide.includes("entails") && !guide.includes("fit_line") && guide.length < 2600, `the model is told only about this backpack, in ${guide.length} letters`);
   await look("4-argument");
   await type(".step textarea, .step input", "rains <-> wet");
@@ -261,7 +271,7 @@ try {
   await answered("the sound");
   await until("the player", "document.querySelector('audio')?.duration > 3.9 && document.querySelector('.picture img')?.naturalWidth > 0");
   text = await sheet();
-  assert.match(await evaluate("document.querySelector('.result').innerText"), /^4\s+Beats per second\. It is the difference/, "what was asked, and not the strongest frequency");
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^4\s+Checked\.[^]*Beats per second\. It is the difference/, "what was asked, and not the strongest frequency");
   assert.match(text, /44[04][\d.]* Hz/);
   await look("10-sound");
   await type(".step input[inputmode=decimal]", "2");
@@ -312,7 +322,7 @@ try {
   await type("#question", "A tile is out of place by x = 0 +/- 0.5 mm. Calculate the square of x.");
   await click("#ask", "Ask");
   await answered("the square");
-  assert.match(await evaluate("document.querySelector('.result').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
+  assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
   await look("14-approximate");
 
   // A g with the right unit that its own line contradicts
@@ -333,7 +343,7 @@ try {
   await click("#ask", "Ask");
   await answered("the named gravity");
   await until("its plot", "document.querySelector('.picture img')?.naturalWidth > 0");
-  assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*\bg, calculated by CGRM/);
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^9\.\d* ± [^]*Checked\.[^]*\bg, calculated by CGRM/);
   const told = await evaluate("document.querySelector('.picture img').alt");
   console.log("RECORD plot", told);
   assert.doesNotMatch(told, /9\.80?[67]/);
@@ -392,6 +402,30 @@ try {
   assert.match(await evaluate("document.querySelector('#main > .sheet:last-child .check').innerText"), /^CGRM calculated nothing in this answer\. These numbers are the model's/);
   await look("18-invented");
 
+  // An answer that the person reads while CGRM checks it, and that doesn't match
+  await click("#new", "New sheet");
+  await until("the examples again", "document.querySelector('.example')");
+  await type("#question", "A crate holds 6 bags of 12 kg. How much do they weigh in all?");
+  await click("#ask", "Ask");
+  await until("the answer before the check", "document.querySelector('#live .text')?.innerText.includes('90 kg') && document.querySelector('#live .stage')");
+  assert.match(await evaluate("document.querySelector('#live .check').innerText"), /nothing in it is confirmed yet/);
+  await look("19-checking");
+  await answered("the difference");
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /^It doesn't match\s+CGRM gets this: 72 kg\.[^]*the model changed its answer/);
+  assert.match(await evaluate("document.querySelector('.text').innerText"), /^They are 72 kg/);
+  assert.match(await sheet(), /The first answer of the model/);
+  await look("19-differs");
+
+  // A check that the person skips leaves the answer, and says that nobody checked it
+  await type("#question", "A lighthouse has 200 steps of 20 cm. How tall is it?");
+  await click("#ask", "Ask");
+  await until("the way to skip it", "document.querySelector('#ask').textContent === 'Skip the check'");
+  await click("#ask", "Skip the check");
+  await until("the answer alone", "!document.querySelector('#live') && document.querySelectorAll('#main > .sheet').length === 2");
+  assert.match(await evaluate("document.querySelector('#main > .sheet:last-child .result').innerText"), /^Not checked/);
+  assert.match(await evaluate("document.querySelector('#main > .sheet:last-child .text').innerText"), /40 m/);
+  await look("19-skipped");
+
   // With and without CGRM
   await click("#new", "New sheet");
   await until("the examples again", "document.querySelector('.example')");
@@ -404,7 +438,7 @@ try {
   await look("7-comparison");
 
   // The list, a sheet of before, and the settings
-  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 10);
+  assert.equal(await evaluate("document.querySelectorAll('#sheets li').length"), 11);
   await click("#sheets .open", "I timed one swing");
   await until("the first sheet", "document.querySelector('.own')");
   await evaluate("document.querySelector('#openSettings').click()");

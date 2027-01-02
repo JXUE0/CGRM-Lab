@@ -144,8 +144,8 @@ const WORDS = {
   copyFailed: ["It couldn't be copied. Select the text and press Ctrl+C.", "No se pudo copiar. Selecciona el texto y pulsa Ctrl+C."],
   rowLabel: ["{0}, row {1}", "{0}, fila {1}"],
 
-  isChecked: ["Sums checked", "Cuentas comprobadas"],
-  isCheckedWhy: ["CGRM did them again and gets the same. How the problem is set up is the model's.", "CGRM las hizo aparte y le sale lo mismo. El planteamiento es del modelo."],
+  isChecked: ["Checked", "Comprobado"],
+  isCheckedWhy: ["CGRM worked it out apart and gets the same. How the problem is set up is the model's.", "CGRM lo hizo aparte y le sale lo mismo. El planteamiento es del modelo."],
   differs: ["It doesn't match", "No cuadra"],
   differsGives: ["CGRM gets this: {0}. The answer of the model says something else.", "A CGRM le sale esto: {0}. La respuesta del modelo dice otra cosa."],
   differsSome: ["What CGRM gets isn't what the answer of the model says.", "Lo que le sale a CGRM no es lo que dice la respuesta del modelo."],
