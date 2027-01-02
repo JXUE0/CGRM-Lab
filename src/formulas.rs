@@ -53,7 +53,9 @@ pub fn only_plot(question: &str) -> bool {
 
 /// Which short way a question has, if any. `plots` is whether its words ask for a plot.
 pub fn asks(question: &str, columns: &[Column], plots: bool) -> Option<Asks> {
-    if !columns.is_empty() && (has(question, OF_DATA) || has(question, OF_PLOT)) {
+    // Two lists of the same measurements and a question about them: "how much is g?"
+    let pairs = matches!(columns, [x, y, ..] if x.values.len() == y.values.len() && x.values.len() > 2) && (has(question, OF_NUMBER) || question.contains('?'));
+    if !columns.is_empty() && (has(question, OF_DATA) || has(question, OF_PLOT) || pairs) {
         return Some(Asks::Data);
     }
     plots.then_some(Asks::Curve)
@@ -202,6 +204,7 @@ pub fn read(text: &str) -> Vec<Said> {
     };
     statements(&code)
         .into_iter()
+        .flat_map(|s| parts_of_a_fit(&s))
         .filter_map(|s| {
             if DRAWS.iter().any(|d| s.starts_with(d)) {
                 return Some(Said::Draw(s));
@@ -251,6 +254,32 @@ fn of_the_fit(statement: &str) -> String {
         Some((a, b)) if a.trim() == b.trim() => format!("{} = {}", a.trim().trim_start_matches("f_"), b.trim()),
         _ => s,
     }
+}
+
+/// `slope = fit_line(x, y).slope` is a fit and what is read from it.
+fn parts_of_a_fit(statement: &str) -> Vec<String> {
+    let whole = || vec![statement.to_string()];
+    let Some((name, call)) = statement.split_once('=') else { return whole() };
+    let (name, call) = (name.trim(), call.trim());
+    if !call.starts_with("fit_line(") {
+        return whole();
+    }
+    let mut depth = 0;
+    let end = call.char_indices().find(|(_, c)| {
+        depth += i32::from(*c == '(') - i32::from(*c == ')');
+        *c == ')' && depth == 0
+    });
+    let Some((end, _)) = end else { return whole() };
+    let (call, rest) = call.split_at(end + 1);
+    let part = match rest.trim() {
+        ".slope" | ".f_slope" | "[0]" => "slope",
+        ".intercept" | ".f_intercept" | "[1]" => "intercept",
+        "" if name.ends_with("slope") => "slope",
+        "" if name.ends_with("intercept") => "intercept",
+        _ => return whole(),
+    };
+    let name = if name.starts_with("f_") { part } else { name };
+    vec![format!("f = {call}"), format!("{name} = f_{part}")]
 }
 
 /// The two lists and the name of the last fit of some formulas.
@@ -338,6 +367,7 @@ mod tests {
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
         assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
+        assert_eq!(read("<cgrm>f_slope = fit_line(1/x, y).slope; m = fit_line(x, y)[0]; f = fit_line(x, y)</cgrm>"), ["f = fit_line(1/x, y)", "slope = f_slope", "f = fit_line(x, y)", "m = f_slope", "f = fit_line(x, y)"].map(formula));
         assert_eq!(read("<cgrm>L = 0.4, 0.5, 0.6 m; f_slope = f.slope; b = f[1]; 0.5; f_slope = f_slope</cgrm>"), ["slope = f_slope", "b = f_intercept", "slope = f_slope"].map(formula));
         assert_eq!(read("<cgrm>f_slope; f_intercept</cgrm>"), [formula("f_slope"), formula("f_intercept")]);
     }
@@ -349,6 +379,7 @@ mod tests {
         assert_eq!(way("I measured 2.31, 2.35, 2.29 g. What is the mean?", false), Some(Asks::Data));
         assert_eq!(way("Plot y = x*exp(-x) for x from 0 to 8.", true), Some(Asks::Curve));
         assert_eq!(way("¿Qué número sigue? 2, 4, 8, 16", false), None);
+        assert_eq!(way("h = 1, 2, 3 m; t = 0.45, 0.64, 0.78 s. ¿Cuánto vale g?", false), Some(Asks::Data));
         assert_eq!(way("Two dice with the faces 1, 2, 3, 4, 5, 6. How likely is a 7?", false), None);
         assert_eq!(way("A box has a rectangular base. Its sides are 10, 20, 30 mm. What is its volume?", false), None);
     }

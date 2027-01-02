@@ -917,7 +917,7 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
     let fits = code_of(&plan);
     let fitted = formulas::fit_of(&fits);
     let unused = |f: &str| !fits.iter().any(|c| c.contains(&format!("{f}_")));
-    if let Some((_, _, f)) = fitted.filter(|(_, _, f)| wrote && (line.is_some() || fits.iter().all(|c| c.contains("fit_line("))) && unused(f)) {
+    if let Some((_, _, f)) = fitted.filter(|(_, _, f)| (wrote || text.is_empty()) && (line.is_some() || fits.iter().all(|c| c.contains("fit_line("))) && unused(f)) {
         for name in ["intercept", "slope"] {
             let code = format!("{name} = {f}_{name}");
             let mut command = eval(&code);
