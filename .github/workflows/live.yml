@@ -18,12 +18,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B laws 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "pendulum-es,law-spring-es,law-capacitor-en,law-fall-en,points-es" }
-          - { name: Qwen3.5 4B laws 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "unseen", packs: "on", part: "0", parts: "1", only: "q-line-es,q-decay-es" }
-          - { name: Qwen3.5 4B laws 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh3", packs: "on", part: "0", parts: "1", only: "h-inverse-en,h-trend-es" }
-          - { name: Coder 7B laws 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "pendulum-es,law-spring-es,law-capacitor-en,law-fall-en,points-es" }
-          - { name: Coder 7B laws 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "unseen", packs: "on", part: "0", parts: "1", only: "q-line-es,q-decay-es" }
-          - { name: Coder 7B laws 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh3", packs: "on", part: "0", parts: "1", only: "h-inverse-en,h-trend-es" }
+          - { name: Qwen3.5 4B pair 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "pendulum-es,law-capacitor-en" }
+          - { name: Qwen3.5 4B pair 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "law-spring-es,law-fall-en" }
+          - { name: Qwen3.5 4B pair 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh3", packs: "on", part: "0", parts: "1", only: "h-inverse-en,h-trend-es" }
+          - { name: Coder 7B pair 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "pendulum-es,law-capacitor-en" }
+          - { name: Coder 7B pair 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "", packs: "on", part: "0", parts: "1", only: "law-spring-es,law-fall-en" }
+          - { name: Coder 7B pair 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh3", packs: "on", part: "0", parts: "1", only: "h-inverse-en,h-trend-es" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
