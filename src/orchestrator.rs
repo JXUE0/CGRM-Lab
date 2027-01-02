@@ -15,8 +15,9 @@ use crate::backpack::Doubt;
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
 use crate::check::{agree, check_reply, claims_cgrm, describe, takes_it, Agreement};
 use crate::commands;
-use crate::formulas::{self, Asks, Said};
 use crate::coprocessor::{asks_for_plot, asks_for_plot_of, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
+use crate::formulas::{self, Asks, Said};
+use crate::law;
 use crate::llm_client::{chat_completion_stream_ex, goes_round, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
 use crate::numbers::{scan, NumberCheck};
 use crate::sci_module::by_hand;
@@ -561,7 +562,11 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     cancel: &Arc<AtomicBool>,
     mut on_event: F,
 ) -> Result<TurnOutcome, String> {
-    let routed = registry.routed(history, prompt, toggles);
+    let mut routed = registry.routed(history, prompt, toggles);
+    // "And who was Huygens?" after a plot wants no plot.
+    if routed.len() > prompt.len() && !formulas::goes_on(prompt) && (asks_for_plot_of(&routed) || !columns(&routed).is_empty()) {
+        routed = prompt.to_string();
+    }
     let question = conversation(history, prompt);
     let mut turn = Turn::new();
     let auto = toggles.mode == RoutingMode::Auto && given.is_empty();
@@ -820,17 +825,78 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
     let mut plan: Vec<(Value, bool)> = data.iter().map(|c| (assert(c), false)).collect();
     plan.extend(line.map(|(x, y)| (eval(&format!("f = fit_line({x}, {y})")), false)));
     let mut draws = Vec::new();
-    for part in formulas::read(text) {
+    let mut again = false;
+    let mut tried = Tried::default();
+    let parts = formulas::read(text);
+    let code_of = |plan: &[(Value, bool)]| plan.iter().filter_map(|(c, _)| c["code"].as_str().map(str::to_string)).collect::<Vec<_>>();
+    let left = |f: &str| f.split_once('=').map(|(name, _)| name.trim().to_string()).unwrap_or_default();
+    // What needs no solving: the lists, the values of the question, the constants, and what another formula gives.
+    let known = |n: &str| {
+        data.iter().any(|c| c.name == n) || n.starts_with("f_") || cgrm::science::lookup_codata(n).is_some() || parts.iter().any(|p| matches!(p, Said::Value(c) if c.name == n))
+    };
+    // The values go first, and a law is solved with the line before the formulas that use its result.
+    for part in &parts {
         match part {
             // What is loaded already, copied with a slip or without
             Said::Value(c) if data.iter().any(|d| d.name == c.name) => {}
-            Said::Value(c) => plan.push((assert(&c), true)),
-            Said::Formula(f) => plan.push((eval(&f), true)),
-            Said::Draw(d) => draws.push(d),
+            Said::Value(c) => plan.push((assert(c), true)),
+            Said::Formula(f) if formulas::fit_of(std::slice::from_ref(f)).is_some() => {
+                if plan.iter().any(|(c, _)| c["code"] == f.as_str()) {
+                    again = true;
+                } else {
+                    plan.push((eval(f), true));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut solved: Vec<String> = Vec::new();
+    let mut laws: Vec<&String> = Vec::new();
+    for part in &parts {
+        let Said::Formula(f) = part else { continue };
+        let names = law::names_in(f);
+        let mut fit = formulas::fit_of(&code_of(&plan));
+        if let (None, [x, y]) = (&fit, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
+            // The list with a margin is what was measured.
+            let (x, y) = if !x.err.is_empty() && y.err.is_empty() { (y, x) } else { (x, y) };
+            if let Some((x, y)) = law::line(f, &x.name, &y.name) {
+                plan.push((eval(&format!("f = fit_line({x}, {y})")), false));
+                fit = formulas::fit_of(&code_of(&plan));
+            }
+        }
+        let Some((x, y, name)) = fit else { continue };
+        match law::solve(f, &x, &y, &name, &known) {
+            Some(Ok(found)) => {
+                laws.push(f);
+                for code in found.iter().filter(|c| !solved.contains(&left(c))).cloned().collect::<Vec<_>>() {
+                    solved.push(left(&code));
+                    // The focal length of a lens is an f too, and the plot needs the line.
+                    let code = if left(&code) == name { code.replacen(" =", "_value =", 1) } else { code };
+                    plan.push((eval(&code), true));
+                }
+            }
+            Some(Err(why)) => {
+                laws.push(f);
+                tried.error.get_or_insert(why);
+            }
+            None => {}
+        }
+    }
+    for part in &parts {
+        match part {
+            Said::Formula(f) if laws.contains(&f) || solved.contains(&left(f)) || plan.iter().any(|(c, _)| c["code"] == f.as_str()) => {}
+            Said::Formula(f) => {
+                let mut command = eval(f);
+                if let Some(unit) = formulas::own_unit(f, &code_of(&plan), data) {
+                    command["in"] = json!(unit);
+                }
+                plan.push((command, true));
+            }
+            Said::Draw(d) => draws.push(d.clone()),
+            Said::Value(_) => {}
         }
     }
     let (mut commands, mut results): (Vec<Value>, Vec<Value>) = Default::default();
-    let mut tried = Tried::default();
     let run = |turn: &mut Turn, mut command: Value| {
         let mut result = registry.dispatch_command(&mut turn.ctx, &["sci", "canvas"], &command);
         if let Some(code) = result.as_object_mut().and_then(|r| r.remove("written")) {
@@ -838,7 +904,20 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
         }
         (command, result)
     };
-    let wrote = plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
+    let wrote = again || plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
+    // A model that only gives the line leaves the rest to CGRM.
+    let fits = code_of(&plan);
+    let bare = wrote && fits.iter().all(|c| c.contains("fit_line(") && !c.contains(';'));
+    if let Some((_, _, f)) = formulas::fit_of(&fits).filter(|_| bare) {
+        for name in ["intercept", "slope"] {
+            let code = format!("{name} = {f}_{name}");
+            let mut command = eval(&code);
+            if let Some(unit) = formulas::own_unit(&code, &fits, data) {
+                command["in"] = json!(unit);
+            }
+            plan.push((command, false));
+        }
+    }
     for (command, of_model) in plan {
         let (command, result) = run(&mut *turn, command);
         if result["ok"] == true {
@@ -1935,6 +2014,26 @@ mod tests {
         assert!(drawn.contains("plot(L, T**2, f); residuals(f); show(g)"), "{drawn}");
         assert!(asked[0].contains("The line of T**2 against L is ready"));
         assert_eq!(crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).split("; ").last(), Some("g = 9.71 ± 0.14 m/s^2"));
+    }
+
+    #[test]
+    fn a_law_is_solved_by_cgrm() {
+        for law in ["<cgrm>T = 2*pi*sqrt(L/g)", "<cgrm>T = 2π√(L/g)\n", "<cgrm>T = 2*pi*sqrt(L/g); g = f_slope/4"] {
+            let (out, asked) = planned(PENDULUM, vec![law]);
+            let g = out.verified_math.as_ref().unwrap();
+            assert!((g["value"].as_f64().unwrap() - 9.7074).abs() < 1e-3 && g["unit"] == "m/s^2" && asked.len() == 1, "{law} {g} {:?}", out.process_log);
+            assert!(out.figure.is_some());
+        }
+        let lens = "I put a candle at p = 20, 25, 30, 40 cm from a lens, and its picture was sharp at q = 60.5, 37.3, 30.2, 23.9 cm. Fit a line to 1/q against 1/p and get the focal length.";
+        let (out, _) = planned(lens, vec!["<cgrm>1/f = 1/p + 1/q"]);
+        let f = out.verified_math.as_ref().unwrap();
+        assert!((f["value"].as_f64().unwrap() - 0.15).abs() < 2e-3 && f["unit"] == "m" && out.figure.is_some(), "{f} {:?}", out.process_log);
+        // No line is named, so the law says which one.
+        let fall = "h = 0.5, 1, 1.5, 2, 2.5 m; t = 0.32, 0.45, 0.55, 0.64, 0.71 s, each ± 0.01 s. Plot these falls and find g.";
+        let (out, _) = planned(fall, vec!["<cgrm>h = g*t**2/2"]);
+        assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 9.9).abs() < 0.1 && out.figure.is_some(), "{:?}", out.process_log);
+        let (_, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(g/L)", "<cgrm>T = 2*pi*sqrt(L/g)"]);
+        assert!(asked[1].contains("is not a line of T**2 against L"));
     }
 
     #[test]

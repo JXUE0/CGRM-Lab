@@ -130,7 +130,10 @@ function resultText(sheet, i, question) {
 }
 
 /** A name without the ending that a model gives to what it calculates. */
-const shortName = (name) => name?.replace(/_(calc|calculated|calculada|result|value|val)$/, "");
+const shortName = (name) => {
+  const line = name?.match(/^(?:\w+_)?(slope|intercept)$/)?.[1];
+  return line ? t(`n_${line}`) : name?.replace(/_(calc|calculated|calculada|result|value|val)$/, "");
+};
 
 const isList = (c) => c.op === "assert" && Array.isArray(c.o);
 const isScalar = (c) => c.op === "assert" && typeof c.o === "number";

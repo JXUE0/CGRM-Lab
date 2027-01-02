@@ -98,16 +98,15 @@ pub fn guide(asks: Asks, columns: &[Column], line: Option<&(String, String)>) ->
         })
         .collect();
     let line = line.map_or(String::new(), |(x, y)| {
-        format!("\nThe line of {y} against {x} is ready too: f_slope is how much {y} changes with {x}, and f_intercept is {y} where {x} is 0. If my question only asks for the line, write <cgrm>slope = f_slope; intercept = f_intercept</cgrm>.")
+        format!(" The line of {y} against {x} is ready too, as f_slope and f_intercept. If there is no law and I only ask for the line, write <cgrm>slope = f_slope; intercept = f_intercept</cgrm>.")
     });
     format!(
-        "{START}\nMy data are ready, so don't copy them: {}.{line}\n\
-         First write the law of my question in one line, as y = (...)*x, and what f_slope is equal to. Then the formulas.\n{RULES} CGRM draws the plot by itself.\n\
-         Functions: mean(x), median(x), stdev(x), pstdev(x), sem(x), sum(x), len(x), min(x), max(x), sqrt, exp, log, pi. f = fit_line(x, y) gives f_slope and f_intercept, and \"y against x\" is \"y frente a x\". \
-         f = fit_poly(x, y, 2) gives f_c0, f_c1 and f_c2. f = fit_curve(y, A*exp(-k*x), A=1, k=0.1) gives f_A and f_k.\n\
+        "{START}\nMy data are ready, so don't copy them: {}.{line}\n{RULES}\n\
+         If a law joins my data, write it as a book has it, with the names of my data, and don't solve it: CGRM fits it, and solves it for the name that nobody knows. If I ask for more, its formula goes after the law.\n\
+         Functions: mean(x), median(x), stdev(x), pstdev(x), sem(x), sum(x), len(x), min(x), max(x), sqrt, exp, log, pi. f = fit_line(x, y) gives f_slope and f_intercept. \
+         f = fit_poly(x, y, 2) gives f_c0, f_c1 and f_c2. f = fit_curve(y, A*exp(-k*x), A=1, k=0.1) gives f_A and f_k. CGRM draws the plot by itself.\n\
          Example: \"A string of 0.6 m sounds at nu when a force F stretches it. Fit a line to nu**2 against F and find its linear density.\"\n\
-         nu**2 = (1/(4*d**2*mu))*F, so f_slope = 1/(4*d**2*mu)\n\
-         <cgrm>d = 0.6 m; f = fit_line(F, nu**2); mu = 1/(4*d**2*f_slope)</cgrm>",
+         <cgrm>d = 0.6 m; nu = sqrt(F/mu)/(2*d)</cgrm>",
         loaded.join(", ")
     )
 }
@@ -181,14 +180,8 @@ pub fn read(text: &str) -> Vec<Said> {
     let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
     let tagged = !inside.is_empty();
     let code = if tagged { inside.join(";") } else { text.to_string() };
-    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('π', " pi").replace('²', "**2").replace('³', "**3");
-    // `4π` is `4*pi`
-    let mut times = String::with_capacity(code.len());
-    for part in code.split(" pi") {
-        times.push_str(if times.is_empty() { "" } else if times.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == ')') { "*pi" } else { "pi" });
-        times.push_str(part);
-    }
-    let code = if code.starts_with(" pi") { format!("pi{times}") } else { times };
+    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace("ln(", "log(");
+    let code = with_times(&code);
     let is_formula = |s: &str| {
         let name = s.split('=').next().unwrap_or_default().trim();
         let named = s.contains('=') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
@@ -204,6 +197,33 @@ pub fn read(text: &str) -> Vec<Said> {
             value(&s).map(Said::Value).or_else(|| is_formula(&s).then(|| Said::Formula(s.clone())))
         })
         .collect()
+}
+
+/// `4π²` and `2 pi √(L/g)` with the signs that CGRM needs.
+fn with_times(code: &str) -> String {
+    let c: Vec<char> = code.chars().collect();
+    let word = |i: usize| c.get(i).is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let (mut out, mut i) = (String::with_capacity(code.len()), 0);
+    while i < c.len() {
+        let pi = c[i] == 'π' || (c[i] == 'p' && c.get(i + 1) == Some(&'i') && !word(i + 2) && (i == 0 || !word(i - 1)));
+        if !pi && c[i] != '√' {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        // "4 π", and not "x = π" or "4*π"
+        if out.trim_end_matches(' ').ends_with(|c: char| c.is_alphanumeric() || c == ')') {
+            out.truncate(out.trim_end_matches(' ').len());
+            out.push('*');
+        }
+        out.push_str(if pi { "pi" } else { "sqrt" });
+        i += if pi && c[i] == 'p' { 2 } else { 1 };
+        let next = c[i..].iter().find(|c| **c != ' ');
+        if pi && next.is_some_and(|c| c.is_alphanumeric() && *c != 'π' || *c == '(') {
+            out.push('*');
+        }
+    }
+    out
 }
 
 /// The two lists and the name of the last fit of some formulas.
@@ -226,6 +246,20 @@ pub fn fit_of(formulas: &[String]) -> Option<(String, String, String)> {
         let [x, y, ..] = args.as_slice() else { return None };
         Some((x.trim().to_string(), y.trim().to_string(), name.trim().to_string()))
     })
+}
+
+/// The unit of the person for the slope or the intercept of a line: cm/min and not m/s.
+pub fn own_unit(formula: &str, before: &[String], columns: &[Column]) -> Option<String> {
+    let (x, y, f) = fit_of(before)?;
+    let wanted = formula.split_once('=').map_or(formula, |(_, right)| right).trim().strip_prefix(f.as_str())?;
+    let unit = |name: &str| columns.iter().find(|c| c.name == name).and_then(|c| c.unit.clone());
+    let bare = columns.iter().all(|c| c.unit.is_none() || !x.contains(&c.name));
+    match wanted {
+        "_intercept" => unit(&y),
+        "_slope" if bare => unit(&y),
+        "_slope" => Some(format!("{}/{}", unit(&y)?, unit(&x).filter(|x| !x.contains(['/', '*']))?)),
+        _ => None,
+    }
 }
 
 /// The plot of some measurements, which needs no model: the data, their line, and what is left if the question asks for it.
@@ -275,6 +309,7 @@ mod tests {
         assert_eq!(read("<cgrm>C = 2*f_slope; E0 = 2e-3*J</cgrm>"), [formula("C = 2*f_slope"), col("E0", &[2e-3], &[], "J")]);
         assert_eq!(read("<cgrm>curve(3*sin(2*x), x, 0, 5)</cgrm>"), [Said::Draw("curve(3*sin(2*x), x, 0, 5)".into())]);
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
+        assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
         assert_eq!(read("<cgrm>f_slope; f_intercept</cgrm>"), [formula("f_slope"), formula("f_intercept")]);
     }
@@ -297,6 +332,18 @@ mod tests {
         assert!(goes_on("¿Y con 450 Hz?") && goes_on("And now plot it") && !goes_on("And who was Huygens?"));
         let q = "L = 1, 2, 3 m; T = 2, 2.8, 3.5 s. Dibuja L frente a T**2.";
         assert_eq!(plot(q, &columns(q), &[], &[]), ["plot(T**2, L)"]);
+    }
+
+    #[test]
+    fn a_slope_has_the_units_of_the_person() {
+        let cols = columns("t = 0, 5, 10, 15 min; h = 20, 17.4, 15.2, 12.4 cm");
+        let fit = ["f = fit_line(t, h)".to_string()];
+        assert_eq!(own_unit("slope = f_slope", &fit, &cols).as_deref(), Some("cm/min"));
+        assert_eq!(own_unit("f_intercept", &fit, &cols).as_deref(), Some("cm"));
+        assert_eq!(own_unit("v = 2*f_slope", &fit, &cols), None);
+        let counted = columns("n = 4, 9, 16; S = 6.1, 8.9, 12.2 mV");
+        assert_eq!(own_unit("f_slope", &["f = fit_line(sqrt(n), S)".to_string()], &counted).as_deref(), Some("mV"));
+        assert_eq!(own_unit("slope = f_slope", &["f = fit_line(t, h**2)".to_string()], &cols), None);
     }
 
     #[test]

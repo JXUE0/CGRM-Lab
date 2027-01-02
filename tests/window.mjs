@@ -13,7 +13,7 @@ const [exe, shots] = process.argv.slice(2).map((p) => resolve(p));
 const SCRIPT = [
   {
     about: "pendulum",
-    formulas: "g = 4*pi**2/f_slope",
+    formulas: "T = 2*pi*sqrt(L/g)",
     reply: `For small swings the period follows
 \\[ T = 2\\pi\\sqrt{\\frac{L}{g}} \\quad\\Rightarrow\\quad T^2 = \\frac{4\\pi^2}{g}\\,L \\]
 so the slope of the line gives gravity.

@@ -10,6 +10,7 @@ mod commands;
 mod coprocessor;
 mod figure;
 mod formulas;
+mod law;
 mod format;
 #[cfg(test)]
 mod live;

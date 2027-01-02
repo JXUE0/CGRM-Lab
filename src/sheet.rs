@@ -197,11 +197,13 @@ fn in_words(sheet: &Sheet) -> String {
         q["value"].as_f64().map(|v| format!("{}{err}{}", tidy(v, margin), q["unit"].as_str().map_or(String::new(), |u| format!(" {u}"))))
     };
     let mut out = Vec::new();
+    // A fit has a dozen numbers, and what the person asked for comes after it.
+    let more = sheet.commands.iter().zip(&sheet.results).any(|(c, r)| c["op"] == "eval" && r["ok"] == true && r["kind"] != "fit");
     for ((command, result), view) in sheet.commands.iter().zip(&sheet.results).zip(&sheet.views) {
         if let Some(view) = view {
             out.push(view.says.trim_end_matches('.').to_string());
             out.extend(view.values.iter().flat_map(|v| &v.items).map(|(name, text)| format!("{} {text}", name.replace('_', " ")).trim().to_string()));
-        } else if command["op"] == "eval" && result["ok"] == true {
+        } else if command["op"] == "eval" && result["ok"] == true && !(more && result["kind"] == "fit") {
             match result["bound_vars"].as_object() {
                 Some(named) => out.extend(named.iter().filter_map(|(name, q)| Some(format!("{name} = {}", number(q)?)))),
                 None => out.extend(number(result)),

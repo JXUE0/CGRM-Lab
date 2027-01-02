@@ -240,7 +240,7 @@ pub fn columns(text: &str) -> Vec<Column> {
 
 /// The line that a question asks for in so many words: "T**2 frente a L" is `("L", "T**2")`.
 pub fn line_of(text: &str, columns: &[Column]) -> Option<(String, String)> {
-    let plain = text.replace('²', "**2").replace('³', "**3").replace('^', "**").replace(['$', '`'], "");
+    let plain = text.replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(").replace(['$', '`'], "");
     let side = |s: &str| {
         let s = s.trim_matches([' ', ',', '.', ';', ':', '?', '(', ')']);
         let s = if s.contains('(') && !s.ends_with(')') { format!("{s})") } else { s.to_string() };

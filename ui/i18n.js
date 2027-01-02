@@ -101,7 +101,7 @@ const WORDS = {
   checkingNow: ["You can read the answer already. CGRM is checking it, so nothing in it is confirmed yet.", "Ya puedes leer la respuesta. CGRM la está comprobando, así que todavía no hay nada confirmado."],
   skipCheck: ["Skip the check", "No comprobar"],
 
-  calculatedBy: ["{0}, calculated by CGRM", "{0}, calculado por CGRM"],
+  calculatedBy: ["{0}, calculated by CGRM", "{0}, según el cálculo de CGRM"],
   calculated: ["Calculated by CGRM", "Calculado por CGRM"],
   true: ["True", "Verdadero"],
   false: ["False", "Falso"],
@@ -109,6 +109,8 @@ const WORDS = {
   someFalse: ["False in {0} of {1} cases", "Falso en {0} de {1} casos"],
   triedNotProved: ["Trying cases finds mistakes. It proves nothing about the others.", "Probar casos encuentra fallos. No demuestra nada de los demás."],
   valuesCount: ["{0} values", "{0} valores"],
+  n_slope: ["the slope", "la pendiente"],
+  n_intercept: ["the intercept", "la ordenada en el origen"],
   byCommand: ["The result is CGRM's. The model only wrote the command.", "El resultado es de CGRM. El modelo solo escribió la orden."],
   noExplanation: ["The model wrote no explanation.", "El modelo no escribió ninguna explicación."],
   noAnswer: [

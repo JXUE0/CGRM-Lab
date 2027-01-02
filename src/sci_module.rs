@@ -354,6 +354,9 @@ impl Coprocessor for CgrmSciModule {
         if res["ok"] == false && cmd["code"].as_str().is_some_and(|c| c.contains('^')) {
             res["hint"] = json!("A power is **, as in d**2. Here ^ is the bitwise xor.");
         }
+        if let Some(unit) = cmd["in"].as_str().filter(|_| op == "eval" && res["ok"] == true) {
+            shown_in(&mut res, unit);
+        }
         if res["ok"].as_bool().unwrap_or(false) {
             // What a figure needs to repeat the calculation.
             if matches!(op, "assert" | "eval") {
@@ -386,9 +389,48 @@ impl Coprocessor for CgrmSciModule {
     }
 }
 
+/// A result in the unit of the person: a level that falls 0.5 cm/min, and not 0.0000833 m/s. One that measures something
+/// else stays as it is.
+fn shown_in(result: &mut Value, unit: &str) {
+    let mut apart = TurnContext::new();
+    let mut ask = |c: Value| CgrmSciModule.execute_cmd(&mut apart, &c);
+    ask(json!({"op": "assert", "s": "shown", "r": "v", "o": 1, "unit": unit}));
+    let Some((one, own)) = ask(json!({"op": "eval", "code": "shown"})).and_then(|r| Some((r["value"].as_f64()?, r["unit"].as_str()?.to_string()))) else { return };
+    let scale = |q: &mut Value| {
+        if q["unit"].as_str() != Some(own.as_str()) {
+            return;
+        }
+        for field in ["value", "err_rss", "err_max"] {
+            if let Some(v) = q[field].as_f64() {
+                q[field] = json!(v / one);
+            }
+        }
+        q["unit"] = json!(unit);
+    };
+    if let Some(named) = result["bound_vars"].as_object_mut() {
+        named.values_mut().for_each(scale);
+    }
+    scale(result);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_result_can_have_the_unit_of_the_person() {
+        let mut ctx = TurnContext::new();
+        let mut run = |c: Value| CgrmSciModule.execute_cmd(&mut ctx, &c).unwrap();
+        run(json!({"op": "assert", "s": "t", "r": "v", "o": [0, 5, 10, 15], "unit": "min"}));
+        run(json!({"op": "assert", "s": "h", "r": "v", "o": [20, 17.4, 15.2, 12.4], "unit": "cm"}));
+        run(json!({"op": "eval", "code": "f = fit_line(t, h)"}));
+        let slope = run(json!({"op": "eval", "code": "slope = f_slope", "in": "cm/min"}));
+        let named = &slope["bound_vars"]["slope"];
+        assert!((named["value"].as_f64().unwrap() + 0.5).abs() < 1e-9 && named["unit"] == "cm/min" && slope["unit"] == "cm/min", "{slope}");
+        assert!((named["err_rss"].as_f64().unwrap() - 0.0155).abs() < 1e-3, "{slope}");
+        assert_eq!(run(json!({"op": "eval", "code": "slope*(10 s)", "in": "kg"}))["ok"], run(json!({"op": "eval", "code": "slope*(10 s)"}))["ok"]);
+        assert_eq!(run(json!({"op": "eval", "code": "slope", "in": "kg"}))["unit"], "m/s");
+    }
 
     #[test]
     fn what_another_program_would_take_is_mended() {
