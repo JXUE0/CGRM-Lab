@@ -922,7 +922,7 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
             tried.error = Some(format!("That is solved already, and I need the law itself. Write only the law that joins {x} and {y}, as a book has it."));
         }
     }
-    let wrote = again || plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
+    let wrote = again || (line.is_some() && laws.is_empty() && formulas::asks_for_the_line(work.routed)) || plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
     // A model that only gives the line, or forgets it, leaves the rest to CGRM.
     let fits = code_of(&plan);
     let fitted = formulas::fit_of(&fits);
@@ -2053,6 +2053,12 @@ mod tests {
         assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 9.9).abs() < 0.1 && out.figure.is_some(), "{:?}", out.process_log);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(g/L)", "<cgrm>T = 2*pi*sqrt(L/g)"]);
         assert!(asked[1].contains("is not a line of T**2 against L"));
+    }
+
+    #[test]
+    fn a_line_that_is_asked_for_needs_no_formula() {
+        let (out, asked) = planned("x = 1, 2, 3, 4, 5; y = 3.1, 5.2, 6.8, 9.1, 11.2. Fit a straight line. What is its slope?", vec!["I can't."]);
+        assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 2.01).abs() < 1e-9 && asked.len() == 1, "{:?}", out.process_log);
     }
 
     #[test]

@@ -47,6 +47,11 @@ pub fn goes_on(text: &str) -> bool {
     text.contains(|c: char| c.is_ascii_digit()) || has(text, OF_DATA) || has(text, OF_PLOT)
 }
 
+/// Whether the line itself is what a question wants.
+pub fn asks_for_the_line(question: &str) -> bool {
+    has(question, &["pendiente", "ordenada", "slope", "intercept"])
+}
+
 /// Whether a question wants its data drawn and no number, which needs no model.
 pub fn only_plot(question: &str) -> bool {
     has(question, OF_PLOT) && !has(question, OF_DATA) && !has(question, OF_NUMBER) && !question.contains('?')
@@ -216,7 +221,7 @@ pub fn read(text: &str) -> Vec<Said> {
     let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
     let tagged = !inside.is_empty();
     let code = if tagged { inside.join(";") } else { text.to_string() };
-    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace("ln(", "log(");
+    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
     let code = with_times(&code);
     let is_formula = |s: &str| {
         let name = s.split('=').next().unwrap_or_default().trim();
@@ -400,6 +405,7 @@ mod tests {
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
         assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
+        assert_eq!(read("<cgrm>T^2 = (4*pi^2/g)*L</cgrm>"), [formula("T**2 = (4*pi**2/g)*L")]);
         assert_eq!(read("<cgrm>assert(T2); assert(t2 = t**2); g_unc = sem(f_slope)/4; unc_g = 2</cgrm>"), [formula("t2 = t**2")]);
         assert_eq!(read("<cgrm>f_slope = fit_line(1/x, y).slope; m = fit_line(x, y)[0]; f = fit_line(x, y)</cgrm>"), ["f = fit_line(1/x, y)", "slope = f_slope", "f = fit_line(x, y)", "m = f_slope", "f = fit_line(x, y)"].map(formula));
         assert_eq!(read("<cgrm>L = 0.4, 0.5, 0.6 m; f_slope = f.slope; b = f[1]; 0.5; f_slope = f_slope</cgrm>"), ["slope = f_slope", "b = f_intercept", "slope = f_slope"].map(formula));
