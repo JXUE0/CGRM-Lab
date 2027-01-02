@@ -261,7 +261,7 @@ pub fn points(question: &str, var: &str, unit: Option<&str>) -> Vec<Point> {
 
 /// Whether the place is what a question wants, and not the height: "when", "dónde".
 pub fn asks_where(question: &str) -> bool {
-    has(question, &["when", "where", "at what", "at which", "for what", "for which", "cuándo", "cuando", "dónde", "donde", "en qué", "en que", "para qué", "para que"]) && !has(question, &["how low", "how high", "qué altura", "que altura"])
+    has(question, &["when", "where", "at what", "at which", "for what", "for which", "which", "con qué", "qué resistencia", "cuándo", "cuando", "dónde", "donde", "en qué", "en que", "para qué", "para que"]) && !has(question, &["how low", "how high", "qué altura", "que altura"])
 }
 
 /// What the model wants to know of its curve: `at(3)`, `reaches(250)`, `minimum()` or `maximum()`.
