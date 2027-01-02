@@ -871,7 +871,17 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
                 laws.push(f);
                 // The focal length of a lens is an f too, and the plot needs the line.
                 let apart = |code: String| if left(&code) == *name { code.replacen(" =", "_value =", 1) } else { code };
-                solved.extend(found.into_iter().map(apart));
+                for code in found.into_iter().map(apart) {
+                    let twice = solved.iter().position(|s| left(s) == left(&code));
+                    if let Some(i) = twice.filter(|i| solved[*i] != code) {
+                        if round < MAX_TOOL_ROUNDS {
+                            tried.error.get_or_insert(format!("Two laws give {} in two ways. Write only the one that holds here.", left(&code)));
+                        }
+                        solved[i] = code;
+                    } else if twice.is_none() {
+                        solved.push(code);
+                    }
+                }
             }
             Some(Err(why)) => {
                 laws.push(f);

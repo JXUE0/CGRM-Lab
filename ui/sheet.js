@@ -408,7 +408,10 @@ export function turnView(turn, sheet, actions) {
       box.append(h("div.calc", input, out));
       outputs.push((s) => {
         const r = s.results[i];
-        const lines = r.ok ? resultLines(r) : [];
+        const all = r.ok ? resultLines(r) : [];
+        // A fit has a dozen numbers, and a person reads the ones of the curve.
+        const main = all.filter((l) => r.kind === "fit" && /_(slope|intercept|r2|c\d)$/.test(l.name));
+        const lines = main.length ? main : all;
         // A fit has a dozen numbers: the ones that the person named come last and matter most.
         out.replaceChildren(...(r.ok ? lines.map((l) => h("div", lineText(l))) : [h("div.no", reason(r))]),
           ...lines.filter((l) => l.bends).map((l) => h("div.note", l.name && lines.length > 1 ? `${l.name}: ` : "", bendText(l))),

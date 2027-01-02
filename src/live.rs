@@ -154,7 +154,7 @@ fn real_model() {
                     "id": q["id"], "right": right, "offered": offered, "rounds": out.rounds, "seconds": (out.llm_ms / 1000.0).round(),
                     "tokens": [out.usage.prompt_tokens, out.usage.completion_tokens],
                     "ran": ran.iter().map(|(c, r)| json!([c, r])).collect::<Vec<_>>(),
-                    "log": out.process_log, "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| json!([s.raw_block, s.results])).collect::<Vec<_>>(),
+                    "raw": out.trace.iter().map(|s| s.raw_block.as_str()).collect::<Vec<_>>(), "log": out.process_log, "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| json!([s.raw_block, s.results])).collect::<Vec<_>>(),
                     "reply": out.reply, "told": crate::sheet::told(&registry, &out.trace), "figure": out.figure.is_some(), "doubted": doubted, "status": out.status, "answered": out.answered, "agreement": agreement, "own_numbers": out.number_check.map(|c| c.unmatched),
                 })
             }
