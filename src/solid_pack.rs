@@ -81,7 +81,7 @@ impl Backpack for SolidPack {
     }
 
     fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        doubt(command, question).or_else(|| wrong_size(result, question))
+        doubt(command, question).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -237,7 +237,18 @@ fn sizes(question: &str) -> Vec<f64> {
 }
 
 /// A table whose legs stick out isn't the one of the question: the first sizes of a question are the ones of the whole.
-fn wrong_size(result: &Value, question: &str) -> Option<Doubt> {
+fn wrong_size(root: &Value, result: &Value, question: &str) -> Option<Doubt> {
+    // A table has the sizes of its top, and legs besides.
+    let mut asked = sizes(question);
+    asked.sort_by(f64::total_cmp);
+    let has_them = |n: &Value| {
+        let mut own = extent(n).map_or(Vec::new(), |(_, size)| size.to_vec());
+        own.sort_by(f64::total_cmp);
+        own.len() == asked.len() && own.iter().zip(&asked).all(|(a, b)| (a - b).abs() <= 0.01 * b)
+    };
+    if root["op"] == "union" && root["children"].as_array().is_some_and(|c| c.len() > 1 && c.iter().any(has_them)) {
+        return None;
+    }
     let mut whole: Vec<f64> = result["size_xyz"]["value"].as_array()?.iter().filter_map(Value::as_f64).collect();
     let said = whole.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" x ");
     for size in sizes(question) {
@@ -248,6 +259,68 @@ fn wrong_size(result: &Value, question: &str) -> Option<Doubt> {
         whole.remove(i);
     }
     None
+}
+
+/// The middle and the size of an upright part.
+fn extent(n: &Value) -> Option<([f64; 3], [f64; 3])> {
+    if n["rotate_deg"].as_array().is_some_and(|r| r.iter().any(|v| v.as_f64() != Some(0.0))) {
+        return None;
+    }
+    let wide = n["diameter"].as_f64().or(n["radius"].as_f64().map(|r| 2.0 * r));
+    let size = match n["op"].as_str()? {
+        "box" => [n["size"][0].as_f64()?, n["size"][1].as_f64()?, n["size"][2].as_f64()?],
+        "cylinder" => [wide?, n["height"].as_f64()?, wide?],
+        _ => return None,
+    };
+    Some(([0, 1, 2].map(|i| n["translate"][i].as_f64().unwrap_or(0.0)), size))
+}
+
+/// Parts that go through each other where one should stand on the other. Small models put the middle of a part where
+/// its end goes, and with the right place written out they copy it.
+fn through(root: &Value, question: &str) -> Option<Doubt> {
+    const CROSSED: &[&str] = &["cruz", "cross", "plus", "atravies", "through", "dentro", "inside", "pierc"];
+    let low = question.to_lowercase();
+    if root["op"] != "union" || CROSSED.iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let (first, rest) = root["children"].as_array()?.split_first()?;
+    let (at, size) = extent(first)?;
+    let round = |v: f64| (v * 1000.0).round() / 1000.0;
+    let mut places = Vec::new();
+    for (i, part) in rest.iter().enumerate() {
+        let Some((mut p, s)) = extent(part) else { continue };
+        let meets = (0..3).all(|k| (p[k] - at[k]).abs() + 1e-6 < (size[k] + s[k]) / 2.0);
+        // A leg in the corner of a top has its middle half of its own width inside.
+        let mut out = false;
+        for k in [0, 2] {
+            let most = (size[k] - s[k]) / 2.0;
+            let off = p[k] - at[k];
+            if most > 0.0 && off.abs() > most + 1e-6 && off.abs() <= size[k] / 2.0 + 1e-6 {
+                p[k] = at[k] + most * off.signum();
+                out = true;
+            }
+        }
+        let n = i + 2;
+        let [x, y, z] = p.map(round);
+        if !meets {
+            if out {
+                places.push(format!("part {n} at the edge of part 1 and not beyond has \"translate\":[{x},{y},{z}]"));
+            }
+            continue;
+        }
+        let (up, down) = (round(at[1] + (size[1] + s[1]) / 2.0), round(at[1] - (size[1] + s[1]) / 2.0));
+        if (s[1] - size[1]).abs() < 1e-6 && (y - at[1]).abs() < 1e-6 {
+            let (side, front) = (round((size[0] + s[0]) / 2.0), round((size[2] + s[2]) / 2.0));
+            places.push(format!("part {n} beside part 1 has x = {side} or -{side}, or z = {front} or -{front}"));
+        } else if y > at[1] + 1e-6 {
+            places.push(format!("part {n} on part 1 has \"translate\":[{x},{up},{z}]"));
+        } else if y < at[1] - 1e-6 {
+            places.push(format!("part {n} under part 1 has \"translate\":[{x},{down},{z}]"));
+        } else {
+            places.push(format!("part {n} on part 1 has \"translate\":[{x},{up},{z}], and under it [{x},{down},{z}]"));
+        }
+    }
+    (!places.is_empty()).then(|| Doubt { key: "doubt_through", text: format!("The parts go through each other or stick out. I worked out their places: {}.", places.join("; ")) })
 }
 
 /// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.

@@ -56,7 +56,7 @@ pub fn wants(question: &str) -> bool {
         word.chars().count() == 1 && !["a", "y", "o", "e", "u"].contains(&word.as_str()) || QUANTITIES.contains(&word.as_str())
     };
     let against = AGAINST.iter().any(|w| low.match_indices(w).any(|(i, _)| (i == 0 || low[..i].ends_with(' ')) && quantity(&low[i + w.len()..])));
-    against || equation(question, &[]).is_some() || ends(question).is_some_and(|e| e.var.is_some() || has(question, QUANTITIES))
+    against || equation(question, &[]).is_some() || ends(question).is_some_and(|e| e.var.is_some() || has(question, QUANTITIES) || (question.contains('?') && has(question, &["durante", "during", "for"])))
 }
 
 /// The words and numbers of a text, with the place where each one starts. A sign goes with its number.

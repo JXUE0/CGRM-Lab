@@ -1,6 +1,8 @@
 //! The short way for measurements and plots: Lab reads the data of the question, the model writes only the formula, and
 //! CGRM calculates and draws. A model that did the sums itself wrote 2500 tokens for a pendulum and slipped in two.
 
+use cgrm::science::parse_unit;
+
 use crate::curve;
 use crate::law;
 use crate::table::{line_of, unit_of, Column};
@@ -100,19 +102,31 @@ const KINDS: &[(&[&str], &str)] = &[
     (&["inductancia", "inductance"], "H"),
     (&["radio", "radius", "distancia focal", "focal length", "focal distance"], "m"),
     (&["semidesintegración", "semidesintegracion", "half-life", "half life", "periodo", "período", "constante de tiempo", "time constant", "vida media"], "s"),
+    (&["calor específico", "calor especifico", "specific heat"], "J/(kg*K)"),
+    (&["planck"], "J*s"),
+    (&["moles"], "mol"),
     (&["capacidad calorífica", "capacidad calorifica", "heat capacity"], "J/K"),
     (&["potencia", "power"], "W"),
     (&["frecuencia", "frequency"], "Hz"),
 ];
 
 /// The units of what a question asks for, from its first words that ask on.
-pub fn wanted_units(question: &str) -> Vec<&'static str> {
+pub fn wanted_units(question: &str) -> Vec<String> {
     let low = question.to_lowercase();
     let starts = |w: &str| low.match_indices(w).find(|(i, _)| !low[..*i].ends_with(char::is_alphanumeric)).map(|(i, _)| i);
     let Some(from) = OF_NUMBER.iter().filter_map(|w| starts(w)).min() else { return Vec::new() };
+    // "What is h, in J*s?" says it itself.
+    let words: Vec<&str> = question.get(from..).unwrap_or_default().split_whitespace().collect();
+    let said = words.windows(2).filter(|w| ["in", "en"].contains(&w[0]) && w[1].ends_with(['?', '.', ','])).find_map(|w| {
+        let unit = w[1].trim_end_matches(['?', '.', ',']);
+        (unit != "a" && parse_unit(unit).is_ok()).then(|| unit.to_string())
+    });
+    if let Some(unit) = said {
+        return vec![unit];
+    }
     // The density of a string is in kg/m.
     let other = has(question, &["lineal", "linear", "superficial", "por metro", "per metre", "per meter", "térmica", "termica", "thermal", "angular"]);
-    KINDS.iter().filter(|(words, _)| !other && has(&low[from..], words)).map(|(_, unit)| *unit).collect()
+    KINDS.iter().filter(|(words, _)| !other && has(&low[from..], words)).map(|(_, unit)| unit.to_string()).collect()
 }
 
 /// What a model is told when it draws a curve and forgets the number.
@@ -280,6 +294,8 @@ fn split_number(text: &str) -> Option<(String, &str)> {
 /// A formula as people and models write it, with the signs of CGRM.
 pub fn plain(text: &str) -> String {
     let code = if text.contains('\\') { from_latex(text) } else { text.to_string() };
+    // A change of T is called dT in a table.
+    let code = code.replace(['Δ', '∆'], "d");
     let code = code.replace("T1/2", "T_half").replace("t1/2", "t_half").replace("T_1/2", "T_half").replace("t_1/2", "t_half");
     let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('²', "**2").replace('³', "**3").replace('^', "**").replace("ln(", "log(");
     with_times(&code)
@@ -287,6 +303,80 @@ pub fn plain(text: &str) -> String {
 
 /// What a model wrote, statement by statement. The law in words before the tag is for its own reasoning.
 pub fn read(text: &str) -> Vec<Said> {
+    let all = said(text);
+    let taken: Vec<String> = all.iter().filter_map(|s| match s {
+        Said::Value(c) => Some(c.name.clone()),
+        Said::Formula(f) => f.split_once('=').map(|(left, _)| left.trim().to_string()),
+        Said::Draw(_) => None,
+    }).collect();
+    let (mut out, mut given) = (Vec::new(), Vec::new());
+    for s in all {
+        match s {
+            Said::Formula(f) => match f.split_once('=') {
+                Some((left, right)) => {
+                    let right = lifted(right, &taken, &mut given);
+                    out.push(Said::Formula(with_products(&format!("{left}={right}"))));
+                }
+                None => out.push(Said::Formula(with_products(&f))),
+            },
+            // The ends of a plot have units of their own.
+            Said::Draw(d) if d.starts_with("curve(") => {
+                let first = d["curve(".len()..].split_once(',').map(|(first, rest)| (first.to_string(), rest.to_string()));
+                out.push(Said::Draw(match first {
+                    Some((first, rest)) => format!("curve({},{rest}", lifted(&first, &taken, &mut given)),
+                    None => d,
+                }));
+            }
+            other => out.push(other),
+        }
+    }
+    given.into_iter().map(Said::Value).chain(out).collect()
+}
+
+/// A formula with a name for each value that it has with a unit: `v = 25 m/s - a*t` is `v = n_1 - a*t`.
+fn lifted(formula: &str, taken: &[String], given: &mut Vec<Column>) -> String {
+    let c: Vec<char> = formula.chars().collect();
+    let (mut out, mut i) = (String::new(), 0);
+    while i < c.len() {
+        let starts = c[i].is_ascii_digit() && (i == 0 || !(c[i - 1].is_alphanumeric() || matches!(c[i - 1], '_' | '.')));
+        if !starts {
+            out.push(c[i]);
+            i += 1;
+            continue;
+        }
+        let mut end = i;
+        while end < c.len() && (c[end].is_ascii_digit() || c[end] == '.') {
+            end += 1;
+        }
+        let gap = c[end..].iter().take_while(|c| **c == ' ').count();
+        let from = end + gap;
+        let mut to = from;
+        // m/s**2 and not the product that comes after it
+        while to < c.len() && (c[to].is_alphabetic() || matches!(c[to], '/' | '°') || (to > from && (c[to].is_ascii_digit() || (c[to] == '*' && (c.get(to + 1) == Some(&'*') || c[to - 1] == '*'))))) {
+            to += 1;
+        }
+        let number: String = c[i..end].iter().collect();
+        let unit: String = c[from..to].iter().collect();
+        let after = c[to..].iter().find(|c| !c.is_whitespace());
+        let ends = after.is_none_or(|c| matches!(c, '*' | '/' | '+' | '-' | ')' | ','));
+        let value = (gap > 0 && ends && unit != "g" && !taken.contains(&unit)).then(|| value(&format!("n_{} = {number} {unit}", given.len() + 1))).flatten().filter(|c| c.unit.is_some());
+        match value {
+            Some(v) => {
+                out.push_str(&v.name);
+                given.push(v);
+                i = to;
+            }
+            None => {
+                out.push_str(&number);
+                i = end;
+            }
+        }
+    }
+    out
+}
+
+/// The statements as they come.
+fn said(text: &str) -> Vec<Said> {
     let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
     let tagged = !inside.is_empty();
     let code = plain(&if tagged { inside.join(";") } else { text.to_string() });
@@ -294,7 +384,8 @@ pub fn read(text: &str) -> Vec<Said> {
         let name = s.split('=').next().unwrap_or_default().trim();
         let named = s.contains('=') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
         // Without the tags, a line of prose is no formula.
-        if tagged { !s.contains("  ") || named } else { named }
+        // "Boyle's law" is the name of one.
+        if tagged { named || (!s.contains("  ") && (!s.contains(' ') || s.contains(['=', '(', '*', '/']))) } else { named }
     };
     statements(&code)
         .into_iter()
@@ -317,7 +408,7 @@ pub fn read(text: &str) -> Vec<Said> {
             let s = of_the_fit(&s);
             // A list written loose: "0.5" on its own, or "L = 0.4, 0.5 m". The data are loaded already.
             let loose = s.parse::<f64>().is_ok() || lists(&s);
-            value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(with_products(&s))))
+            value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(s.clone())))
         })
         .collect()
 }
@@ -549,6 +640,28 @@ mod tests {
 
     fn col(name: &str, values: &[f64], err: &[f64], unit: &str) -> Said {
         Said::Value(Column { name: name.into(), values: values.to_vec(), err: err.to_vec(), unit: (!unit.is_empty()).then(|| unit.into()) })
+    }
+
+    #[test]
+    fn a_value_with_its_unit_inside_a_formula_gets_a_name() {
+        let show = |text: &str| read(text).iter().map(|s| match s {
+            Said::Value(c) => format!("{} = {:?} {}", c.name, c.values, c.unit.as_deref().unwrap_or("")),
+            Said::Formula(f) | Said::Draw(f) => f.replace(' ', ""),
+        }).collect::<Vec<_>>();
+        assert_eq!(show("<cgrm>En = 0.25 kg * c * dT</cgrm>"), ["n_1 = [0.25] kg", "En=n_1*c*dT"]);
+        assert_eq!(show("<cgrm>Q = 0.25 kg*c*ΔT</cgrm>"), ["n_1 = [0.25] kg", "Q=n_1*c*dT"]);
+        assert_eq!(show("<cgrm>v(t) = 25 m/s - 5 m/s^2 * t; curve(v(t), t, 0, 5 s)</cgrm>"), ["n_1 = [25.0] m/s", "n_2 = [5.0] m/s^2", "v(t)=n_1-n_2*t", "curve(v(t),t,0,5s)"]);
+        assert_eq!(show("<cgrm>Boyle's Law; P = n*R*T/V</cgrm>"), ["P=n*R*T/V"]);
+        assert_eq!(show("<cgrm>h = 0.5 g*t**2; y = 2*x + 1</cgrm>"), ["h=0.5*g*t**2", "y=2*x+1"]);
+    }
+
+    #[test]
+    fn a_question_says_its_unit() {
+        let of = |q: &str| wanted_units(q).join(" ");
+        assert_eq!(of("Fit a line to Vs against f. What value of Planck's constant does it give, in J*s?"), "J*s");
+        assert_eq!(of("Ajusta una recta y calcula la velocidad del sonido."), "m/s");
+        assert_eq!(of("What specific heat does the water have?"), "J/(kg*K)");
+        assert_eq!(of("Fit a line. What is it, in a word?"), "");
     }
 
     #[test]

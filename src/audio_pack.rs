@@ -128,7 +128,7 @@ impl Backpack for AudioPack {
     }
 
     fn doubt(&self, _: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        let (from, to) = asked_glide(question)?;
+        let Some((from, to)) = asked_glide(question) else { return missing_tone(result, question) };
         let (starts, ends) = (result["starts_at"]["value"].as_f64()?, result["ends_at"]["value"].as_f64()?);
         let far = |a: f64, b: f64| (a - b).abs() > 0.15 * b;
         (far(starts, from) || far(ends, to)).then(|| Doubt {
@@ -319,6 +319,43 @@ fn glide(wave: &[f64], rate: f64) -> Option<(f64, f64)> {
 }
 
 /// The frequencies between which the question wants the sound to move: "de 200 a 900 Hz", "from 900 Hz to 400 Hz".
+fn missing_tone(result: &Value, question: &str) -> Option<Doubt> {
+    // The note of the question is not always the one that it wants to hear.
+    const OTHER: &[&str] = &[
+        "above", "below", "fifth", "octave", "third", "fourth", "higher", "lower", "arriba", "encima", "debajo", "quinta", "octava", "cuarta", "más agud", "más grave que", "filter", "filtr", "noise", "ruido", "pass", "pasa",
+        "sample", "muestre", "times a second", "veces por segundo",
+    ];
+    let low = question.to_lowercase();
+    if OTHER.iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let spaced = low.replace("hz", " hz ");
+    let words: Vec<&str> = spaced.split(|c: char| c.is_whitespace() || matches!(c, ',' | '?' | '(' | ')')).map(|w| w.trim_end_matches('.')).filter(|w| !w.is_empty()).collect();
+    let mut asked: Vec<f64> = Vec::new();
+    for at in (0..words.len()).filter(|i| words[*i] == "hz") {
+        // "262, 330 and 392 Hz"
+        for w in words[..at].iter().rev() {
+            match w.parse::<f64>() {
+                Ok(f) => asked.push(f),
+                Err(_) if ["and", "y", "e"].contains(w) => {}
+                Err(_) => break,
+            }
+        }
+    }
+    asked.retain(|f| (30.0..16000.0).contains(f));
+    let mut heard = vec![result["strongest_frequency"]["value"].as_f64()?];
+    heard.extend(result["other_frequencies"]["value"].as_array().into_iter().flatten().filter_map(Value::as_f64));
+    let near = |a: f64, b: f64| (a - b).abs() <= (0.015 * b).max(1.5);
+    // A low note on its own can sound by its harmonics.
+    let alone = asked.len() == 1;
+    let lost = asked.iter().find(|f| !heard.iter().any(|h| near(*h, **f) || (alone && near(*h, (h / **f).round().max(1.0) * **f))))?;
+    let list = heard.iter().map(|h| format!("{h:.0}")).collect::<Vec<_>>().join(", ");
+    Some(Doubt {
+        key: "doubt_tones",
+        text: format!("I ask for {lost} Hz and the sound has {list} Hz. Write each frequency of my question as it is: \"tone\":[{{\"from_hz\":{lost}}},...] has one entry for each, all at once, and notes such as C4 have other frequencies."),
+    })
+}
+
 fn asked_glide(question: &str) -> Option<(f64, f64)> {
     let low = question.to_lowercase().replace("hz", " hz ");
     let words: Vec<&str> = low.split(|c: char| c.is_whitespace() || c == ',').filter(|w| !w.is_empty()).collect();

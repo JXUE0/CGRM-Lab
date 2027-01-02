@@ -248,6 +248,22 @@ fn off_the_line(results: &[Value], question: &str) -> Option<(String, f64, bool)
     (!fits).then_some((name, g, pendulum))
 }
 
+/// A measured g that no data of the Earth would give.
+fn far_from_the_earth(results: &[Value], question: &str) -> Option<(String, f64)> {
+    const ELSEWHERE: &[&str] = &["moon", "luna", "mars", "marte", "planet", "júpiter", "jupiter", "venus", "asteroid", "station", "estación", "altitude", "altura de", "invent", "made-up", "made up", "air", "aire", "ramp", "rampa", "incline", "inclin"];
+    let low = question.to_lowercase();
+    let fitted = results.iter().any(|r| r["kind"] == "fit");
+    let asked = low.split(|c: char| !c.is_alphanumeric()).any(|w| matches!(w, "g" | "gravity" | "gravedad"));
+    if !fitted || !asked || low.split(|c: char| !(c.is_alphanumeric() || c == '-')).any(|w| ELSEWHERE.iter().any(|e| w.starts_with(e))) {
+        return None;
+    }
+    let last = results.last()?["bound_vars"].as_object()?;
+    last.iter().find_map(|(k, q)| {
+        let g = q["value"].as_f64().filter(|g| q["unit"] == "m/s^2" && is_gravity(k) && !(7.8..=11.8).contains(g))?;
+        Some((k.clone(), g))
+    })
+}
+
 pub struct CgrmSciModule;
 
 impl CgrmSciModule {
@@ -299,6 +315,10 @@ impl Coprocessor for CgrmSciModule {
             let (key, law) = if pendulum { ("doubt_pendulum", "the law of a pendulum, T = 2*pi*sqrt(L/g)") } else { ("doubt_fall", "the law of a fall from rest, h = g*t**2/2") };
             let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
             return Some(Doubt { key, text });
+        }
+        if let Some((name, g)) = far_from_the_earth(results, question) {
+            let text = format!("{name} = {g:.3} m/s^2, and on the Earth it is near 9.8. A law with another constant gives that: write the law again as a book has it.");
+            return Some(Doubt { key: "doubt_far_g", text });
         }
         if command["code"].as_str().is_some_and(|c| c.contains("c_0")) && about_sound(question) {
             let text = "c_0 is the speed of light, and this question is about sound. In air at 20 °C sound goes at 343 m/s: declare that speed and use it.".to_string();

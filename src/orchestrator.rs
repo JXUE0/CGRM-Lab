@@ -281,7 +281,7 @@ fn not_made(active: &[&'static str], used: &[&'static str], prompt: &str) -> Opt
 fn asks_to_make(prompt: &str) -> bool {
     const VERBS: &[&str] = &[
         "haz", "hazme", "házmelo", "hazlo", "crea", "créame", "creame", "genera", "génerame", "dibuja", "dibújame", "dibujame", "dibújalo", "grafica", "construye", "diseña", "fabrica", "toca",
-        "make", "create", "build", "generate", "draw", "design", "plot", "sketch", "play", "render",
+        "make", "create", "build", "generate", "draw", "design", "plot", "sketch", "play", "render", "model", "modela", "imprime", "print",
     ];
     const BEFORE: &[&str] = &["and", "y", "then", "luego", "después", "please", "favor", "also", "también", "ahora", "now", "can you", "could you"];
     let low = prompt.to_lowercase();
@@ -312,7 +312,8 @@ fn wants_the_thing(prompt: &str) -> bool {
 
 /// Whether a question asks for a number that a sound or a piece doesn't have in its measures.
 fn asks_what_nobody_measured(prompt: &str, used: &[&'static str]) -> bool {
-    const OF_SOUND: &[&str] = &["frecuencia", "frequenc", "hz", "hertz", "dura", "long", "last", "batido", "pulsaci", "beat", "longitud de onda", "wavelength", "loud", "nivel", "level", "suena", "sound"];
+    // A frequency can be the one of any part of the sound, or of none of it.
+    const OF_SOUND: &[&str] = &["batido", "pulsaci", "beat", "longitud de onda", "wavelength", "cuánto dura", "cuanto dura", "how long does", "how long is", "más fuerte", "loudest", "strongest"];
     const OF_SOLID: &[&str] = &["volum", "cm3", "cm³", "mm3", "mm³", "masa", "mass", "pesa", "peso", "weigh", "gram", "kg", "heavy", "material", "tamaño", "size", "mide", "centro", "center", "choca", "collid", "touch", "toca", "superficie", "surface"];
     let low = prompt.to_lowercase();
     let mut asked = low.split_inclusive(['.', '?', '\n']).filter(|s| s.ends_with('?')).map(|s| s.rsplit('¿').next().unwrap_or(s));
@@ -756,6 +757,8 @@ struct Tried {
     doubt: Option<String>,
     /// The law of the model. The result is exact for that law, and a wrong law gives a wrong result.
     law: Option<String>,
+    /// A highest point that is only where the plot ends, which a wrong formula gives.
+    at_end: Option<String>,
     /// How much of a curve is drawn, when it isn't all of it.
     part: Option<String>,
 }
@@ -803,7 +806,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         let comp = ask(&again, &conv, FORMULAS, Some("</cgrm>"), cancel, on_event)?;
         turn.add_completion(&comp);
         let tried = attempt(&mut turn, &comp.content, round, on_event);
-        let doubt = tried.doubt.filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
+        let doubt = tried.doubt.or(tried.at_end).filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
         let Some(why) = tried.error.or(doubt.clone()) else {
             let what = if asks == Asks::Data { "law" } else { "formula" };
             turn.process_log.extend(tried.law.map(|law| format!("The {what} that the model wrote: {law}")));
@@ -988,7 +991,7 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
     for (command, of_model) in plan {
         let (mut command, mut result) = run(&mut *turn, command);
         // The unit that a person knows: ohm*m and not m^3*kg/(s^3*A^2)
-        let known = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && u.contains(['^', '*'])).and_then(|u| units.iter().find(|w| **w != u && same_kind(w, u)));
+        let known = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && u.contains(['^', '*'])).and_then(|u| units.iter().find(|w| *w != u && same_kind(w, u)));
         if let Some(unit) = known {
             command["in"] = json!(unit);
             (command, result) = run(&mut *turn, command);
@@ -1014,7 +1017,7 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
         tried.error = Some("There is no formula for CGRM in that.".to_string()).filter(|_| !wrote);
     }
     // A deceleration in s^2/m is of another law, however well the line fits.
-    if tried.error.is_none() && !solved.is_empty() && !units.is_empty() && data.iter().all(|c| c.unit.is_some()) {
+    if tried.error.is_none() && !solved.is_empty() && !units.is_empty() && data.iter().any(|c| c.unit.is_some()) && data.iter().all(|c| c.unit.is_some() || c.values.iter().all(|v| v.fract() == 0.0)) {
         let mut given = results.iter().zip(&commands).filter(|(r, c)| c["op"] == "eval" && r["ok"] == true && r["kind"] != "fit").filter_map(|(r, _)| r["unit"].as_str());
         if !given.any(|u| units.iter().any(|w| same_kind(w, u))) {
             tried.error = Some(format!("I ask for something in {}, and nothing of that law has this unit. Write the right law for it, as a book has it.", units.join(" or ")));
@@ -1193,6 +1196,10 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
                             let lowest = *point == Point::Lowest;
                             let Some((p, inside)) = curve::turning(&ys, lowest) else { continue };
                             let end = if lowest { "min" } else { "max" };
+                            if !inside {
+                                let side = if p == 0.0 { "start" } else { "end" };
+                                tried.at_end.get_or_insert(format!("The {end}imum of this formula is only where the plot has its {side}, and I ask for a turn of the curve. Check that the formula has every value of my question."));
+                            }
                             let place = if inside { shape.turn(part(p)) } else if p == 0.0 { shape.from.clone() } else { shape.to.clone() };
                             if place_last {
                                 more.push(eval(&format!("{y}_{end} = {}", shape.with(&place))));
@@ -1274,6 +1281,17 @@ fn without_calls(parts: Vec<Said>) -> Vec<Said> {
     let plain = |text: &str| calls.iter().fold(text.to_string(), |t, (call, name)| t.replace(call, name));
     parts
         .into_iter()
+        .map(|p| match p {
+            // v_2 = v(2) asks for a height of the curve.
+            Said::Formula(f) => {
+                let asks = f.split_once('=').and_then(|(_, right)| {
+                    let (name, at) = plain(right).trim().strip_suffix(')')?.split_once('(').map(|(n, a)| (n.to_string(), a.to_string()))?;
+                    (calls.iter().any(|(_, n)| *n == name) && !at.contains('(')).then(|| format!("at({at})"))
+                });
+                asks.map_or(Said::Formula(f), Said::Draw)
+            }
+            other => other,
+        })
         .map(|p| match p {
             Said::Formula(f) => Said::Formula(plain(&f)),
             Said::Draw(d) => Said::Draw(plain(&d)),
@@ -1732,9 +1750,13 @@ fn run_commands(
 
     // The thing is here, with its measures or with what Lab doubts of it, and nobody asked for words.
     if !explain && makes.iter().any(|id| turn.used.contains(id)) {
-        if asks_what_nobody_measured(prompt, &turn.used) {
+        // The number of a piece in doubt is in doubt too.
+        let (commands, results) = turn.ran();
+        let doubted = formulas::asks_a_number(prompt) && turn.used.contains(&"solid") && !registry.doubts(&commands, &results, prompt).is_empty();
+        if doubted || asks_what_nobody_measured(prompt, &turn.used) {
             // The octaves that a sound goes up, or what the piece costs: the number is the model's.
-            turn.process_log.push("CGRM made it, and doesn't measure what the question asks, so the model answers that alone".into());
+            let why = if doubted { "The piece is in doubt, so the model answers the number alone" } else { "CGRM made it, and doesn't measure what the question asks, so the model answers that alone" };
+            turn.process_log.push(why.into());
             on_event(ProgressEvent::Stage("writing"));
             let mut msgs = history.to_vec();
             msgs.push(said("user", prompt));
@@ -2601,6 +2623,40 @@ mod tests {
     }
 
     #[test]
+    fn what_the_seventh_exam_showed() {
+        let value = |out: &TurnOutcome| out.verified_math.as_ref().and_then(|m| m["value"].as_f64()).unwrap_or(f64::NAN);
+        let heat = "I warm 0.25 kg of water with a small heater. Rise in temperature: dT = 5, 10, 15, 20, 25 K. Energy used: En = 5.3, 10.4, 15.8, 20.9, 26.2 kJ. Fit a line to En against dT. What specific heat does the water have?";
+        let (out, asked) = planned(heat, vec!["<cgrm>En = 0.25 kg * c * dT"]);
+        assert!((value(&out) - 4184.0).abs() < 0.5 && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+        let gas = "I press the air in a syringe at 295 K. V = 10, 15, 20, 30, 40 mL and P = 245.1, 163.6, 122.4, 81.9, 61.2 kPa. Fit a line to P against 1/V. How many moles of gas are in the syringe?";
+        let (out, asked) = planned(gas, vec!["<cgrm>Boyle's Law; P = n*R*T/V", "<cgrm>T = 295 K; P = n*R*T/V"]);
+        assert!((value(&out) - 9.9939e-4).abs() < 1e-7 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+        let tube = "Un tubo cerrado por un extremo resuena con un diapasón de 500 Hz cuando su largo es un número impar de cuartos de onda:\nn\tLt (cm)\n1\t17.1\n3\t51.6\n5\t86.0\n7\t120.4\nAjusta una recta a Lt frente a n y calcula la velocidad del sonido.";
+        let (out, asked) = planned(tube, vec!["<cgrm>v = 2*Lt/n", "<cgrm>nu = 500 Hz; Lt = n*v/(4*nu)"]);
+        assert!((value(&out) - 344.3).abs() < 0.1 && asked.len() == 2 && asked[1].contains("in m/s"), "{} {:?}", value(&out), out.process_log);
+        let jet = "Water leaves a hole at the bottom of a tank. Depth of water over the hole: d = 0.1, 0.2, 0.3, 0.4, 0.5 m. Speed of the jet: v = 1.38, 1.96, 2.41, 2.78, 3.11 m/s. Fit a line to v**2 against d. What value of g does it give?";
+        let (out, asked) = planned(jet, vec!["<cgrm>g = 2*v**2/d", "<cgrm>v = sqrt(2*g*d)"]);
+        assert!((value(&out) - 9.711).abs() < 1e-3 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+        let car = "A car going at 25 m/s brakes at 5 m/s^2. Plot its speed for 5 s. How fast is it going after 2 s?";
+        let (out, asked) = planned(car, vec!["<cgrm> v(t) = 25 m/s - 5 m/s^2 * t; curve(v(t), t, 0, 5 s); v_2s = v(2 s) "]);
+        assert!((value(&out) - 15.0).abs() < 1e-9 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
+        let dose = "Tomo 80 mg de una medicina, y cada 6 horas queda la mitad en la sangre. Dibuja la cantidad durante 24 horas. ¿Cuánta queda a las 10 horas?";
+        let (out, asked) = planned(dose, vec!["<cgrm>m0 = 80 mg; th = 6 h; curve(m0*0.5**(t/th), t, 0, 24 h); at(10 h)"]);
+        assert!(out.figure.is_some() && asked.len() == 1 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("25.19"), "{} {:?}", value(&out), out.process_log);
+        let power = "A 12 V battery has 2 ohm inside. Plot the power that it gives to a resistor, for resistors from 0.5 ohm to 10 ohm. Which resistor gets the most power?";
+        let (out, asked) = planned(power, vec!["<cgrm>V = 12 V; curve(V**2/R, R, 0.5, 10); maximum()", "<cgrm>V = 12 V; r = 2 ohm; curve(V**2*R/(R + r)**2, R, 0.5, 10); maximum()"]);
+        assert!((value(&out) - 2.0).abs() < 1e-3 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+        let hum = "Haz dos segundos de un zumbido de 50 Hz con su tercer armónico a la mitad de volumen. ¿Qué frecuencia tiene ese armónico?";
+        let bad = r#"<cgrm>[{"op":"audio","duration_s":2,"tone":{"from_hz":50,"to_hz":150}}]</cgrm>"#;
+        let good = r#"<cgrm>[{"op":"audio","duration_s":2,"math_code":"s = 0.5*sin(tau*50*t) + 0.25*sin(tau*150*t); l = s; r = s"}]</cgrm>"#;
+        let (out, asked) = planned(hum, vec![bad, good, "150 Hz"]);
+        assert_eq!((asked.len(), out.reply.as_str()), (3, "150 Hz"), "{:?}", out.process_log);
+        let chord = "Haz el sonido de un acorde de 262, 330 y 392 Hz durante 2 s.";
+        let (out, asked) = planned(chord, vec![r#"<cgrm>[{"op":"audio","duration_s":2,"engine":"fm","pattern":"[C4,D4,E4]:2"}]</cgrm>"#, r#"<cgrm>[{"op":"audio","duration_s":2,"tone":[{"from_hz":262},{"from_hz":330},{"from_hz":392}]}]</cgrm>"#]);
+        assert!(asked.len() == 2 && asked[1].contains("I ask for 392 Hz"), "{:?}", out.process_log);
+    }
+
+    #[test]
     fn a_hole_on_the_edge_is_doubted() {
         let slab = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"subtract","children":[{{"op":"box","size":[90,6,60]}},{{"op":"box","size":[20,20,20],"translate":[{x},0,0]}}]}}}}]</cgrm>"#);
         let (out, asked) = planned("Haz en 3D una losa de 90 x 60 x 6 mm con un agujero cuadrado de 20 mm de lado que la atraviesa en el centro. ¿Qué volumen tiene en cm3?", vec![&slab(45.0), &slab(0.0)]);
@@ -2621,7 +2677,16 @@ mod tests {
     fn a_piece_with_other_sizes_is_asked_for_again() {
         let table = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"union","children":[{{"op":"box","size":[80,5,50]}},{{"op":"box","size":[5,40,5],"translate":[{x},-22.5,22.5]}},{{"op":"box","size":[5,40,5],"translate":[-{x},-22.5,-22.5]}}]}}}}]</cgrm>"#);
         let (out, asked) = planned("Haz en 3D una mesa: un tablero de 80 x 50 mm y 5 mm de grueso, con dos patas de 5 x 5 mm y 40 mm de alto en las esquinas. ¿Cuántos cm3 lleva?", vec![&table(40.0), &table(37.5)]);
-        assert!(asked.len() == 2 && asked[1].contains("My question says 80 mm, and the whole piece measures 85"), "{:?}", out.process_log);
+        assert!(asked.len() == 2 && asked[1].contains(r#"part 2 at the edge of part 1 and not beyond has "translate":[37.5,-22.5,22.5]"#), "{:?}", out.process_log);
+        // A post whose middle is where its end goes. The model copies the place that Lab worked out.
+        let post = |y: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"union","children":[{{"op":"box","size":[60,5,60]}},{{"op":"cylinder","diameter":20,"height":50,"translate":[0,{y},0]}}]}}}}]</cgrm>"#);
+        let question = "Make in 3D a round post 20 mm wide and 50 mm tall standing on the middle of a square plate of 60 x 60 x 5 mm. What is the volume of the whole thing in cm3?";
+        let (out, asked) = planned(question, vec![&post(25.0), &post(27.5)]);
+        assert!(asked.len() == 2 && asked[1].contains(r#"part 2 on part 1 has "translate":[0,27.5,0]"#) && out.reply.is_empty(), "{:?}", out.process_log);
+        // If it insists, the number is the one of the model alone, and the piece stays in doubt.
+        let (out, asked) = planned(question, vec![&post(25.0), &post(25.0), "33.71 cm3"]);
+        assert_eq!((asked.len(), out.reply.as_str()), (3, "33.71 cm3"), "{:?}", out.process_log);
+        assert!(!asked[2].contains("CGRM"));
     }
 
     #[test]
