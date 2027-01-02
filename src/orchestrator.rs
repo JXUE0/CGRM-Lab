@@ -1003,7 +1003,7 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
     for (command, of_model) in plan {
         let (mut command, mut result) = run(&mut *turn, command);
         // The unit that a person knows: ohm*m and not m^3*kg/(s^3*A^2)
-        let known = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && u.contains(['^', '*'])).and_then(|u| units.iter().find(|w| *w != u && same_kind(w, u)));
+        let known = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && u.contains(['^', '*', '/'])).and_then(|u| units.iter().find(|w| *w != u && same_kind(w, u)));
         if let Some(unit) = known {
             command["in"] = json!(unit);
             (command, result) = run(&mut *turn, command);
@@ -1064,7 +1064,7 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
     }
     match registry.doubts(&commands, &results, question).into_iter().next() {
         // A g of 38 is of another law, and no answer.
-        Some((_, d)) if d.key == "doubt_far_g" && tried.error.is_none() => tried.error = Some(d.text),
+        Some((_, d)) if d.key.starts_with("doubt_far_") && tried.error.is_none() => tried.error = Some(d.text),
         doubt => tried.doubt = doubt.map(|(_, d)| d.text),
     }
     let kernel_ms = started.elapsed().as_secs_f64() * 1000.0;
@@ -2694,6 +2694,12 @@ mod tests {
         let (out, asked) = planned(jet, vec![wrong, wrong, wrong, "9.7 m/s2"]);
         assert_eq!((asked.len(), out.reply.as_str()), (4, "9.7 m/s2"), "{:?}", out.process_log);
         assert!(!crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("38.8"));
+        let balls = "Peso cinco bolas macizas del mismo metal. Radio: r = 1.0, 1.5, 2.0, 2.5, 3.0 cm. Masa: m = 36, 121, 287, 562, 969 g. Ajusta una recta a m frente a r**3. ¿Qué densidad tiene el metal?";
+        let (out, asked) = planned(balls, vec!["<cgrm>m = rho*r**3", "<cgrm>m = rho*4/3*pi*r**3"]);
+        assert!(asked.len() == 2 && (out.verified_math.unwrap()["value"].as_f64().unwrap() - 8571.0).abs() < 1.0, "{:?}", out.process_log);
+        let frame = |at: &str| format!(r#"<cgrm>[{{"op":"solid","material":"oak_wood","root":{{"op":"subtract","children":[{{"op":"box","size":[120,10,120]}},{{"op":"box","size":[90,20,90],"translate":{at}}}]}}}}]</cgrm>"#);
+        let (out, asked) = planned("Make in 3D a square frame of oak: 120 x 120 mm outside, 90 x 90 mm inside and 10 mm thick. How many cm3 of wood is it?", vec![&frame("[37.5,0,37.5]"), &frame("[0,0,0]")]);
+        assert!(asked.len() == 2 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("volume 63 cm"), "{:?}", out.process_log);
         let disc = "Make in 3D a disc 50 mm across and 4 mm thick with four holes of 6 mm on a circle of 34 mm. What is its volume?";
         let of = |r: f64, axis: &str| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"subtract","children":[{{"op":"cylinder","diameter":50,"height":4}},{{"op":"polar_array","count":4,"array_radius":{r},"axis":"{axis}","children":[{{"op":"cylinder","diameter":6,"height":20}}]}}]}}}}]</cgrm>"#);
         let (out, asked) = planned(disc, vec![&of(34.0, "y"), &of(17.0, "y")]);

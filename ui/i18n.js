@@ -331,6 +331,8 @@ const WORDS = {
   doubt_glide: ["The sound doesn't go between the frequencies of your question. See where it starts and where it ends.", "El sonido no va entre las frecuencias de tu pregunta. Mira dónde empieza y dónde acaba."],
   doubt_far_g: ["This g is far from the one of the Earth, so the law of the model may be wrong.", "Esta g está lejos de la de la Tierra, así que la ley del modelo puede estar mal."],
   doubt_nothing_out: ["The holes take nothing out of the piece.", "Los agujeros no quitan nada de la pieza."],
+  doubt_off_center: ["The inside isn't in the middle of the piece.", "El hueco no está en el centro de la pieza."],
+  doubt_far_density: ["No material is so dense, so the law of the model may be wrong.", "Ningún material es tan denso, así que la ley del modelo puede estar mal."],
   doubt_walls: ["The walls of the box don't measure what the question says.", "Las paredes de la caja no miden lo que dice la pregunta."],
   doubt_through: ["Two parts of the piece go through each other, or one sticks out.", "Dos partes de la pieza se atraviesan, o una sobresale."],
   doubt_tones: ["A frequency of the question isn't in the sound.", "Una frecuencia de la pregunta no está en el sonido."],

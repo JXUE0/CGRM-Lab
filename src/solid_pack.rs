@@ -81,7 +81,9 @@ impl Backpack for SolidPack {
     }
 
     fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        nothing_out(&command["root"], result).or_else(|| walls(&command["root"], question)).or_else(|| doubt(command, question)).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
+        nothing_out(&command["root"], result)
+            .or_else(|| off_center(&command["root"], question))
+            .or_else(|| walls(&command["root"], question)).or_else(|| doubt(command, question)).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -278,6 +280,19 @@ fn extent(n: &Value) -> Option<([f64; 3], [f64; 3])> {
     Some(([0, 1, 2].map(|i| n["translate"][i].as_f64().unwrap_or(0.0)), size))
 }
 
+/// A frame or a tube whose inside isn't in its middle.
+fn off_center(root: &Value, question: &str) -> Option<Doubt> {
+    let low = question.to_lowercase();
+    let said = |words: &[&str]| words.iter().any(|w| low.contains(w));
+    if !said(&["inside", "inner", "por dentro", "interior"]) || !said(&["outside", "outer", "por fuera", "exterior"]) {
+        return None;
+    }
+    let [piece, hole] = root["children"].as_array().filter(|_| root["op"] == "subtract")?.as_slice() else { return None };
+    let ((a, _), (b, _)) = (extent(piece)?, extent(hole)?);
+    let off = [0, 2].iter().any(|k| (a[*k] - b[*k]).abs() > 1e-6);
+    off.then(|| Doubt { key: "doubt_off_center", text: "The inside is not in the middle of the piece. Every shape is already centered in 0, so take the inside out with no translate.".to_string() })
+}
+
 /// Holes that miss their piece: four of them on a circle of 34 mm, with its diameter where the radius goes.
 fn nothing_out(root: &Value, result: &Value) -> Option<Doubt> {
     let first = root["children"].as_array().filter(|c| root["op"] == "subtract" && c.len() > 1)?.first()?;
@@ -302,7 +317,7 @@ fn walls(root: &Value, question: &str) -> Option<Doubt> {
         let before: Vec<&str> = low[..at].split_whitespace().collect();
         number(before[before.len().saturating_sub(2)..].to_vec())
     })?;
-    if wall <= 0.0 || 2.0 * wall >= long.min(deep).min(tall) || !["box", "caja"].iter().any(|w| low.contains(w)) {
+    if wall <= 0.0 || 2.0 * wall >= long.min(deep).min(tall) || !["box", "caja", "tray", "bandeja", "cajón", "cajon", "drawer"].iter().any(|w| low.contains(w)) {
         return None;
     }
     let open = ["abierta", "sin tapa", "open", "no lid", "without a lid"].iter().any(|w| low.contains(w));

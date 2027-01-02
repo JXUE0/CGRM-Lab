@@ -316,6 +316,12 @@ impl Coprocessor for CgrmSciModule {
             let text = format!("{name} = {g:.3} m/s^2 doesn't agree with the slope of this line and {law}. The formulas of the examples belong to other laws. Solve this law for g, with all its constants, and use that formula.");
             return Some(Doubt { key, text });
         }
+        // Osmium, the densest thing that there is, has 22 590.
+        let dense = result["value"].as_f64().filter(|v| result["unit"] == "kg/m^3" && *v > 23_000.0 && results.iter().any(|r| r["kind"] == "fit"));
+        if let Some(v) = dense {
+            let text = format!("A density of {v:.0} kg/m^3 is more than any material has. The law lacks a number, such as the 4/3*pi of a ball: write it again as a book has it.");
+            return Some(Doubt { key: "doubt_far_density", text });
+        }
         if let Some((name, g)) = far_from_the_earth(results, question) {
             let text = format!("{name} = {g:.3} m/s^2, and on the Earth it is near 9.8. A law with another constant gives that: write the law again as a book has it.");
             return Some(Doubt { key: "doubt_far_g", text });
