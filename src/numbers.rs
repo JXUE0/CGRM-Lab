@@ -117,8 +117,13 @@ impl Written {
         let converted = |u: &Unit| shows((known.value - u.offset) / u.scale);
         match (&self.unit, known.dims) {
             (None, _) => shows(known.value),
+            // A formula can give the percent or the degrees themselves, as in `100*0.357`. A small one may be a fraction or
+            // the radians, where the same digits would be another quantity.
+            (Some(u), None | Some(ZERO_DIMS)) if u.dims == ZERO_DIMS => {
+                let from = if u.scale == 0.01 { 1.0 } else { std::f64::consts::TAU };
+                converted(u) || (known.value.abs() > from && shows(known.value))
+            }
             (Some(u), Some(d)) if u.dims == d => converted(u),
-            (Some(u), None) if u.dims == ZERO_DIMS => converted(u),
             // The calculation was written without units, and the text adds them. A whole number may be a count, such
             // as the degrees of freedom of a fit, so it isn't converted.
             (Some(u), None | Some(ZERO_DIMS)) => {
@@ -597,6 +602,9 @@ mod tests {
         let results = [Known::engine(1.94, Some("m/s")), Known::engine(2.0, None), Known::engine(0.0024, None)];
         assert_eq!(compare("about 7.2 km/h", &results, &[]).unmatched, ["7.2 km/h"]);
         assert_eq!(compare("2.4 ms", &results, &[]).from_engine, 1);
+        // Nor are 1.05 radians 1.05 degrees, and a formula can give the degrees.
+        let turns = [Known::engine(1.05, Some("dimensionless")), Known::engine(36.9, Some("dimensionless"))];
+        assert_eq!(compare("1.05°, 60.2° and 36.9°", &turns, &[]).unmatched, ["1.05°"]);
     }
 
     #[test]
