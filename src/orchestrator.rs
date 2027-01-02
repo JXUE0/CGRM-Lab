@@ -1008,6 +1008,12 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
             command["in"] = json!(unit);
             (command, result) = run(&mut *turn, command);
         }
+        // The mean of a list in cm is in cm.
+        let listed = result["unit"].as_str().filter(|u| of_model && command["op"] == "eval" && command["in"].is_null() && !u.contains(['^', '*', '/'])).and_then(|u| data.iter().filter_map(|c| c.unit.as_ref()).find(|w| same_kind(w, u)).filter(|w| *w != u && *w != "degC").cloned());
+        if let Some(unit) = listed {
+            command["in"] = json!(unit);
+            (command, result) = run(&mut *turn, command);
+        }
         if result["ok"] == true {
             if command["op"] == "eval" {
                 turn.uses("sci");
@@ -2643,7 +2649,7 @@ mod tests {
         assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 46.93).abs() < 0.01, "{:?}", out.process_log);
         let rod = "I measured a rod seven times: 5.02, 4.97, 5.05, 5.01, 4.94, 5.03 and 4.99 cm. What are the mean and its standard error?";
         let (out, asked) = planned(rod, vec!["<cgrm>m = mean(data); error = sem(data)"]);
-        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 1.4214e-4).abs() < 1e-7 && asked.len() == 1, "{:?}", out.process_log);
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 1.4214e-2).abs() < 1e-5 && asked.len() == 1, "{:?}", out.process_log);
     }
 
     #[test]

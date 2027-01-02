@@ -352,7 +352,7 @@ fn missing_tone(result: &Value, question: &str) -> Option<Doubt> {
     let list = heard.iter().map(|h| format!("{h:.0}")).collect::<Vec<_>>().join(", ");
     Some(Doubt {
         key: "doubt_tones",
-        text: format!("I ask for {lost} Hz and the sound has {list} Hz. Write each frequency of my question as it is: \"tone\":[{{\"from_hz\":{lost}}},...] has one entry for each, all at once, and notes such as C4 have other frequencies."),
+        text: format!("I ask for {lost} Hz and the sound has {list} Hz. Write each frequency of my question as it is: \"tone\":[{{\"from_hz\":{lost}}},...] has one entry for each, all at once. With it go only \"duration_s\" and no \"pattern\", \"bpm\" or \"engine\", because notes such as C4 have other frequencies."),
     })
 }
 
