@@ -202,7 +202,7 @@ try {
   await until("the plot", "document.querySelector('.picture img')?.naturalWidth > 0");
   let text = await sheet();
   assert.match(text, /9\.7\d ± 0\.14\s*m\/s²/, "the engine's result");
-  assert.match(text, /The model only wrote the command/);
+  assert.match(text, /CGRM solved it with the law that the model wrote: T = .*With another law/);
   assert.equal(requests.length, 1);
   assert.ok(requests[0].length === 2 && requests[0][0].content.length < 2400, `the guide has ${requests[0][0].content.length} letters`);
   await look("2-formula");

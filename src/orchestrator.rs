@@ -734,6 +734,8 @@ struct Tried {
     /// What the model has to mend.
     error: Option<String>,
     doubt: Option<String>,
+    /// The law of the model. The result is exact for that law, and a wrong law gives a wrong result.
+    law: Option<String>,
 }
 
 /// The short way of measurements and plots: the formulas of the model, with the data that Lab read.
@@ -766,6 +768,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         let tried = calculate(&work, &mut turn, asks, data, (line.as_ref(), named), &comp.content, round, on_event);
         let doubt = tried.doubt.filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
         let Some(why) = tried.error.or(doubt.clone()) else {
+            turn.process_log.extend(tried.law.map(|law| format!("The law that the model wrote: {law}")));
             if !work.explain {
                 let status = turn.used_status();
                 return Ok(turn.finish(String::new(), status, question));
@@ -898,6 +901,7 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
             None => {}
         }
     }
+    tried.law = laws.last().map(|law| law.to_string());
     let found: Vec<String> = solved.iter().map(|c| left(c)).collect();
     let fitted = written.iter().rposition(|f| is_fit(f)).map_or(0, |i| i + 1);
     let mut add = |plan: &mut Vec<(Value, bool)>, f: &str| {
@@ -2060,6 +2064,7 @@ mod tests {
         let (out, _) = planned(fall, vec!["<cgrm>h = g*t**2/2"]);
         assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 9.9).abs() < 0.1 && out.figure.is_some(), "{:?}", out.process_log);
         let (out, _) = planned(fall, vec!["<cgrm>d = g*t**2/2"]);
+        assert!(out.process_log.contains(&"The law that the model wrote: d = g*t**2/2".to_string()), "{:?}", out.process_log);
         assert!(out.verified_math.is_some_and(|g| (g["value"].as_f64().unwrap() - 9.9).abs() < 0.1), "{:?}", out.process_log);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(g/L)", "<cgrm>T = 2*pi*sqrt(L/g)"]);
         assert!(asked[1].contains("is not a line of T**2 against L"));

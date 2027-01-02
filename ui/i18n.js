@@ -111,6 +111,7 @@ const WORDS = {
   valuesCount: ["{0} values", "{0} valores"],
   n_slope: ["the slope", "la pendiente"],
   n_intercept: ["the intercept", "la ordenada en el origen"],
+  ofLaw: ["CGRM solved it with the law that the model wrote: {0}. With another law, the result would be another.", "CGRM lo despejó de la ley que escribió el modelo: {0}. Con otra ley, el resultado sería otro."],
   byCommand: ["The result is CGRM's. The model only wrote the command.", "El resultado es de CGRM. El modelo solo escribió la orden."],
   noExplanation: ["The model wrote no explanation.", "El modelo no escribió ninguna explicación."],
   noAnswer: [
@@ -617,6 +618,7 @@ const STEPS = [
   [/^The model ran out of space while it was thinking.+$/, "El modelo se quedó sin espacio mientras pensaba, así que Lab le preguntó otra vez con sus notas"],
   [/^The model wrote no commands and no answer$|^Finished · Model returned empty.+$/, "El modelo no escribió órdenes ni respuesta"],
   [/^The model answered without writing commands$|^Finished · Direct response.+$/, "El modelo no escribió ninguna orden"],
+  [/^The law that the model wrote: (.+)$/, "La ley que escribió el modelo: {1}"],
   [/^The model wrote its commands without the <cgrm> tags$/, "El modelo escribió sus órdenes sin las marcas <cgrm>"],
   [/^The model needs no more commands$|^Model emitted .+$/, "El modelo no necesita más órdenes"],
   [/^The model writes the explanation$/, "El modelo escribe la explicación"],

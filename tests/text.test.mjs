@@ -142,6 +142,7 @@ test("the steps of a sheet are told in Spanish", () => {
   const steps = {
     "Backpacks for this question: sci, canvas": "Mochilas para esta pregunta: cálculo, gráficas y dibujos",
     "Round 1 of 3: the model writes its commands": "Ronda 1 de 3: el modelo escribe sus órdenes",
+    "The law that the model wrote: T = 2*pi*sqrt(L/g)": "La ley que escribió el modelo: T = 2*pi*sqrt(L/g)",
     "Finished · Direct response (no <cgrm> commands emitted).": "El modelo no escribió ninguna orden",
     'No command made the plot, with "op":"figure", so Lab asks the model for it': "Faltaba la gráfica, así que Lab se lo pidió al modelo",
     "No command made the 3D solid, so Lab asks the model for it": "Faltaba la pieza, así que Lab se lo pidió al modelo",
