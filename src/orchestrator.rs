@@ -806,11 +806,17 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         let comp = ask(&again, &conv, FORMULAS, Some("</cgrm>"), cancel, on_event)?;
         turn.add_completion(&comp);
         let tried = attempt(&mut turn, &comp.content, round, on_event);
+        let uneasy = tried.doubt.is_some() || tried.at_end.is_some();
         let doubt = tried.doubt.or(tried.at_end).filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
         let Some(why) = tried.error.or(doubt.clone()) else {
             let what = if asks == Asks::Data { "law" } else { "formula" };
             turn.process_log.extend(tried.law.map(|law| format!("The {what} that the model wrote: {law}")));
             turn.process_log.extend(tried.part);
+            if uneasy && !work.explain && formulas::asks_a_number(work.routed) {
+                // The plot is here, and the model insists on a formula that Lab doubts.
+                turn.process_log.push("The formula is in doubt, so the model answers alone too".into());
+                return answered_alone(&work, turn, on_event);
+            }
             return shown(&work, turn, on_event);
         };
         doubted = doubt.or(doubted);
@@ -831,12 +837,17 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         calculate(&work, &mut turn, data, (line.as_ref(), named), "", MAX_TOOL_ROUNDS + 1, on_event);
     }
     turn.process_log.push("No formula of the model worked, so it answers alone".into());
+    answered_alone(&work, turn, on_event)
+}
+
+/// The answer of the model alone, beside what CGRM has.
+fn answered_alone(work: &Work, mut turn: Turn, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<TurnOutcome, String> {
     on_event(ProgressEvent::Stage("writing"));
-    let mut msgs = history.to_vec();
-    msgs.push(said("user", prompt));
-    let alone = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+    let mut msgs = work.history.to_vec();
+    msgs.push(said("user", work.prompt));
+    let alone = ask(work.cfg, &msgs, ALONE, None, work.cancel, on_event)?;
     turn.add_completion(&alone);
-    Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), question))
+    Ok(turn.end_with(Answered::alone(&sanitize_visible_reply(&alone.content)), work.question))
 }
 
 /// Ends the short way: with what CGRM gives, and with words only for who asked for them.
@@ -1045,7 +1056,11 @@ fn calculate(work: &Work, turn: &mut Turn, data: &[Column], (line, named): (Opti
             break;
         }
     }
-    tried.doubt = registry.doubts(&commands, &results, question).into_iter().next().map(|(_, d)| d.text);
+    match registry.doubts(&commands, &results, question).into_iter().next() {
+        // A g of 38 is of another law, and no answer.
+        Some((_, d)) if d.key == "doubt_far_g" && tried.error.is_none() => tried.error = Some(d.text),
+        doubt => tried.doubt = doubt.map(|(_, d)| d.text),
+    }
     let kernel_ms = started.elapsed().as_secs_f64() * 1000.0;
     turn.kernel_ms += kernel_ms;
     turn.trace.push(TraceStep { round, raw_block: text.trim().to_string(), commands, results, kernel_ms });
@@ -2660,6 +2675,23 @@ mod tests {
         let power = "A 12 V battery has 2 ohm inside. Plot the power that it gives to a resistor, for resistors from 0.5 ohm to 10 ohm. Which resistor gets the most power?";
         let (out, asked) = planned(power, vec!["<cgrm>V = 12 V; curve(V**2/R, R, 0.5, 10); maximum()", "<cgrm>V = 12 V; r = 2 ohm; curve(V**2*R/(R + r)**2, R, 0.5, 10); maximum()"]);
         assert!((value(&out) - 2.0).abs() < 1e-3 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+    }
+
+    #[test]
+    fn a_doubt_that_stays_gets_the_answer_of_the_model_alone() {
+        let power = "A 12 V battery has 2 ohm inside. Plot the power that it gives to a resistor, for resistors from 0.5 ohm to 10 ohm. Which resistor gets the most power?";
+        let wrong = "<cgrm>V = 12 V; curve(V**2/R, R, 0.5, 10); maximum()";
+        let (out, asked) = planned(power, vec![wrong, wrong, "The one of 2 ohm."]);
+        assert_eq!((asked.len(), out.reply.as_str(), out.figure.is_some()), (3, "The one of 2 ohm.", true), "{:?}", out.process_log);
+        let jet = "Depth of water: d = 0.1, 0.2, 0.3, 0.4, 0.5 m. Speed of the jet: v = 1.38, 1.96, 2.41, 2.78, 3.11 m/s. Fit a line to v**2 against d. What value of g does it give?";
+        let wrong = "<cgrm>g = 2*v**2/d";
+        let (out, asked) = planned(jet, vec![wrong, wrong, wrong, "9.7 m/s2"]);
+        assert_eq!((asked.len(), out.reply.as_str()), (4, "9.7 m/s2"), "{:?}", out.process_log);
+        assert!(!crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("38.8"));
+        let disc = "Make in 3D a disc 50 mm across and 4 mm thick with four holes of 6 mm on a circle of 34 mm. What is its volume?";
+        let of = |r: f64, axis: &str| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"subtract","children":[{{"op":"cylinder","diameter":50,"height":4}},{{"op":"polar_array","count":4,"array_radius":{r},"axis":"{axis}","children":[{{"op":"cylinder","diameter":6,"height":20}}]}}]}}}}]</cgrm>"#);
+        let (out, asked) = planned(disc, vec![&of(34.0, "y"), &of(17.0, "y")]);
+        assert!(asked.len() == 2 && out.process_log.join(" ").contains("The holes take nothing out"), "{:?}", out.process_log);
     }
 
     #[test]

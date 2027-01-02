@@ -81,7 +81,7 @@ impl Backpack for SolidPack {
     }
 
     fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        walls(&command["root"], question).or_else(|| doubt(command, question)).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
+        nothing_out(&command["root"], result).or_else(|| walls(&command["root"], question)).or_else(|| doubt(command, question)).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -278,6 +278,19 @@ fn extent(n: &Value) -> Option<([f64; 3], [f64; 3])> {
     Some(([0, 1, 2].map(|i| n["translate"][i].as_f64().unwrap_or(0.0)), size))
 }
 
+/// Holes that miss their piece: four of them on a circle of 34 mm, with its diameter where the radius goes.
+fn nothing_out(root: &Value, result: &Value) -> Option<Doubt> {
+    let first = root["children"].as_array().filter(|c| root["op"] == "subtract" && c.len() > 1)?.first()?;
+    let (_, size) = extent(first)?;
+    let round = if first["op"] == "cylinder" { std::f64::consts::FRAC_PI_4 } else { 1.0 };
+    let whole = round * size.iter().product::<f64>() / 1000.0;
+    let left = result["volume"]["value"].as_f64().filter(|_| result["volume"]["unit"] == "cm^3")?;
+    ((left / whole - 1.0).abs() < 1e-3).then(|| Doubt {
+        key: "doubt_nothing_out",
+        text: format!("The holes take nothing out: the piece still has all of its {left:.3} cm^3. They are outside of it or lie along another axis. In a polar_array, array_radius is half of the diameter of the circle, and holes that go down have \"axis\":\"y\"."),
+    })
+}
+
 /// A hollow box whose walls don't measure what the question says. Lab works out the inner one.
 fn walls(root: &Value, question: &str) -> Option<Doubt> {
     let low = question.to_lowercase();
@@ -356,7 +369,9 @@ fn through(root: &Value, question: &str) -> Option<Doubt> {
         } else if y < at[1] - 1e-6 {
             places.push(format!("part {n} under part 1 has \"translate\":[{x},{down},{z}]"));
         } else {
-            places.push(format!("part {n} on part 1 has \"translate\":[{x},{up},{z}], and under it [{x},{down},{z}]"));
+            // Two places to choose from, and a small model put two legs under the table and two on it.
+            let (place, h) = if ["leg", "pata", "feet"].iter().any(|w| low.contains(w)) { ("under", down) } else { ("on", up) };
+            places.push(format!("part {n} {place} part 1 has \"translate\":[{x},{h},{z}]"));
         }
     }
     (!places.is_empty()).then(|| Doubt { key: "doubt_through", text: format!("The parts go through each other or stick out. I worked out their places: {}.", places.join("; ")) })
