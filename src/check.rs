@@ -167,7 +167,8 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let told = scan(end);
     let found = main.iter().find_map(|(v, unit)| {
         let known = Known::engine(*v, *unit);
-        let w = told.iter().find(|w| w.matches(&known))?;
+        // A 0 alone is where things start, and "0.00 mm²" is a result.
+        let w = told.iter().find(|w| w.is_rounded(&known) && (*v != 0.0 || w.is_worth_comparing()))?;
         Some((w, asked.iter().any(|q| q.same_kind(w) && q.matches(&known))))
     });
     // A small whole number, such as 13 days, isn't worth a mark in the text, and here it is the answer.
@@ -183,7 +184,7 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     // "35.7 % is left, so 64.3 % is lost", when CGRM only got the 35.7: a step is checked, and the end isn't.
     if found.is_none() && same.is_empty() && !main.is_empty() {
         let steps = scan(answer);
-        let step = |(v, unit): &(f64, Option<&str>)| steps.iter().find(|w| w.is_worth_comparing() && w.matches(&Known::engine(*v, *unit))).map(|w| w.digits.clone());
+        let step = |(v, unit): &(f64, Option<&str>)| steps.iter().find(|w| w.is_worth_comparing() && *v != 0.0 && w.is_rounded(&Known::engine(*v, *unit))).map(|w| w.digits.clone());
         let same: Vec<String> = main.iter().filter_map(step).collect();
         if !same.is_empty() {
             return Agreed { state: Agreement::Part, same, own };
@@ -264,7 +265,12 @@ fn same_verdict(answer: &str, end: &str, command: &Value, result: &Value) -> Opt
             let mut names: Vec<&str> = edges.iter().flat_map(|e| e.as_array().into_iter().flatten().take(2)).filter_map(Value::as_str).collect();
             names.sort_unstable();
             names.dedup();
-            let told = in_order(answer, &names, path.len())?;
+            // A short text can tell only how long it is.
+            let Some(told) = in_order(answer, &names, path.len()) else {
+                let length = result["length"].as_f64().or_else(|| result["length"].as_str()?.parse().ok())?;
+                let told = scan(end);
+                return (!told.is_empty()).then(|| told.iter().any(|w| w.is_rounded(&Known::engine(length, None))));
+            };
             Some(told.windows(path.len()).any(|w| w == path))
         }
         "one_solution" => {
@@ -369,6 +375,8 @@ mod tests {
         let piece = json!({"ok": true, "kind": "solid", "volume": {"value": 106.8, "unit": "cm^3"}});
         let cube = |answer: &str| agree(answer, &[json!({"op": "solid"})], &[piece.clone()], "How much?", false).state;
         assert_eq!((cube("It takes **106.776 cm³**."), cube("It takes **107.6 cm³**.")), (Agreement::Checked, Agreement::Differs));
+        // Cut and not rounded.
+        assert_eq!(standing("Which x? Three decimals.", "x = **1.952**", "solve(exp(x) + x - 9, x)", json!({"ok": true, "value": 1.95265})), Agreement::Differs);
         // Small whole numbers, which have no mark of their own in the text.
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 13.0})), Agreement::Checked);
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 15.0})), Agreement::Differs);
@@ -410,6 +418,7 @@ mod tests {
         assert_eq!(order("Leo is the first."), Agreement::Unchecked);
         let route = |answer: &str| logic(answer, json!({"op": "route", "edges": [["A", "B", 4], ["B", "D", 9], ["A", "D", 20]]}), json!({"ok": true, "kind": "logic", "verdict": "shortest_path", "path": ["A", "B", "D"], "length": "13"}));
         assert_eq!(route("Go A, B, D: 13 km."), Agreement::Checked);
+        assert_eq!((route("The shortest way is 13 km."), route("It is 15 km long.")), (Agreement::Checked, Agreement::Differs));
         assert_eq!(route("Go straight from A to D, and then from D to A."), Agreement::Differs);
     }
 

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 use crate::backpack::Doubt;
 use crate::coprocessor::{Coprocessor, TurnContext};
+use crate::numbers::{is_in, scan};
 
 /// Mistakes that small models make when they write commands.
 const RULES: &str = "\
@@ -182,6 +183,17 @@ fn about_sound(question: &str) -> bool {
     SOUND.iter().any(|w| low.contains(w)) && !LIGHT.iter().any(|w| low.contains(w))
 }
 
+/// Whether a list of data was written by the model. Asked for a curve, Coder 7B made up 13 points and fitted a line to
+/// them. An even list, such as 0, 1, 2, 3, is only where to look.
+fn made_up(command: &Value, question: &str) -> bool {
+    let Some(values) = command["o"].as_array().filter(|o| o.len() > 2) else { return false };
+    let values: Vec<f64> = values.iter().filter_map(Value::as_f64).collect();
+    let even = values.windows(3).all(|w| (w[2] - 2.0 * w[1] + w[0]).abs() <= 1e-6 * (w[2] - w[0]).abs());
+    let known = scan(question);
+    let new = values.iter().filter(|v| !is_in(&known, **v, command["unit"].as_str())).count();
+    !even && new * 2 > values.len()
+}
+
 /// What to say of a formula with a conversion factor that the question doesn't have.
 pub fn by_hand(code: &str, question: &str) -> Option<String> {
     const FACTORS: &[&str] = &["1000", "3600", "60", "1000.0", "3600.0", "60.0", "1e3", "1e6", "1000000", "0.001"];
@@ -274,6 +286,11 @@ impl Coprocessor for CgrmSciModule {
     /// "distance/time*1000/3600", when the engine has converted the units already, or a g that isn't an acceleration.
     fn doubt(&self, command: &Value, results: &[Value], question: &str) -> Option<Doubt> {
         let result = results.last()?;
+        if command["op"] == "assert" && made_up(command, question) {
+            let name = command["s"].as_str().unwrap_or("this list");
+            let text = format!("The values of {name} are not in my question. Don't make up data, and don't work it out by yourself: CGRM calculates a list from another with a formula in eval. A curve needs no data, only a figure with curve(formula, x, from, to).");
+            return Some(Doubt { key: "doubt_data", text });
+        }
         if let Some(unit) = upside_down(command, result, question) {
             let text = format!("g is an acceleration, in m/s^2, and this formula gives {unit}, so it is not right. The slope of fit_line(x, y) is y over x: write the law as y = (...)*x with that y and that x, solve what multiplies x for g, and use that formula.");
             return Some(Doubt { key: "doubt_gravity", text });
@@ -430,6 +447,17 @@ mod tests {
         assert_eq!(doubt("h = 4*f_slope", "s^2/m", asked), None);
         assert_eq!(doubt("g_0_calc = 4*pi**2*f_slope", "s^2/m", asked), Some("doubt_gravity"));
         assert_eq!(doubt("g_err = 2*f_slope", "s^2/m", asked), None);
+    }
+
+    #[test]
+    fn data_that_the_question_does_not_have_is_doubted() {
+        let doubt = |o: Value, question: &str| CgrmSciModule.doubt(&json!({"op": "assert", "s": "y", "o": o}), &[json!({"ok": true})], question).map(|d| d.key);
+        let curve = "Plot y = x*exp(-x/2) for x from 0 to 12.";
+        assert_eq!(doubt(json!([0, 0.5, 1.8, 3.7, 6.1]), curve), Some("doubt_data"));
+        assert_eq!(doubt(json!([0, 1, 2, 3, 4, 5]), curve), None);
+        assert_eq!(doubt(json!([2.1, 3.9, 6.2, 7.8]), "y = 2.1, 3.9, 6.2, 7.8 m"), None);
+        assert_eq!(doubt(json!([0.021, 0.039, 0.062, 0.078]), "y = 2.1, 3.9, 6.2, 7.8 cm"), Some("doubt_data"), "converted by hand, with no unit");
+        assert_eq!(doubt(json!(3.5), curve), None);
     }
 
     #[test]

@@ -211,7 +211,10 @@ const madeByPack = (view) => ["solid", "audio", "picture"].includes(view?.pack);
 function standing(sheet, turn, top) {
   const a = sheet.agreement;
   if (!a || sheet.edited || sheet.invented) return top ? [top] : [];
-  const gives = top?.querySelector("strong")?.textContent;
+  // The verdict of a route says little without its stops.
+  const told = sheet.views.findLast((v) => v && v.values.some((x) => ["path", "length", "solution"].includes(x.label)))?.values
+    .filter((x) => ["path", "length", "solution"].includes(x.label)).map((x) => x.items.map(([k, v]) => (x.label === "solution" ? `${k} ${v}` : v)).join(", ")).join("; ");
+  const gives = [top?.querySelector("strong")?.textContent, told].filter(Boolean).join(": ");
   const made = sheet.views.some(madeByPack);
   // A piece or a sound is a result of its own, whatever the numbers of the text.
   const piece = made ? [top] : [];

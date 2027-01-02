@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -337,6 +338,41 @@ pub fn chat_completion_stream_ex<F: FnMut(&str, bool)>(
     cancel: &Arc<AtomicBool>,
     mut on_delta: F,
 ) -> Result<CompletionResult, String> {
+    enum Part {
+        Delta(String, bool),
+        Done(Result<CompletionResult, String>),
+    }
+    // A model can take a minute to read a question before its first word. The one who waits for it is another thread, so
+    // that a stop is a stop at once. That thread hangs up with the next word, and the model stops too.
+    let (tx, rx) = mpsc::channel();
+    let (cfg, messages, stop, flag) = (cfg.clone(), messages.to_vec(), content_stop.map(str::to_string), Arc::clone(cancel));
+    thread::spawn(move || {
+        let done = stream_here(&cfg, &messages, limits, stop.as_deref(), &flag, |text, thinks| {
+            let _ = tx.send(Part::Delta(text.to_string(), thinks));
+        });
+        let _ = tx.send(Part::Done(done));
+    });
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(Part::Delta(text, thinks)) => on_delta(&text, thinks),
+            Ok(Part::Done(done)) => return done,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err("The answer of the model was lost.".into()),
+        }
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled by user.".into());
+        }
+    }
+}
+
+fn stream_here<F: FnMut(&str, bool)>(
+    cfg: &EndpointConfig,
+    messages: &[ChatMsg],
+    limits: Limits,
+    content_stop: Option<&str>,
+    cancel: &Arc<AtomicBool>,
+    mut on_delta: F,
+) -> Result<CompletionResult, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled by user.".into());
     }
@@ -593,7 +629,6 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::thread;
 
     #[test]
     fn an_address_works_as_people_write_it() {
@@ -819,6 +854,25 @@ mod tests {
         );
         assert!(res.is_err());
         assert!(res.unwrap_err().to_ascii_lowercase().contains("cancel"));
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_model_that_says_nothing() {
+        let base = spawn_mock_server(|_| {
+            thread::sleep(Duration::from_secs(20));
+            String::new()
+        });
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let later = Arc::clone(&cancel);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            later.store(true, Ordering::Relaxed);
+        });
+        let t0 = Instant::now();
+        let limits = Limits { max_tokens: 100, max_visible: 1000, no_thinking: false };
+        let said = chat_completion_stream_ex(&cfg, &[ChatMsg { role: "user".into(), content: "hi".into() }], limits, None, &cancel, |_, _| {});
+        assert!(said.unwrap_err().contains("Cancelled") && t0.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

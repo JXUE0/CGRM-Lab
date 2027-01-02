@@ -103,7 +103,17 @@ impl Written {
     }
 
     pub fn matches(&self, known: &Known) -> bool {
-        let shows = |value: f64| self.shows(value) || self.readings.iter().any(|(shown, _)| known.loose > 0.0 && (shown - value.abs()).abs() <= known.loose * value.abs());
+        self.fits(known, |value| self.shows(value))
+    }
+
+    /// Like `matches`, with the last digit rounded as it should: 1.9526 is 1.953 and not 1.952.
+    pub fn is_rounded(&self, known: &Known) -> bool {
+        let close = |value: f64| self.readings.iter().any(|&(shown, step)| (value.abs() - shown).abs() <= step / 2.0 + EPS * value.abs().max(shown));
+        self.fits(known, |value| self.shows(value) && close(value))
+    }
+
+    fn fits(&self, known: &Known, exact: impl Fn(f64) -> bool) -> bool {
+        let shows = |value: f64| exact(value) || self.readings.iter().any(|(shown, _)| known.loose > 0.0 && (shown - value.abs()).abs() <= known.loose * value.abs());
         let converted = |u: &Unit| shows((known.value - u.offset) / u.scale);
         match (&self.unit, known.dims) {
             (None, _) => shows(known.value),

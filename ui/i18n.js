@@ -309,6 +309,7 @@ const WORDS = {
   doubts: ["This may not be your question", "Puede que esto no sea tu pregunta"],
   doubt_hollow: ["You ask about something hollow, and the model took nothing out of the piece.", "Preguntas por algo hueco, y el modelo no quitó nada de la pieza."],
   doubt_material: ["The model used a material that your question doesn't say.", "El modelo usó un material que tu pregunta no dice."],
+  doubt_data: ["The model gave CGRM a list of data that isn't in your question.", "El modelo le dio a CGRM una lista de datos que no está en tu pregunta."],
   doubt_closed: ["You ask for something closed, and the inside of this piece comes out on one side.", "Pides algo cerrado, y el hueco de esta pieza se sale por un lado."],
   doubt_halfway: ["A hole stops inside the piece and doesn't go through.", "Un agujero se queda dentro de la pieza y no la atraviesa."],
   doubt_names: ["A rule uses something that no fact gives, so nothing can follow from it.", "Una regla usa algo que ningún hecho da, así que de ella no puede salir nada."],
