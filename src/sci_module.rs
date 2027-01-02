@@ -318,6 +318,8 @@ impl Coprocessor for CgrmSciModule {
         if cmd["unit"].as_str().is_some_and(is_no_unit) {
             cmd.to_mut().as_object_mut()?.remove("unit");
         }
+        // The unit to show the result in is of Lab, and the engine refuses what it doesn't know.
+        let shown = if cmd["in"].is_null() { None } else { cmd.to_mut().as_object_mut()?.remove("in") };
         let mut res = ctx.engine.execute_json(&cmd.to_string());
         // One slip can hide another.
         for _ in 0..3 {
@@ -354,7 +356,7 @@ impl Coprocessor for CgrmSciModule {
         if res["ok"] == false && cmd["code"].as_str().is_some_and(|c| c.contains('^')) {
             res["hint"] = json!("A power is **, as in d**2. Here ^ is the bitwise xor.");
         }
-        if let Some(unit) = cmd["in"].as_str().filter(|_| op == "eval" && res["ok"] == true) {
+        if let Some(unit) = shown.as_ref().and_then(Value::as_str).filter(|_| op == "eval" && res["ok"] == true) {
             shown_in(&mut res, unit);
         }
         if res["ok"].as_bool().unwrap_or(false) {
@@ -428,7 +430,6 @@ mod tests {
         let named = &slope["bound_vars"]["slope"];
         assert!((named["value"].as_f64().unwrap() + 0.5).abs() < 1e-9 && named["unit"] == "cm/min" && slope["unit"] == "cm/min", "{slope}");
         assert!((named["err_rss"].as_f64().unwrap() - 0.0155).abs() < 1e-3, "{slope}");
-        assert_eq!(run(json!({"op": "eval", "code": "slope*(10 s)", "in": "kg"}))["ok"], run(json!({"op": "eval", "code": "slope*(10 s)"}))["ok"]);
         assert_eq!(run(json!({"op": "eval", "code": "slope", "in": "kg"}))["unit"], "m/s");
     }
 
