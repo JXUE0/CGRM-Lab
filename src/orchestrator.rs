@@ -2488,7 +2488,7 @@ mod tests {
         let lens = "I put a candle at p = 20, 25, 30, 40 cm from a lens, and its picture was sharp at q = 60.5, 37.3, 30.2, 23.9 cm. Fit a line to 1/q against 1/p and get the focal length.";
         let (out, _) = planned(lens, vec!["<cgrm>1/f = 1/p + 1/q"]);
         let f = out.verified_math.as_ref().unwrap();
-        assert!((f["value"].as_f64().unwrap() - 0.15).abs() < 2e-3 && f["unit"] == "m" && out.figure.is_some(), "{f} {:?}", out.process_log);
+        assert!((f["value"].as_f64().unwrap() - 15.0).abs() < 0.2 && f["unit"] == "cm" && out.figure.is_some(), "{f} {:?}", out.process_log);
         // No line is named, so the law says which one.
         let fall = "h = 0.5, 1, 1.5, 2, 2.5 m; t = 0.32, 0.45, 0.55, 0.64, 0.71 s, each ± 0.01 s. Plot these falls and find g.";
         let (out, _) = planned(fall, vec!["<cgrm>h = g*t**2/2"]);
@@ -2606,7 +2606,7 @@ mod tests {
         }
         let times = "Mi tiempo de reacción en seis intentos: 312, 298, 305, 321, 309 y 301 ms. Calcula la media y la desviación estándar de la muestra.";
         let (out, _) = planned(times, vec!["<cgrm>media = mean(intentos); s = pstdev(intentos)"]);
-        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 0.0082865).abs() < 1e-6);
+        assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 8.2865).abs() < 1e-3);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>g = f_slope", "<cgrm>T = 2*pi*sqrt(L/g)"]);
         assert!(asked[1].contains("I need the law itself"));
     }
