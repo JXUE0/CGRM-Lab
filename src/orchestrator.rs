@@ -662,11 +662,11 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     msgs.push(said("user", format!("{prompt}{}", leave_the_making(&makes))));
     let alone = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
     turn.add_completion(&alone);
-    turn.process_log.push("The model answered alone first".into());
     let answer = sanitize_visible_reply(&alone.content);
     if answer.is_empty() {
         return run_commands(work, active_ids, None, turn, &mut on_event);
     }
+    turn.process_log.push("The model answered alone first".into());
     on_event(ProgressEvent::Stage("comparing"));
     let kept = turn.so_far();
     // The answer is already on the screen: whatever stops the check, it stays, and the sheet says that nobody checked it.

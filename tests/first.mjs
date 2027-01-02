@@ -203,7 +203,7 @@ try {
   const rain = "Si llueve, la calle se moja. La calle está mojada. ¿Se deduce que llovió?";
   await speak("es");
   const sheets = "document.querySelectorAll('#sheets .open').length";
-  for (const [times, done] of [[2, "document.querySelector('#main .note')?.innerText.includes('gastó todo su espacio en pensar')"], [1, "document.querySelector('#main .result')?.innerText.includes('No se deduce')"]]) {
+  for (const [times, done] of [[4, "document.querySelector('#main .note')?.innerText.includes('gastó todo su espacio en pensar')"], [1, "document.querySelector('#main .result')?.innerText.includes('No se deduce')"]]) {
     thinks = times;
     room.length = 0;
     const before = await evaluate(sheets);
@@ -212,7 +212,7 @@ try {
     await type("#question", rain);
     await click("#ask", "Preguntar");
     await until("the end of the thinking", `${done} && !document.querySelector('#live') && ${sheets} > ${before}`);
-    assert.ok(room[0] > 4096 && room.length === times + (times === 2 ? 0 : 2), `${room}`);
+    assert.ok(room.every((n) => n >= 1500) && room.length === (times === 4 ? 4 : 3), `${room}`);
     await evaluate("document.querySelectorAll('#main details').forEach((d) => (d.open = true))");
     const steps = await evaluate("[...document.querySelectorAll('.log li')].map((l) => l.innerText)");
     assert.ok(steps.length >= 3 && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
@@ -226,7 +226,7 @@ try {
       assert.match(await copied("Copiar las órdenes"), /^\{.*"op":"entails".*\}\n/);
       assert.match(whole, /No se deduce[^]*another reason/);
     }
-    await look(times === 2 ? "27-only-thought" : "28-second-chance");
+    await look(times === 4 ? "27-only-thought" : "28-second-chance");
   }
   await speak("en");
 
