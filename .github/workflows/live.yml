@@ -1,4 +1,4 @@
-# Temporary: the last exam, tests/fresh3.json, asked once to the finished version and to each model alone.
+# Temporary: the usual questions, to see that the finished version keeps what it did.
 name: Real models
 
 on:
@@ -18,26 +18,18 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B alone part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "0", parts: "4" }
-          - { name: Qwen3.5 4B alone part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "1", parts: "4" }
-          - { name: Qwen3.5 4B alone part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "2", parts: "4" }
-          - { name: Qwen3.5 4B alone part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "3", parts: "4" }
-          - { name: Qwen3.5 4B lab part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "6" }
-          - { name: Qwen3.5 4B lab part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "1", parts: "6" }
-          - { name: Qwen3.5 4B lab part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "2", parts: "6" }
-          - { name: Qwen3.5 4B lab part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "3", parts: "6" }
-          - { name: Qwen3.5 4B lab part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "4", parts: "6" }
-          - { name: Qwen3.5 4B lab part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "5", parts: "6" }
-          - { name: Coder alone part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "0", parts: "4" }
-          - { name: Coder alone part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "1", parts: "4" }
-          - { name: Coder alone part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "2", parts: "4" }
-          - { name: Coder alone part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "3", parts: "4" }
-          - { name: Coder lab part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "6" }
-          - { name: Coder lab part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "1", parts: "6" }
-          - { name: Coder lab part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "2", parts: "6" }
-          - { name: Coder lab part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "3", parts: "6" }
-          - { name: Coder lab part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "4", parts: "6" }
-          - { name: Coder lab part 5, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "5", parts: "6" }
+          - { name: Qwen3.5 4B usual part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "0", parts: "12" }
+          - { name: Qwen3.5 4B usual part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "1", parts: "12" }
+          - { name: Qwen3.5 4B usual part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "2", parts: "12" }
+          - { name: Qwen3.5 4B usual part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "3", parts: "12" }
+          - { name: Qwen3.5 4B usual part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "4", parts: "12" }
+          - { name: Qwen3.5 4B usual part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "5", parts: "12" }
+          - { name: Qwen3.5 4B usual part 6, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "6", parts: "12" }
+          - { name: Qwen3.5 4B usual part 7, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "7", parts: "12" }
+          - { name: Qwen3.5 4B usual part 8, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "8", parts: "12" }
+          - { name: Qwen3.5 4B usual part 9, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "9", parts: "12" }
+          - { name: Qwen3.5 4B usual part 10, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "10", parts: "12" }
+          - { name: Qwen3.5 4B usual part 11, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: live, packs: "on", part: "11", parts: "12" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
