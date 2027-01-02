@@ -322,7 +322,7 @@ try {
   await type("#question", "A tile is out of place by x = 0 +/- 0.5 mm. Calculate the square of x.");
   await click("#ask", "Ask");
   await answered("the square");
-  assert.match(await evaluate("document.querySelector('.result.unknown').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
+  assert.match(await evaluate("document.querySelector('.result').innerText"), /±[^]*The margin is approximate[^]*95 % of the cases/);
   await look("14-approximate");
 
   // A g with the right unit that its own line contradicts

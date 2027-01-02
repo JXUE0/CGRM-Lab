@@ -14,13 +14,15 @@ const EPS: f64 = 1e-9;
 pub struct Known {
     pub value: f64,
     pub dims: Option<Dims>,
+    /// How far from `value` the true one can be, as a part of it. The backpacks that measure round what they give.
+    pub loose: f64,
 }
 
 impl Known {
     /// A value of an engine. CGRM writes SI units, and the backpacks the ones of their trade, such as mm and g.
     pub fn engine(value: f64, unit: Option<&str>) -> Self {
         let spec = unit.and_then(|u| parse_unit(u).ok());
-        Self { value: value * spec.as_ref().map_or(1.0, |s| s.scale), dims: spec.map(|s| s.dims) }
+        Self { value: value * spec.as_ref().map_or(1.0, |s| s.scale), dims: spec.map(|s| s.dims), loose: 0.0 }
     }
 }
 
@@ -77,7 +79,7 @@ pub struct Written {
 
 impl Written {
     /// Small whole numbers count steps, exponents and factors, so only the rest is compared.
-    fn is_worth_comparing(&self) -> bool {
+    pub fn is_worth_comparing(&self) -> bool {
         let year = self.unit.is_none() && !self.precise && (1500.0..2100.0).contains(&self.readings[0].0);
         !year && (self.precise || self.long || self.unit.is_some())
     }
@@ -101,15 +103,16 @@ impl Written {
     }
 
     pub fn matches(&self, known: &Known) -> bool {
-        let converted = |u: &Unit| self.shows((known.value - u.offset) / u.scale);
+        let shows = |value: f64| self.shows(value) || self.readings.iter().any(|(shown, _)| known.loose > 0.0 && (shown - value.abs()).abs() <= known.loose * value.abs());
+        let converted = |u: &Unit| shows((known.value - u.offset) / u.scale);
         match (&self.unit, known.dims) {
-            (None, _) => self.shows(known.value),
+            (None, _) => shows(known.value),
             (Some(u), Some(d)) if u.dims == d => converted(u),
             (Some(u), None) if u.dims == ZERO_DIMS => converted(u),
             // The calculation was written without units, and the text adds them. A whole number may be a count, such
             // as the degrees of freedom of a fit, so it isn't converted.
             (Some(u), None | Some(ZERO_DIMS)) => {
-                self.shows(known.value) || (known.value.fract() != 0.0 && converted(u))
+                shows(known.value) || (known.value.fract() != 0.0 && converted(u))
             }
             _ => false,
         }
@@ -159,13 +162,13 @@ pub fn compare(text: &str, results: &[Known], question: &[Written]) -> NumberChe
     let constants: Vec<Known> = CODATA_NAMES
         .iter()
         .filter_map(|name| lookup_codata(name))
-        .map(|c| Known { value: c.value, dims: Some(c.dims) })
+        .map(|c| Known { value: c.value, dims: Some(c.dims), loose: 0.0 })
         .collect();
     let mut check = NumberCheck::default();
     for number in &scan(text) {
         let copied = || {
             question.iter().flat_map(Written::si).any(|(value, dims)| match dims {
-                Some(_) => number.matches(&Known { value, dims }),
+                Some(_) => number.matches(&Known { value, dims, loose: 0.0 }),
                 None => number.shows(value),
             })
         };

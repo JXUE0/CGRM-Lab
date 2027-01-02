@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use crate::backpack::Doubt;
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
-use crate::check::{agree, check_reply, claims_cgrm, describe, Agreement};
+use crate::check::{agree, check_reply, claims_cgrm, describe, takes_it, Agreement};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
@@ -1094,7 +1094,7 @@ fn settle(work: &Work, answer: &str, mut turn: Turn, on_event: &mut dyn FnMut(Pr
                 turn.add_completion(&comp);
                 let text = sanitize_visible_reply(&comp.content);
                 if !text.is_empty() {
-                    answered.corrected = matches!(agree(&text, &commands, &results, work.question, false).state, Agreement::Checked | Agreement::Part);
+                    answered.corrected = takes_it(&text, &agreed, &commands, &results, work.question);
                     answered.revision = Some(text);
                 }
             }

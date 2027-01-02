@@ -29,9 +29,18 @@ fn collect(result: &Value, unit: Option<&str>, out: &mut Vec<Known>) {
 
 /// Every number that the engine gave back in a turn.
 pub fn engine_numbers(trace: &[TraceStep]) -> Vec<Known> {
+    numbers_of(trace.iter().flat_map(|step| &step.results).filter(|r| r["ok"] == true))
+}
+
+fn numbers_of<'a>(results: impl Iterator<Item = &'a Value>) -> Vec<Known> {
     let mut out = Vec::new();
-    for result in trace.iter().flat_map(|step| &step.results).filter(|r| r["ok"] == true) {
+    for result in results {
+        let from = out.len();
         collect(result, None, &mut out);
+        // A piece and a sound are measured, and told with four digits: 106.776 cm3 is their 106.8.
+        if result["kind"] == "solid" || result["kind"] == "audio" {
+            out[from..].iter_mut().for_each(|k| k.loose = 1e-3);
+        }
     }
     out
 }
@@ -149,8 +158,7 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
         c["o"].as_f64() == Some(v) || (c["op"] == "eval" && c["code"].as_str().is_some_and(in_code))
     };
     let given = |v: f64| commands.iter().any(|c| typed(c, v) && !is_in(&asked, v, c["unit"].as_str()));
-    let mut known = Vec::new();
-    ran.iter().for_each(|(_, r)| collect(r, None, &mut known));
+    let mut known = numbers_of(ran.iter().map(|(_, r)| *r));
     known.retain(|k| !given(k.value));
     let check = compare(end, &known, &asked);
     let mut same: Vec<String> = check.marks.iter().filter(|(_, s)| *s == Source::Engine).map(|(text, _)| text.clone()).collect();
@@ -172,6 +180,15 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let strong: String = end.split("**").skip(1).step_by(2).collect::<Vec<_>>().join("; ");
     let answers = |text: &String| !found.is_some_and(|(w, _)| strong.contains(&w.digits)) || strong.contains(text.split(' ').next().unwrap_or(text));
     let clean = !own.iter().any(answers);
+    // "35.7 % is left, so 64.3 % is lost", when CGRM only got the 35.7: a step is checked, and the end isn't.
+    if found.is_none() && same.is_empty() && !main.is_empty() {
+        let steps = scan(answer);
+        let step = |(v, unit): &(f64, Option<&str>)| steps.iter().find(|w| w.is_worth_comparing() && w.matches(&Known::engine(*v, *unit))).map(|w| w.digits.clone());
+        let same: Vec<String> = main.iter().filter_map(step).collect();
+        if !same.is_empty() {
+            return Agreed { state: Agreement::Part, same, own };
+        }
+    }
     let state = match (found, main.is_empty(), same.is_empty(), clean) {
         // The question has that number too, so finding it in the answer says little.
         (Some((_, true)), ..) => Agreement::Part,
@@ -200,18 +217,40 @@ fn code_is(code: &str, v: f64) -> bool {
     code.rsplit('=').next().and_then(|c| c.trim().parse::<f64>().ok()) == Some(v)
 }
 
-/// The paragraph that closes an answer: the last one with a number, without the notes that small models add.
+/// What closes an answer: from the last title that says so, or its last paragraph with a number, without the notes that
+/// small models add.
 fn conclusion(answer: &str) -> &str {
     const NOTES: &[&str] = &["note", "nota", "warning", "advertencia", "aviso", "assum", "check", "verifica", "comprob"];
+    const ENDS: &[&str] = &[
+        "conclusion", "conclusión", "final answer", "respuesta final", "resultado final", "resultados finales", "final result", "**answer", "**respuesta", "**resultado", "**result", "in summary", "en resumen",
+    ];
     let is_note = |p: &str| {
         let start = p.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
         NOTES.iter().any(|n| start.starts_with(n))
     };
-    let paragraphs: Vec<&str> = answer.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
-    let numbers = |p: &&&str| !scan(p).is_empty() && !is_note(p);
+    let numbers = |p: &str| !scan(p).is_empty() && !is_note(p);
+    let paragraphs: Vec<&str> = answer.split("\n\n").filter(|p| !p.trim().is_empty()).collect();
+    let titled = paragraphs.iter().rev().take(6).find(|p| {
+        let low = p.to_lowercase();
+        ENDS.iter().any(|e| low.contains(e))
+    });
+    // Both point into the same text.
+    if let Some(end) = titled.map(|p| &answer[p.as_ptr() as usize - answer.as_ptr() as usize..]).filter(|end| numbers(end)) {
+        return end;
+    }
     // "**54.45 cm³**" near the end is the answer, also with an explanation after it.
-    let bold = |p: &&&str| p.split("**").skip(1).step_by(2).any(|b| b.chars().any(|c| c.is_ascii_digit())) || p.contains("\\boxed");
-    paragraphs.iter().rev().filter(numbers).take(3).find(bold).or_else(|| paragraphs.iter().rev().find(numbers)).or(paragraphs.last()).copied().unwrap_or_default()
+    let bold = |p: &str| p.split("**").skip(1).step_by(2).any(|b| b.chars().any(|c| c.is_ascii_digit())) || p.contains("\\boxed");
+    let mut last = paragraphs.iter().rev().copied().filter(|p| numbers(p)).take(2);
+    last.clone().find(|p| bold(p)).or_else(|| last.next()).or(paragraphs.last().copied()).unwrap_or_default()
+}
+
+/// Whether the second look of a model takes the result of CGRM: its first sentence with a number has it, and not the one
+/// of the answer of before, because then it only tells what CGRM got.
+pub fn takes_it(second: &str, before: &Agreed, commands: &[Value], results: &[Value], question: &str) -> bool {
+    let sentences: Vec<&str> = second.split(['\n']).flat_map(|l| l.split(". ")).filter(|s| !s.trim().is_empty()).collect();
+    let Some(head) = sentences.iter().find(|s| !scan(s).is_empty()).or(sentences.first()) else { return false };
+    let has = |n: &String| n.split(' ').next().is_some_and(|digits| head.contains(digits));
+    matches!(agree(head, commands, results, question, false).state, Agreement::Checked | Agreement::Part) && !before.own.iter().any(has)
 }
 
 /// Whether the text says the verdict of a logic command, or nothing when it can't be told.
@@ -321,13 +360,27 @@ mod tests {
         assert_eq!(of("The volume is **54.45 cm³**, 2.5 % more than a guess."), Agreement::Checked);
         assert_eq!(of("The volume is **54.45 cm³** and it weighs **147.3 g**."), Agreement::Part);
         // The right number in the middle doesn't save a wrong end.
-        assert_eq!(of("It looks like 54.45 cm³.\n\nBut with the holes it is **48.2 cm³**."), Agreement::Differs);
+        assert_eq!(of("It looks like 54.45 cm³.\n\nBut with the holes it is **48.2 cm³**."), Agreement::Part);
         // The model copies its answer into the command, or gives back a value of the question.
         assert_eq!(standing(asked, "It is **61.2 cm³**.", "61.2", json!({"ok": true, "value": 61.2})), Agreement::Unchecked);
         assert_eq!(standing(asked, "There are 6.", "x/2", json!({"ok": true, "value": 6.0})), Agreement::Part);
+        // A list after a title, and the digits of a piece.
+        assert_eq!(of("In order: **12.5, 6**.\n\n### Final results\n\n* Volume: 54.45 cm³"), Agreement::Checked);
+        let piece = json!({"ok": true, "kind": "solid", "volume": {"value": 106.8, "unit": "cm^3"}});
+        let cube = |answer: &str| agree(answer, &[json!({"op": "solid"})], &[piece.clone()], "How much?", false).state;
+        assert_eq!((cube("It takes **106.776 cm³**."), cube("It takes **107.6 cm³**.")), (Agreement::Checked, Agreement::Differs));
         // Small whole numbers, which have no mark of their own in the text.
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 13.0})), Agreement::Checked);
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 15.0})), Agreement::Differs);
+    }
+
+    #[test]
+    fn a_second_look_that_tells_what_cgrm_got_does_not_take_it() {
+        let (c, r) = ([json!({"op": "eval", "code": "a*b"})], [json!({"ok": true, "value": 19.6875})]);
+        let before = agree("It is **8.93 kg**.", &c, &r, "How much?", false);
+        assert_eq!(before.state, Agreement::Differs);
+        assert!(!takes_it("The right answer is 8.93 kg. CGRM got 19.6875 because it counted pounds.", &before, &c, &r, "How much?"));
+        assert!(takes_it("You are right. The right answer is 19.69. I divided twice before.", &before, &c, &r, "How much?"));
     }
 
     #[test]
