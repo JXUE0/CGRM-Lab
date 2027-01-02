@@ -7,11 +7,11 @@
 
 # CGRM-Lab: try CGRM with your own model
 
-A desktop app where your model answers, and CGRM checks the answer and makes what a model alone can't: 3D pieces, sounds and plots.
+A desktop app where your model writes a short command, and CGRM does the exact work: fits, units, uncertainties, plots, 3D pieces and sounds.
 
 ![Period squared against the length of a pendulum, with its fitted line and residuals](https://raw.githubusercontent.com/Xue-Studios/CGRM-Canvas/main/figure/examples/pendulum-wide.svg)
 
-*Seven lengths and seven periods, pasted in the question. CGRM fits the line, finds g with its uncertainty and draws the plot. It is the first example on the start screen.*
+*Seven lengths and seven periods, pasted in the question. The model writes only the law, `T = 2*pi*sqrt(L/g)`. CGRM fits the line, solves the law for g with its uncertainty and draws the plot. It is the first example on the start screen.*
 
 **[Download CGRM-Lab for Windows](https://github.com/Xue-Studios/CGRM-Lab/releases/latest/download/CGRM-Lab.exe)** | **[What is new](https://github.com/Xue-Studios/CGRM-Lab/releases/latest)** | [Apache License 2.0](LICENSE)
 
@@ -25,7 +25,10 @@ This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is
 2. **The first time**, Windows may say that it protected your PC, because the program isn't signed yet. Press **More info** and then **Run anyway**.
 3. **Your model.** Lab looks for the ones on your computer. If there are several, you press the one to use, and Lab checks that it answers. If there is none, it tells you what to install, and a button downloads a good one of 4.0 GB.
 
-Then press one of the eight examples. The model answers first, and you can read it at once. Then CGRM works it out apart, and the sheet says one of three things: **checked**, **it doesn't match** or **not checked**.
+Then press one of the eight examples. There are two ways, and Lab chooses without asking the model:
+
+- **Measurements, fits, plots, pieces and sounds.** The model writes one short command and CGRM gives the result. A button asks the model to explain it.
+- **Everything else.** The model answers alone, as it does anywhere. The sheet says so, and a button has CGRM check it.
 
 You need Windows 10 or 11, and about 8 GB of memory for the model. With no model, you can still calculate: type `=` and an expression.
 
@@ -53,8 +56,8 @@ It works with any server that speaks the OpenAI API: Ollama, LM Studio, Jan, Ato
 
 | Task | What the app does |
 | :--- | :--- |
-| **Check an answer** | Works it out apart and says if it gets the same. If not, the sheet shows both, because either of the two can be wrong. It also says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. When a formula looks wrong, such as a pendulum's g that its own line contradicts, it asks the model again and, if the doubt stays, says so in the result. |
-| **Work with your data** | Takes lists of measurements with their units and uncertainties, and calculates means, tests and fits. |
+| **Work with measurements** | Reads the table of your question by itself. The model writes the law as a book has it, and CGRM fits it, solves it and gives the result with its uncertainty and its plot. Also means, medians, deviations and tests. |
+| **Check an answer** | With a button. CGRM works it out apart, and the sheet says **checked**, **it doesn't match** or **not checked**. If it doesn't match, the sheet shows both, because either of the two can be wrong. It also says how many of its numbers match a calculation, a constant or the conversation, and names the ones that don't. When a formula looks wrong, such as a pendulum's g that its own line contradicts, it asks the model again and, if the doubt stays, says so in the result. |
 | **Change it** | A new number, premise or formula recalculates the sheet without the model, and marks what the explanation got out of date. |
 | **Test an argument** | Says whether a conclusion follows from its premises, with the case that breaks it. Also puzzles, rules, routes and small programs, with [CGRM-Logic](https://github.com/Xue-Studios/CGRM-Logic). |
 | **Hear a sound** | Makes it from notes or a formula with [CGRM-Audio](https://github.com/Xue-Studios/CGRM-Audio), plays it and measures its frequencies. |
@@ -128,6 +131,7 @@ A frontier model wrote these three scenes as formulas, with no image model. The 
 | `src/audio_pack.rs`, `src/solid_pack.rs` & `src/picture_pack.rs` | CGRM-Audio, CGRM-3D and CGRM-Inverse as backpacks |
 | `src/media.rs` | The sounds, pictures and files of the open sheets, made again from the commands and never stored |
 | `src/coprocessor.rs` & `src/sci_module.rs` | The list of modules, which ones a question needs, and the calculation and drawing modules |
+| `src/table.rs`, `src/formulas.rs` & `src/law.rs` | The short way of measurements: reads the table of a question, tells the model what to write, and solves the law for what the line gives |
 | `src/orchestrator.rs` | The conversation with the model: commands, results, corrections and explanation, and the comparison with and without CGRM |
 | `src/commands.rs` | Reads the commands that a model wrote, and mends the brackets that small models miss |
 | `src/sheet.rs` | Runs the stored commands of a sheet again when it is opened or edited |
