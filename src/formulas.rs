@@ -194,7 +194,10 @@ pub fn read(text: &str) -> Vec<Said> {
             if DRAWS.iter().any(|d| s.starts_with(d)) {
                 return Some(Said::Draw(s));
             }
-            value(&s).map(Said::Value).or_else(|| is_formula(&s).then(|| Said::Formula(s.clone())))
+            let s = of_the_fit(&s);
+            // A list written loose: "0.5" on its own, or "L = 0.4, 0.5 m". The data are loaded already.
+            let loose = s.parse::<f64>().is_ok() || (s.contains(',') && !s.contains(['(', '[']));
+            value(&s).map(Said::Value).or_else(|| (is_formula(&s) && !loose).then(|| Said::Formula(s.clone())))
         })
         .collect()
 }
@@ -224,6 +227,18 @@ fn with_times(code: &str) -> String {
         }
     }
     out
+}
+
+/// `f.slope` and `f[0]`, as another program would call the slope of a line, and `f_slope = f_slope`.
+fn of_the_fit(statement: &str) -> String {
+    let mut s = statement.to_string();
+    for (from, to) in [("f.f_", "f_"), ("f.slope", "f_slope"), ("f.intercept", "f_intercept"), ("f[0]", "f_slope"), ("f[1]", "f_intercept")] {
+        s = s.replace(from, to);
+    }
+    match s.split_once('=') {
+        Some((a, b)) if a.trim() == b.trim() => format!("{} = {}", a.trim().trim_start_matches("f_"), b.trim()),
+        _ => s,
+    }
 }
 
 /// The two lists and the name of the last fit of some formulas.
@@ -311,6 +326,7 @@ mod tests {
         assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
         assert_eq!(read("<cgrm>T = 2π√(L/g); S = 4 π r²; A = pi*r**2; c = 3 pi (a + b); pico = 2</cgrm>")[..4], ["T = 2*pi*sqrt(L/g)", "S = 4*pi* r**2", "A = pi*r**2", "c = 3*pi* (a + b)"].map(formula));
         assert_eq!(read("I can't do that."), []);
+        assert_eq!(read("<cgrm>L = 0.4, 0.5, 0.6 m; f_slope = f.slope; b = f[1]; 0.5; f_slope = f_slope</cgrm>"), ["slope = f_slope", "b = f_intercept", "slope = f_slope"].map(formula));
         assert_eq!(read("<cgrm>f_slope; f_intercept</cgrm>"), [formula("f_slope"), formula("f_intercept")]);
     }
 

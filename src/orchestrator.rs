@@ -905,10 +905,11 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
         (command, result)
     };
     let wrote = again || plan.iter().any(|(c, of_model)| *of_model && c["op"] == "eval");
-    // A model that only gives the line leaves the rest to CGRM.
+    // A model that only gives the line, or forgets it, leaves the rest to CGRM.
     let fits = code_of(&plan);
-    let bare = wrote && fits.iter().all(|c| c.contains("fit_line(") && !c.contains(';'));
-    if let Some((_, _, f)) = formulas::fit_of(&fits).filter(|_| bare) {
+    let fitted = formulas::fit_of(&fits);
+    let unused = |f: &str| !fits.iter().any(|c| c.contains(&format!("{f}_")));
+    if let Some((_, _, f)) = fitted.filter(|(_, _, f)| wrote && (line.is_some() || fits.iter().all(|c| c.contains("fit_line("))) && unused(f)) {
         for name in ["intercept", "slope"] {
             let code = format!("{name} = {f}_{name}");
             let mut command = eval(&code);
