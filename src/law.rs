@@ -299,7 +299,7 @@ pub fn names_in(text: &str) -> Vec<String> {
 
 /// A law with another name for one of the lists, such as t = sqrt(2*d/g) where the heights are h. The line says which
 /// name it is: with g in the place of h there would be no line.
-pub fn with_names(law: &str, (a, b): (&str, &str), (x, y): (&str, &str), known: &dyn Fn(&str) -> bool) -> Option<Result<String, String>> {
+pub fn with_names(law: &str, (a, b): (&str, &str), fit: Option<(&str, &str)>, known: &dyn Fn(&str) -> bool) -> Option<Result<String, String>> {
     let names = names_in(law);
     let has = |n: &str| names.iter().any(|m| m == n);
     let missing = match (has(a), has(b)) {
@@ -312,7 +312,9 @@ pub fn with_names(law: &str, (a, b): (&str, &str), (x, y): (&str, &str), known: 
     if strange.len() < 2 {
         return None;
     }
-    let fits: Vec<String> = strange.iter().map(|n| renamed(law, n, missing)).filter(|l| matches!(solve(l, x, y, "f", known), Some(Ok(_)))).collect();
+    // With no line, more than one of them can be the list.
+    let solves = |law: &String| fit.is_some_and(|(x, y)| matches!(solve(law, x, y, "f", known), Some(Ok(_))));
+    let fits: Vec<String> = strange.iter().map(|n| renamed(law, n, missing)).filter(solves).collect();
     Some(match fits.as_slice() {
         [one] => Ok(one.clone()),
         _ => Err(format!("The lists are {a} and {b}, and that law has no {missing}. Write it again with my names.")),
@@ -471,12 +473,14 @@ mod tests {
     #[test]
     fn a_law_with_another_name_for_a_list_is_understood() {
         let known = |n: &str| ["h", "t", "pi", "m"].contains(&n);
-        let of = |law: &str| with_names(law, ("h", "t"), ("h", "t**2"), &known);
+        let of = |law: &str| with_names(law, ("h", "t"), Some(("h", "t**2")), &known);
         assert_eq!(of("t = sqrt(2*d/g)"), Some(Ok("t = sqrt(2*h/g)".into())));
         assert_eq!(of("y = g*t**2/2"), Some(Ok("h = g*t**2/2".into())));
         assert_eq!(of("h = g*t**2/2"), None);
         assert_eq!(of("v = g*t"), Some(Err("The lists are h and t, and that law has no h. Write it again with my names.".into())));
         assert_eq!(of("g = 2/f_slope"), None);
+        let why = "The lists are h and t, and that law has no h. Write it again with my names.";
+        assert_eq!(with_names("t = sqrt(2*d/g)", ("h", "t"), None, &known), Some(Err(why.into())));
     }
 
     #[test]

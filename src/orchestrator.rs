@@ -868,14 +868,14 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, n
                 fit = Some((x, y, "f".to_string()));
             }
         }
-        let Some((x, y, name)) = &fit else { continue };
         let pair = joined.as_ref().map_or(("", ""), |(a, b)| (a.as_str(), b.as_str()));
-        let named = law::with_names(f, pair, (x, y), &known);
+        let named = law::with_names(f, pair, fit.as_ref().map(|(x, y, _)| (x.as_str(), y.as_str())), &known);
         if let Some(Err(why)) = &named {
             laws.push(f);
             tried.error.get_or_insert(why.clone());
             continue;
         }
+        let Some((x, y, name)) = &fit else { continue };
         let own = named.and_then(Result::ok);
         match law::solve(own.as_ref().unwrap_or(f), x, y, name, &known) {
             Some(Ok(found)) => {
@@ -2063,7 +2063,10 @@ mod tests {
         let fall = "h = 0.5, 1, 1.5, 2, 2.5 m; t = 0.32, 0.45, 0.55, 0.64, 0.71 s, each ± 0.01 s. Plot these falls and find g.";
         let (out, _) = planned(fall, vec!["<cgrm>h = g*t**2/2"]);
         assert!((out.verified_math.as_ref().unwrap()["value"].as_f64().unwrap() - 9.9).abs() < 0.1 && out.figure.is_some(), "{:?}", out.process_log);
-        let (out, _) = planned(fall, vec!["<cgrm>d = g*t**2/2"]);
+        let (_, asked) = planned(fall, vec!["<cgrm>d = g*t**2/2", "<cgrm>h = g*t**2/2"]);
+        assert!(asked[1].contains("that law has no h"), "{}", asked[1]);
+        let line = fall.replace("Plot these falls", "Fit a line to t**2 against h");
+        let (out, _) = planned(&line, vec!["<cgrm>d = g*t**2/2"]);
         assert!(out.process_log.contains(&"The law that the model wrote: d = g*t**2/2".to_string()), "{:?}", out.process_log);
         assert!(out.verified_math.is_some_and(|g| (g["value"].as_f64().unwrap() - 9.9).abs() < 0.1), "{:?}", out.process_log);
         let (_, asked) = planned(PENDULUM, vec!["<cgrm>T = 2*pi*sqrt(g/L)", "<cgrm>T = 2*pi*sqrt(L/g)"]);
