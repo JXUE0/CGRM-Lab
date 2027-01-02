@@ -32,6 +32,31 @@ pub fn unit_of(text: &str) -> Option<String> {
         "Ω" | "ohmios" | "ohms" => "ohm".to_string(),
         _ => text.replace('Ω', "ohm"),
     };
+    let text = match text.to_lowercase().as_str() {
+        "segundos" | "segundo" | "seconds" | "second" => "s".to_string(),
+        "minutos" | "minuto" | "minutes" | "minute" => "min".to_string(),
+        "horas" | "hora" | "hours" | "hour" => "h".to_string(),
+        "días" | "dias" | "día" | "dia" | "days" => "day".to_string(),
+        "metros" | "metro" | "metres" | "meters" => "m".to_string(),
+        "centímetros" | "centimetros" | "centimetres" | "centimeters" => "cm".to_string(),
+        "milímetros" | "milimetros" | "millimetres" | "millimeters" => "mm".to_string(),
+        "kilómetros" | "kilometros" | "kilometres" | "kilometers" => "km".to_string(),
+        "gramos" | "grams" => "g".to_string(),
+        "kilos" | "kilogramos" | "kilograms" => "kg".to_string(),
+        "voltios" | "volts" => "V".to_string(),
+        "amperios" | "amps" | "amperes" => "A".to_string(),
+        "julios" | "joules" => "J".to_string(),
+        "hercios" | "hertz" => "Hz".to_string(),
+        _ => text,
+    };
+    // cm3, as people type it
+    let c: Vec<char> = text.chars().collect();
+    let text: String = (0..c.len())
+        .flat_map(|i| {
+            let power = matches!(c[i], '2' | '3') && i > 0 && c[i - 1].is_alphabetic() && c.get(i + 1).is_none_or(|n| matches!(n, '/' | '*'));
+            power.then_some('^').into_iter().chain([c[i]])
+        })
+        .collect();
     (!text.is_empty() && !WORDS.contains(&text.as_str()) && !text.starts_with(|c: char| c.is_ascii_digit()) && parse_unit(&text).is_ok()).then_some(text)
 }
 
@@ -266,6 +291,13 @@ mod tests {
 
     fn col(name: &str, n: usize, last: f64, err: &[f64], unit: &str) -> (String, usize, f64, Vec<f64>, Option<String>) {
         (name.into(), n, last, err.to_vec(), (!unit.is_empty()).then(|| unit.into()))
+    }
+
+    #[test]
+    fn units_are_read_as_people_write_them() {
+        for (text, unit) in [("cm3", "cm^3"), ("m2", "m^2"), ("g/cm3", "g/cm^3"), ("m/s2", "m/s^2"), ("segundos", "s"), ("días", "day"), ("Ω", "ohm"), ("m^2", "m^2"), ("s²", "s^2")] {
+            assert_eq!(unit_of(text).as_deref(), Some(unit), "{text}");
+        }
     }
 
     #[test]

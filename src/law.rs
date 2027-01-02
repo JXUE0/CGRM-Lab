@@ -258,6 +258,16 @@ fn in_logs(all: &Sum, v: &str) -> Option<Sum> {
 pub fn line(law: &str, x: &str, y: &str) -> Option<(String, String)> {
     let (left, right) = law.split_once('=')?;
     let all = plus(read(left)?, read(right)?, -1.0);
+    let side = |name: &str, p: f64| Term { number: 1.0, names: [(name.to_string(), p)].into() }.written();
+    // z = u*sqrt(s) + k: each list has one power, and they are never in the same part.
+    let power = |v: &str, other: &str| {
+        let mut with = all.iter().filter(|t| t.power_of(v) != 0.0);
+        let first = with.next()?.power_of(v);
+        (with.all(|t| t.power_of(v) == first) && all.iter().all(|t| t.power_of(v) == 0.0 || t.power_of(other) == 0.0)).then_some(first)
+    };
+    if all.len() > 2 {
+        return Some((side(x, power(x, y)?), side(y, power(y, x)?)));
+    }
     let [a, b] = all.as_slice() else { return None };
     let one = a.times(&b.to(-1.0)?);
     let (a, b) = (one.power_of(y), one.power_of(x));
@@ -266,7 +276,6 @@ pub fn line(law: &str, x: &str, y: &str) -> Option<(String, String)> {
     }
     let power = -b / a;
     let q = (1..=3).map(f64::from).find(|q| (power * q - (power * q).round()).abs() < 1e-6)?;
-    let side = |name: &str, p: f64| Term { number: 1.0, names: [(name.to_string(), p)].into() }.written();
     Some((side(x, (power * q).round()), side(y, q)))
 }
 
@@ -417,7 +426,9 @@ mod tests {
         assert_eq!(of("T = 2*pi*sqrt(L/g)", "L", "T").as_deref(), Some("T**2 against L"));
         assert_eq!(of("s = a*t**2/2", "t", "s").as_deref(), Some("s against t**2"));
         assert_eq!(of("P*V = C", "V", "P").as_deref(), Some("P against 1/V"));
-        assert_eq!(of("z = u*s + k", "s", "z"), None);
+        assert_eq!(of("z = u*sqrt(s) + k", "s", "z").as_deref(), Some("z against sqrt(s)"));
+        assert_eq!(of("1/f = 1/p + 1/q", "p", "q").as_deref(), Some("1/q against 1/p"));
+        assert_eq!(of("z = u*s + k*s**2", "s", "z"), None);
     }
 
     #[test]

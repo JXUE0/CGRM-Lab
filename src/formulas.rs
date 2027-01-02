@@ -61,17 +61,29 @@ pub fn asks(question: &str, columns: &[Column], plots: bool) -> Option<Asks> {
 
 /// The line that the question names, or the one of an x and a y.
 pub fn known_line(question: &str, columns: &[Column]) -> Option<(String, String)> {
+    if !wants_a_line(question) {
+        return None;
+    }
+    line_of(question, columns)
+}
+
+/// The line of two lists when the question doesn't name it. The list with a margin is what was measured, and it goes up.
+pub fn guessed_line(question: &str, columns: &[Column]) -> Option<(String, String)> {
+    match columns {
+        [x, y] if x.values.len() == y.values.len() && x.values.len() > 2 && wants_a_line(question) => {
+            let (x, y) = if !x.err.is_empty() && y.err.is_empty() { (y, x) } else { (x, y) };
+            Some((x.name.clone(), y.name.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn wants_a_line(question: &str) -> bool {
     let low = question.to_lowercase();
     let fits = ["ajust", "recta", "regres", "pendiente", "fit", "line", "slope", "regression", "least squares"].iter().any(|w| low.contains(w));
     // A parabola or an exponential is not a line.
     let other = ["paráb", "parab", "exponen", "cuadrátic", "cuadratic", "quadratic", "polin", "polyn", "cubic", "cúbic", "logar", "potencia", "power law"].iter().any(|w| low.contains(w));
-    if !fits || other {
-        return None;
-    }
-    line_of(question, columns).or_else(|| match columns {
-        [x, y] if x.name.eq_ignore_ascii_case("x") && y.name.eq_ignore_ascii_case("y") => Some((x.name.clone(), y.name.clone())),
-        _ => None,
-    })
+    fits && !other
 }
 
 /// What the model gets, and nothing else of Lab.
@@ -374,6 +386,11 @@ mod tests {
         assert_eq!(plot(q, &columns(q), &["f = fit_line(tiempo, nivel)".into()], &[])[0], "plot(tiempo, nivel, f); show(f_slope in cm/min)");
         assert_eq!(plot("x = 1, 2, 3; y = 3, 5, 8", &columns("x = 1, 2, 3; y = 3, 5, 8"), &[], &[]), ["plot(x, y)"]);
         assert_eq!(fit_of(&["p = fit_poly(x, log(y, 2), 2)".into()]), Some(("x".into(), "log(y, 2)".into(), "p".into())));
+        let level = "Dibuja estos datos con su recta: tiempo (min) 0, 5, 10, 15; nivel (cm) 20, 17.4, 15.2, 12.4";
+        assert_eq!((known_line(level, &columns(level)), guessed_line(level, &columns(level))), (None, Some(("tiempo".into(), "nivel".into()))));
+        let measured = "T = 1.2, 1.4, 1.5 s, each ± 0.1 s; L = 0.4, 0.5, 0.6 m. Fit a line.";
+        assert_eq!(guessed_line(measured, &columns(measured)), Some(("L".into(), "T".into())));
+        assert_eq!(guessed_line("Fit a parabola", &columns("x = 1, 2, 3; y = 3, 5, 8")), None);
         assert_eq!(known_line("Fit a parabola to y against x", &columns("x = 1, 2, 3; y = 3, 5, 8")), None);
     }
 

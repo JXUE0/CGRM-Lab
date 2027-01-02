@@ -287,7 +287,9 @@ fn asks_to_make(prompt: &str) -> bool {
     low.split(['.', '?', '!', '¿', '¡', '\n', ',', ';', ':']).any(|s| {
         let words: Vec<&str> = s.split_whitespace().collect();
         let joined = |i: usize| i == 0 || BEFORE.iter().any(|b| words[..i].ends_with(&b.split(' ').collect::<Vec<_>>()));
-        words.iter().enumerate().any(|(i, w)| VERBS.contains(w) && joined(i))
+        // "Design is in hour 2"
+        let name = |i: usize| words.get(i + 1).is_some_and(|w| ["is", "was", "goes", "has", "comes", "va", "es", "está"].contains(w));
+        words.iter().enumerate().any(|(i, w)| VERBS.contains(w) && joined(i) && !name(i))
     })
 }
 
@@ -737,7 +739,9 @@ struct Tried {
 /// The short way of measurements and plots: the formulas of the model, with the data that Lab read.
 fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<TurnOutcome, String> {
     let Work { cfg, history, prompt, question, cancel, .. } = work;
-    let line = formulas::known_line(work.routed, data).filter(|_| asks == Asks::Data);
+    let known = formulas::known_line(work.routed, data).filter(|_| asks == Asks::Data);
+    let named = known.is_some();
+    let line = known.or_else(|| formulas::guessed_line(work.routed, data).filter(|_| asks == Asks::Data));
     let mut conv = vec![said("system", formulas::guide(asks, data, line.as_ref()))];
     conv.extend_from_slice(history);
     conv.push(said("user", prompt));
@@ -746,7 +750,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         turn.process_log.push(format!("Lab read the data of the question: {}", data.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")));
     }
     if asks == Asks::Data && !work.explain && formulas::only_plot(work.routed) {
-        calculate(&work, &mut turn, asks, data, None, "", 1, on_event);
+        calculate(&work, &mut turn, asks, data, (None, false), "", 1, on_event);
         if turn.used.contains(&"canvas") {
             let status = turn.used_status();
             return Ok(turn.finish(String::new(), status, question));
@@ -759,7 +763,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
         on_event(ProgressEvent::Stage(if round > 1 { "correcting" } else { "asking" }));
         let comp = ask(&again, &conv, FORMULAS, Some("</cgrm>"), cancel, on_event)?;
         turn.add_completion(&comp);
-        let tried = calculate(&work, &mut turn, asks, data, line.as_ref(), &comp.content, round, on_event);
+        let tried = calculate(&work, &mut turn, asks, data, (line.as_ref(), named), &comp.content, round, on_event);
         let doubt = tried.doubt.filter(|d| doubted.as_ref() != Some(d) && round < MAX_TOOL_ROUNDS);
         let Some(why) = tried.error.or(doubt.clone()) else {
             if !work.explain {
@@ -787,7 +791,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
     }
     // The line of the question needs no model, so at least that is here. The rest is the model's, and the sheet says so.
     if asks == Asks::Data {
-        calculate(&work, &mut turn, asks, data, line.as_ref(), "", MAX_TOOL_ROUNDS + 1, on_event);
+        calculate(&work, &mut turn, asks, data, (line.as_ref(), named), "", MAX_TOOL_ROUNDS + 1, on_event);
     }
     turn.process_log.push("No formula of the model worked, so it answers alone".into());
     on_event(ProgressEvent::Stage("writing"));
@@ -800,7 +804,7 @@ fn run_formulas(work: Work, asks: Asks, data: &[Column], mut turn: Turn, on_even
 
 /// Runs the data, the line and the formulas of one try from nothing, and draws the plot.
 #[allow(clippy::too_many_arguments)]
-fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Option<&(String, String)>, text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)) -> Tried {
+fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], (line, named): (Option<&(String, String)>, bool), text: &str, round: usize, on_event: &mut dyn FnMut(ProgressEvent)) -> Tried {
     let Work { question, registry, toggles, .. } = *work;
     // The sheet runs every command that worked, and a new try takes the place of the one before.
     for result in turn.trace.iter_mut().flat_map(|step| &mut step.results).filter(|r| r["ok"] == true) {
@@ -856,10 +860,14 @@ fn calculate(work: &Work, turn: &mut Turn, asks: Asks, data: &[Column], line: Op
         let Said::Formula(f) = part else { continue };
         let names = law::names_in(f);
         let mut fit = formulas::fit_of(&code_of(&plan));
-        if let (None, [x, y]) = (&fit, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
+        // The law knows its line better than a guess.
+        let guess = line.filter(|_| !named).map(|(x, y)| format!("f = fit_line({x}, {y})"));
+        let open = fit.is_none() || (laws.is_empty() && guess.is_some() && code_of(&plan).iter().filter(|c| c.contains("fit_line(")).all(|c| Some(c) == guess.as_ref()));
+        if let (true, [x, y]) = (open, data.iter().filter(|c| names.contains(&c.name) && c.values.len() > 2).collect::<Vec<_>>().as_slice()) {
             // The list with a margin is what was measured.
             let (x, y) = if !x.err.is_empty() && y.err.is_empty() { (y, x) } else { (x, y) };
             if let Some((x, y)) = law::line(f, &x.name, &y.name) {
+                plan.retain(|(c, _)| guess.as_ref().is_none_or(|g| c["code"] != g.as_str()));
                 plan.push((eval(&format!("f = fit_line({x}, {y})")), false));
                 fit = formulas::fit_of(&code_of(&plan));
             }
@@ -2089,7 +2097,7 @@ mod tests {
             assert_eq!((asked.len(), out.reply.as_str(), out.status), (1, "This is the answer.", TurnStatus::PassiveBypassed), "{prompt}");
             assert!(!asked[0].contains("CGRM"), "{prompt}");
         }
-        assert!(asks_to_make("Haz una alarma que pita a 1000 Hz") && !asks_to_make("How do you make bread rise?"));
+        assert!(asks_to_make("Haz una alarma que pita a 1000 Hz") && !asks_to_make("How do you make bread rise?") && !asks_to_make("Math goes first. Design is in hour 2."));
     }
 
     #[test]
