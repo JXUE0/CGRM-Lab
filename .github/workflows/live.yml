@@ -1,4 +1,4 @@
-# Temporary: the questions of tests/fresh2.json, already used as an exam, to see what the new flow does before the last exam. Second run, with its fixes.
+# Temporary: the last exam, tests/fresh3.json, asked once to the finished version and to each model alone.
 name: Real models
 
 on:
@@ -18,16 +18,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "0", parts: "5" }
-          - { name: Qwen3.5 4B part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "1", parts: "5" }
-          - { name: Qwen3.5 4B part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "2", parts: "5" }
-          - { name: Qwen3.5 4B part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "3", parts: "5" }
-          - { name: Qwen3.5 4B part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "4", parts: "5" }
-          - { name: Coder part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "0", parts: "5" }
-          - { name: Coder part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "1", parts: "5" }
-          - { name: Coder part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "2", parts: "5" }
-          - { name: Coder part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "3", parts: "5" }
-          - { name: Coder part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh2, packs: "on", part: "4", parts: "5" }
+          - { name: Qwen3.5 4B alone part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "0", parts: "4" }
+          - { name: Qwen3.5 4B alone part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "1", parts: "4" }
+          - { name: Qwen3.5 4B alone part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "2", parts: "4" }
+          - { name: Qwen3.5 4B alone part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "3", parts: "4" }
+          - { name: Qwen3.5 4B lab part 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "6" }
+          - { name: Qwen3.5 4B lab part 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "1", parts: "6" }
+          - { name: Qwen3.5 4B lab part 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "2", parts: "6" }
+          - { name: Qwen3.5 4B lab part 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "3", parts: "6" }
+          - { name: Qwen3.5 4B lab part 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "4", parts: "6" }
+          - { name: Qwen3.5 4B lab part 5, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "5", parts: "6" }
+          - { name: Coder alone part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "0", parts: "4" }
+          - { name: Coder alone part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "1", parts: "4" }
+          - { name: Coder alone part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "2", parts: "4" }
+          - { name: Coder alone part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "off", part: "3", parts: "4" }
+          - { name: Coder lab part 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "0", parts: "6" }
+          - { name: Coder lab part 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "1", parts: "6" }
+          - { name: Coder lab part 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "2", parts: "6" }
+          - { name: Coder lab part 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "3", parts: "6" }
+          - { name: Coder lab part 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "4", parts: "6" }
+          - { name: Coder lab part 5, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: fresh3, packs: "on", part: "5", parts: "6" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
