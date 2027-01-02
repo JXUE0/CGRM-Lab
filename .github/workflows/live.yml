@@ -1,4 +1,4 @@
-# Temporary: the questions of the sixth exam that showed a fault of Lab.
+# Temporary: the last 30 new questions, in Lab and with the model alone.
 name: Real models
 
 on:
@@ -18,12 +18,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: Qwen3.5 4B again lab 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "n-wire-es,n-decay-es,n-rod-en,n-brake-es" }
-          - { name: Qwen3.5 4B again lab 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "n-depth-en,c-tea-en,c-throw-en,c-beat-en" }
-          - { name: Qwen3.5 4B again lab 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "p-slab-es,p-tee-es,s-cents-en,s-fall-en" }
-          - { name: Coder 7B again lab 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "n-wire-es,n-decay-es,n-rod-en,n-brake-es" }
-          - { name: Coder 7B again lab 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "n-depth-en,c-tea-en,c-throw-en,c-beat-en" }
-          - { name: Coder 7B again lab 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh6", packs: "on", part: "0", parts: "1", only: "p-slab-es,p-tee-es,s-cents-en,s-fall-en" }
+          - { name: Qwen3.5 4B exam lab 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "0", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "1", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "2", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam lab 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "3", parts: "4", only: "" }
+          - { name: Qwen3.5 4B exam alone 0, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "0", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 1, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "1", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 2, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "2", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 3, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "3", parts: "5", only: "" }
+          - { name: Qwen3.5 4B exam alone 4, model: "unsloth/Qwen3.5-4B-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "4", parts: "5", only: "" }
+          - { name: Coder 7B exam lab 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "0", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "1", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "2", parts: "4", only: "" }
+          - { name: Coder 7B exam lab 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "on", part: "3", parts: "4", only: "" }
+          - { name: Coder 7B exam alone 0, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "0", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 1, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "1", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 2, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "2", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 3, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "3", parts: "5", only: "" }
+          - { name: Coder 7B exam alone 4, model: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF:Q4_K_M", set: "fresh7", packs: "off", part: "4", parts: "5", only: "" }
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
