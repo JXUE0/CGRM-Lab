@@ -335,6 +335,7 @@ function actionsOf(s, i) {
       await drawSheet("stay");
     }),
     rewrite: () => run({ session: s.id, prompt: s.turns[i].user_prompt, turn: i }, () => call("rewrite_turn_cmd", at)),
+    check: () => run({ session: s.id, prompt: s.turns[i].user_prompt, turn: i, text: s.turns[i].assistant_reply }, () => call("check_turn_cmd", at)),
     askAgain: () => ask(s.turns[i].user_prompt, false, s.turns[i].trace.flatMap((step) => step.commands || []).find((c) => c.op === "picture")),
     media: async (id, kind) => {
       if (!state.media.has(id)) {
@@ -426,9 +427,9 @@ function drawLive() {
   });
 }
 
-async function run({ session: id, prompt, asked = false, turn, compare = false }, send) {
+async function run({ session: id, prompt, asked = false, turn, compare = false, text = "" }, send) {
   if (state.live) return;
-  state.live = { session: id, prompt, asked, turn, compare, stage: "asking", text: "", thought: "", off: "", picture: null };
+  state.live = { session: id, prompt, asked, turn, compare, stage: text ? "comparing" : "asking", checking: !!text, text, thought: "", off: "", picture: null };
   drawBusy();
   await drawSheet("end");
   try {

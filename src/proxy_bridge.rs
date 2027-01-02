@@ -451,7 +451,7 @@ fn handle_client(
                     Some(second) => format!("{}\n\n{second}", out.reply),
                     None => out.reply.clone(),
                 },
-                (TurnStatus::CgrmUsed(_), true) => "The model wrote no explanation. CGRM did calculate: see x_cgrm_backpack.".into(),
+                (TurnStatus::CgrmUsed(_), true) => crate::sheet::told(&registry, &out.trace),
                 (_, true) => "The model thought until it ran out of space, and wrote no answer.".into(),
             };
             let (cgrm_used, ops, status_str, parse_err) = match &out.status {

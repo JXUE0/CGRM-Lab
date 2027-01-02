@@ -115,6 +115,10 @@ impl Written {
         (mine.dims == unit.dims).then(|| self.readings[0].0 * mine.scale / unit.scale)
     }
 
+    pub fn is_zero(&self) -> bool {
+        self.readings.iter().all(|(v, _)| *v == 0.0)
+    }
+
     pub fn has_unit(&self) -> bool {
         self.unit.is_some()
     }

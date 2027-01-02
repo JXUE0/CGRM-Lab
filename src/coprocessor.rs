@@ -37,13 +37,6 @@ pub struct ModuleToggles {
     /// The other backpacks, by id. One that isn't here is on, as in the settings saved before it existed.
     #[serde(default)]
     pub packs: BTreeMap<String, bool>,
-    /// The model answers alone first, and CGRM checks that answer afterwards.
-    #[serde(default = "yes")]
-    pub first: bool,
-}
-
-fn yes() -> bool {
-    true
 }
 
 impl Default for ModuleToggles {
@@ -53,7 +46,6 @@ impl Default for ModuleToggles {
             canvas: true,
             mode: RoutingMode::Auto,
             packs: BTreeMap::new(),
-            first: true,
         }
     }
 }
@@ -405,6 +397,11 @@ pub fn asks_for_plot(prompt: &str) -> bool {
     ];
     let low = prompt.to_lowercase();
     WORDS.iter().any(|w| low.contains(w)) || needs_data_tools(prompt)
+}
+
+/// The same, for a question that asks to draw it. "The function of the heart" has those words and wants no plot.
+pub fn asks_for_plot_of(prompt: &str) -> bool {
+    CgrmCanvasModule.matches_prompt(prompt) && asks_for_plot(prompt)
 }
 
 pub struct ModuleRegistry {

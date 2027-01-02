@@ -1,0 +1,297 @@
+//! The short way for measurements and plots: Lab reads the data of the question, the model writes only the formula, and
+//! CGRM calculates and draws. A model that did the sums itself wrote 2500 tokens for a pendulum and slipped in two.
+
+use crate::table::{line_of, unit_of, Column};
+
+/// What a question with a short way asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// Measurements: a fit, a mean, a spread, or only their plot.
+    Data,
+    /// The plot of a formula.
+    Curve,
+}
+
+/// One statement of a model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    Value(Column),
+    Formula(String),
+    /// A part of a plot, such as `curve(3*sin(2*x), x, 0, 5)`.
+    Draw(String),
+}
+
+const DRAWS: &[&str] = &["curve(", "mark(", "plot(", "residuals(", "show(", "title(", "label("];
+
+/// Words that ask for something that CGRM works out of a list.
+const OF_DATA: &[&str] = &[
+    "ajust", "recta", "pendiente", "tendencia", "regres", "mínimos cuadrados", "minimos cuadrados", "media", "promedio", "mediana", "desviación", "desviacion", "varianza", "dispersión", "dispersion",
+    "correlación", "correlacion", "error estándar", "error estandar", "gráfica", "grafica", "gráfico", "grafico", "dibuja", "representa",
+    "fit", "line", "slope", "trend", "regression", "least squares", "mean", "average", "median", "deviation", "variance", "spread", "correlation", "standard error", "plot", "graph", "chart", "draw",
+];
+
+/// Which short way a question has, if any. `plots` is whether its words ask for a plot.
+pub fn asks(question: &str, columns: &[Column], plots: bool) -> Option<Asks> {
+    let low = question.to_lowercase();
+    // "recta" is in "rectangular" too.
+    let starts = |w: &str| low.match_indices(w).any(|(i, _)| !low[..i].ends_with(char::is_alphanumeric) && !low[i..].starts_with("rectang"));
+    if !columns.is_empty() && OF_DATA.iter().any(|w| starts(w)) {
+        return Some(Asks::Data);
+    }
+    plots.then_some(Asks::Curve)
+}
+
+/// The line that the question names, or the one of an x and a y.
+pub fn known_line(question: &str, columns: &[Column]) -> Option<(String, String)> {
+    let low = question.to_lowercase();
+    let fits = ["ajust", "recta", "regres", "pendiente", "fit", "line", "slope", "regression", "least squares"].iter().any(|w| low.contains(w));
+    // A parabola or an exponential is not a line.
+    let other = ["paráb", "parab", "exponen", "cuadrátic", "cuadratic", "quadratic", "polin", "polyn", "cubic", "cúbic", "logar", "potencia", "power law"].iter().any(|w| low.contains(w));
+    if !fits || other {
+        return None;
+    }
+    line_of(question, columns).or_else(|| match columns {
+        [x, y] if x.name.eq_ignore_ascii_case("x") && y.name.eq_ignore_ascii_case("y") => Some((x.name.clone(), y.name.clone())),
+        _ => None,
+    })
+}
+
+/// What the model gets, and nothing else of Lab.
+pub fn guide(asks: Asks, columns: &[Column], line: Option<&(String, String)>) -> String {
+    const START: &str = "CGRM calculates exactly, with units and uncertainties. You don't calculate: you write the formulas for my question, and CGRM gives me the numbers.";
+    const RULES: &str = "Inside <cgrm></cgrm> go only formulas, separated by ; and each one with a name. Powers are **. A value of my question goes in as it is: d = 0.6 m. Write no conversion factor, no uncertainty and no words.";
+    if asks == Asks::Curve {
+        return format!(
+            "{START}\n{RULES}\ncurve(formula, variable, from, to) draws it, and it goes last. mark(value) marks a point of it.\n\
+             Example: \"Plot 3 sin(2x) for x from 0 to 5\"\n<cgrm>curve(3*sin(2*x), x, 0, 5)</cgrm>\n\
+             Example: \"A coil of 30 mH and 6 ohm is connected to 9 V. Find its time constant and plot the current for five of them.\"\n\
+             <cgrm>L = 30 mH; R = 6 ohm; V0 = 9 V; tau = L/R; curve(V0/R*(1 - exp(-t/tau)), t, 0, 5*tau)</cgrm>"
+        );
+    }
+    let loaded: Vec<String> = columns
+        .iter()
+        .map(|c| {
+            let err = match c.err.as_slice() {
+                [] => String::new(),
+                [e] => format!(", each ± {e}"),
+                _ => ", each with its ±".to_string(),
+            };
+            format!("{} ({} values{}{err})", c.name, c.values.len(), c.unit.as_ref().map_or(String::new(), |u| format!(" in {u}")))
+        })
+        .collect();
+    let line = line.map_or(String::new(), |(x, y)| {
+        format!("\nThe line of {y} against {x} is ready too: f_slope is how much {y} changes with {x}, and f_intercept is {y} where {x} is 0. If my question only asks for the line, write <cgrm>slope = f_slope; intercept = f_intercept</cgrm>.")
+    });
+    format!(
+        "{START}\nMy data are ready, so don't copy them: {}.{line}\n\
+         First write the law of my question in one line, as y = (...)*x, and what f_slope is equal to. Then the formulas.\n{RULES} CGRM draws the plot by itself.\n\
+         Functions: mean(x), median(x), stdev(x), pstdev(x), sem(x), sum(x), len(x), min(x), max(x), sqrt, exp, log, pi. f = fit_line(x, y) gives f_slope and f_intercept, and \"y against x\" is \"y frente a x\". \
+         f = fit_poly(x, y, 2) gives f_c0, f_c1 and f_c2. f = fit_curve(y, A*exp(-k*x), A=1, k=0.1) gives f_A and f_k.\n\
+         Example: \"A string of 0.6 m sounds at nu when a force F stretches it. Fit a line to nu**2 against F and find its linear density.\"\n\
+         nu**2 = (1/(4*d**2*mu))*F, so f_slope = 1/(4*d**2*mu)\n\
+         <cgrm>d = 0.6 m; f = fit_line(F, nu**2); mu = 1/(4*d**2*f_slope)</cgrm>",
+        loaded.join(", ")
+    )
+}
+
+/// Splits where no bracket is open.
+fn statements(text: &str) -> Vec<String> {
+    let (mut out, mut depth) = (vec![String::new()], 0i32);
+    for c in text.chars() {
+        depth += i32::from(matches!(c, '(' | '[')) - i32::from(matches!(c, ')' | ']'));
+        if matches!(c, ';' | '\n') && depth <= 0 {
+            depth = 0;
+            out.push(String::new());
+        } else if let Some(last) = out.last_mut() {
+            last.push(c);
+        }
+    }
+    out.iter().map(|s| s.trim().trim_matches('`').trim_end_matches(['.', ',']).trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// `d = 0.6 m`, `k = 3 ± 0.1 N/m` or `t = [0, 5, 10] min`, and nothing when it is a formula.
+fn value(statement: &str) -> Option<Column> {
+    let (name, rest) = statement.split_once('=')?;
+    let name = name.trim();
+    if name.is_empty() || name.starts_with(|c: char| c.is_ascii_digit()) || !name.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    let rest = rest.trim();
+    let list = rest.strip_prefix('[').and_then(|r| r.split_once(']'));
+    let (digits, rest) = match list {
+        Some((digits, rest)) => (digits.to_string(), rest),
+        None => split_number(rest)?,
+    };
+    let values: Vec<f64> = digits.split(',').map(|d| d.trim().parse().ok()).collect::<Option<_>>()?;
+    let mut rest = rest.trim();
+    let mut err = Vec::new();
+    if let Some(after) = ["±", "+/-", "+-"].iter().find_map(|s| rest.strip_prefix(s)) {
+        let (digits, left) = split_number(after.trim())?;
+        err.push(digits.parse().ok()?);
+        rest = left.trim();
+    }
+    // `0.6*m`, where there is no m
+    let unit = rest.trim_start_matches('*').trim();
+    let unit = if unit.is_empty() { None } else { Some(unit_of(unit.trim_matches(['[', ']', '(', ')', '"']))?) };
+    Some(Column { name: name.to_string(), values, err, unit })
+}
+
+/// The number at the start of a text, and what comes after it.
+fn split_number(text: &str) -> Option<(String, &str)> {
+    let c: Vec<(usize, char)> = text.char_indices().collect();
+    let digit = |i: usize| c.get(i).is_some_and(|(_, ch)| ch.is_ascii_digit());
+    let mut i = usize::from(matches!(c.first(), Some((_, '-' | '+'))));
+    let start = i;
+    while digit(i) || (matches!(c.get(i), Some((_, '.'))) && digit(i + 1)) {
+        i += 1;
+    }
+    if i == start {
+        return None;
+    }
+    if matches!(c.get(i), Some((_, 'e' | 'E'))) && (digit(i + 1) || (matches!(c.get(i + 1), Some((_, '-' | '+'))) && digit(i + 2))) {
+        i += 2;
+        while digit(i) {
+            i += 1;
+        }
+    }
+    let at = c.get(i).map_or(text.len(), |(at, _)| *at);
+    Some((text[..at].to_string(), &text[at..]))
+}
+
+/// What a model wrote, statement by statement. The law in words before the tag is for its own reasoning.
+pub fn read(text: &str) -> Vec<Said> {
+    let inside: Vec<&str> = text.split("<cgrm>").skip(1).map(|t| t.split("</cgrm>").next().unwrap_or_default()).collect();
+    let tagged = !inside.is_empty();
+    let code = if tagged { inside.join(";") } else { text.to_string() };
+    let code = code.replace("```", "\n").replace('−', "-").replace('×', "*").replace('·', "*").replace('π', " pi").replace('²', "**2").replace('³', "**3");
+    // `4π` is `4*pi`
+    let mut times = String::with_capacity(code.len());
+    for part in code.split(" pi") {
+        times.push_str(if times.is_empty() { "" } else if times.trim_end().ends_with(|c: char| c.is_alphanumeric() || c == ')') { "*pi" } else { "pi" });
+        times.push_str(part);
+    }
+    let code = if code.starts_with(" pi") { format!("pi{times}") } else { times };
+    let is_formula = |s: &str| {
+        let name = s.split('=').next().unwrap_or_default().trim();
+        let named = s.contains('=') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_');
+        // Without the tags, a line of prose is no formula.
+        if tagged { !s.contains("  ") || named } else { named && !s.contains(": ") }
+    };
+    statements(&code)
+        .into_iter()
+        .filter_map(|s| {
+            if DRAWS.iter().any(|d| s.starts_with(d)) {
+                return Some(Said::Draw(s));
+            }
+            value(&s).map(Said::Value).or_else(|| is_formula(&s).then(|| Said::Formula(s.clone())))
+        })
+        .collect()
+}
+
+/// The two lists and the name of the last fit of some formulas.
+pub fn fit_of(formulas: &[String]) -> Option<(String, String, String)> {
+    formulas.iter().rev().flat_map(|f| f.split(';')).find_map(|s| {
+        let (name, call) = s.split_once('=')?;
+        let inside = ["fit_line(", "fit_poly("].iter().find_map(|w| call.trim().strip_prefix(w))?;
+        let (mut depth, mut args) = (0, vec![String::new()]);
+        for c in inside.chars() {
+            if c == ')' && depth == 0 {
+                break;
+            }
+            depth += i32::from(c == '(') - i32::from(c == ')');
+            if c == ',' && depth == 0 {
+                args.push(String::new());
+            } else if let Some(last) = args.last_mut() {
+                last.push(c);
+            }
+        }
+        let [x, y, ..] = args.as_slice() else { return None };
+        Some((x.trim().to_string(), y.trim().to_string(), name.trim().to_string()))
+    })
+}
+
+/// The plot of some measurements, which needs no model: the data, their line, and what is left if the question asks for it.
+/// `results` are the names of what was calculated from the fit.
+pub fn plot(question: &str, columns: &[Column], formulas: &[String], results: &[String]) -> Vec<String> {
+    let low = question.to_lowercase();
+    let rest = if low.contains("resid") { "; residuals({f})" } else { "" };
+    let Some((x, y, f)) = fit_of(formulas) else {
+        let [x, y, ..] = columns else { return Vec::new() };
+        return if x.values.len() == y.values.len() { vec![format!("plot({}, {})", x.name, y.name)] } else { Vec::new() };
+    };
+    let base = format!("plot({x}, {y}, {f}){}", rest.replace("{f}", &f));
+    // The slope in the units of the person: cm/min and not m/s
+    let unit = |name: &str| columns.iter().find(|c| c.name == name).and_then(|c| c.unit.clone());
+    let slope = match (unit(&x), unit(&y)) {
+        (Some(x), Some(y)) if !x.contains(['/', '*']) => format!("{f}_slope in {y}/{x}"),
+        _ => format!("{f}_slope"),
+    };
+    let mut ways = Vec::new();
+    if !results.is_empty() {
+        ways.push(format!("{base}; show({})", results.join(", ")));
+    }
+    ways.extend([format!("{base}; show({slope})"), format!("{base}; show({f}_slope)"), base]);
+    ways
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::columns;
+
+    fn col(name: &str, values: &[f64], err: &[f64], unit: &str) -> Said {
+        Said::Value(Column { name: name.into(), values: values.to_vec(), err: err.to_vec(), unit: (!unit.is_empty()).then(|| unit.into()) })
+    }
+
+    #[test]
+    fn what_a_model_writes_is_read() {
+        let formula = |s: &str| Said::Formula(s.into());
+        assert_eq!(read("T**2 = (4*pi**2/g)*L, so f_slope = 4*pi**2/g\n<cgrm>g = 4*pi**2/f_slope"), [formula("g = 4*pi**2/f_slope")]);
+        assert_eq!(
+            read("<cgrm>d = 0.6 m; k = 3 ± 0.1 N/m; t = [0, 5, 10] ± 0.5 min\nmu = 1/(4*d**2*f_slope)</cgrm>"),
+            [col("d", &[0.6], &[], "m"), col("k", &[3.0], &[0.1], "N/m"), col("t", &[0.0, 5.0, 10.0], &[0.5], "min"), formula("mu = 1/(4*d**2*f_slope)")]
+        );
+        assert_eq!(read("<cgrm>C = 2*f_slope; E0 = 2e-3*J</cgrm>"), [formula("C = 2*f_slope"), col("E0", &[2e-3], &[], "J")]);
+        assert_eq!(read("<cgrm>curve(3*sin(2*x), x, 0, 5)</cgrm>"), [Said::Draw("curve(3*sin(2*x), x, 0, 5)".into())]);
+        assert_eq!(read("The law is easy to see.\n```\ng = 4π²/f_slope\n```"), [formula("g = 4*pi**2/f_slope")]);
+        assert_eq!(read("I can't do that."), []);
+        assert_eq!(read("<cgrm>f_slope; f_intercept</cgrm>"), [formula("f_slope"), formula("f_intercept")]);
+    }
+
+    #[test]
+    fn only_measurements_and_plots_take_the_short_way() {
+        let way = |q: &str, plots: bool| asks(q, &columns(q), plots);
+        assert_eq!(way("Ajusta una recta a T**2 frente a L: L = 1, 2, 3 m; T = 2, 2.8, 3.5 s", true), Some(Asks::Data));
+        assert_eq!(way("I measured 2.31, 2.35, 2.29 g. What is the mean?", false), Some(Asks::Data));
+        assert_eq!(way("Plot y = x*exp(-x) for x from 0 to 8.", true), Some(Asks::Curve));
+        assert_eq!(way("¿Qué número sigue? 2, 4, 8, 16", false), None);
+        assert_eq!(way("Two dice with the faces 1, 2, 3, 4, 5, 6. How likely is a 7?", false), None);
+        assert_eq!(way("A box has a rectangular base. Its sides are 10, 20, 30 mm. What is its volume?", false), None);
+    }
+
+    #[test]
+    fn the_plot_is_drawn_from_the_fit() {
+        let q = "L = 0.4, 0.5, 0.6 m; T = 1.20, 1.35, 1.47 s. Ajusta una recta a T**2 frente a L y dibuja los residuos";
+        let cols = columns(q);
+        assert_eq!(known_line(q, &cols), Some(("L".into(), "T**2".into())));
+        let made = plot(q, &cols, &["f = fit_line(L, T**2)".into(), "g = 4*pi**2/f_slope".into()], &["g".into()]);
+        assert_eq!(made[0], "plot(L, T**2, f); residuals(f); show(g)");
+        assert_eq!(made[1], "plot(L, T**2, f); residuals(f); show(f_slope)");
+        let q = "tiempo (min) 0, 5, 10; nivel (cm) 20, 17.4, 15.2, con su recta";
+        assert_eq!(plot(q, &columns(q), &["f = fit_line(tiempo, nivel)".into()], &[])[0], "plot(tiempo, nivel, f); show(f_slope in cm/min)");
+        assert_eq!(plot("x = 1, 2, 3; y = 3, 5, 8", &columns("x = 1, 2, 3; y = 3, 5, 8"), &[], &[]), ["plot(x, y)"]);
+        assert_eq!(fit_of(&["p = fit_poly(x, log(y, 2), 2)".into()]), Some(("x".into(), "log(y, 2)".into(), "p".into())));
+        assert_eq!(known_line("Fit a parabola to y against x", &columns("x = 1, 2, 3; y = 3, 5, 8")), None);
+    }
+
+    #[test]
+    fn the_guide_is_short() {
+        let q = "L = 0.4, 0.5, 0.6 m; T = 1.20, 1.35, 1.47 s, each ± 0.01 s. Fit a line to T**2 against L";
+        let cols = columns(q);
+        let text = guide(Asks::Data, &cols, known_line(q, &cols).as_ref());
+        assert!(text.contains("L (3 values in m), T (3 values in s, each ± 0.01)") && text.contains("The line of T**2 against L is ready"), "{text}");
+        // Some 480 tokens, where the guide of every command is 1500
+        assert!(text.len() < 2400, "{}", text.len());
+        assert!(guide(Asks::Curve, &[], None).len() < 1100);
+    }
+}

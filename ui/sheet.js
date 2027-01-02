@@ -103,11 +103,12 @@ export function numberCheck(check, before, onRewrite, otherVerdict = false, inDo
 }
 
 /** For an answer with no command behind it: its numbers are only the model's. */
-function aloneCheck(check) {
+function aloneCheck(check, onCheck) {
   const own = check?.unmatched || [];
-  if (!own.length) return h("p.check", { hidden: true });
+  const button = onCheck ? h("button.link", { type: "button", onclick: onCheck }, t("checkIt")) : null;
+  if (!own.length) return button ? h("div.check", h("p", button)) : h("p.check", { hidden: true });
   const shown = own.slice(0, 8).join(", ") + (own.length > 8 ? ` ${t("andMore", own.length - 8)}` : "");
-  return h("div.check", h("p", h("b", t("checkAlone")), " ", t(own.length === 1 ? "checkAloneOne" : "checkAloneMany", shown)));
+  return h("div.check", h("p", h("b", t("checkAlone")), " ", t(own.length === 1 ? "checkAloneOne" : "checkAloneMany", shown)), button);
 }
 
 /** "hole 1 (hex prism)" in the language of the person. The name that the model gave to a part goes before, as it is. */
@@ -248,7 +249,7 @@ function standing(sheet, turn, top) {
 const section = (title, button, ...rest) => h("section", h("h2", title, button), rest);
 
 /**
- * Draws one question. `actions`: edit(commands|null) -> sheet, rewrite(), remove(), askAgain(), saveFigure(payload),
+ * Draws one question. `actions`: edit(commands|null) -> sheet, rewrite(), check(), remove(), askAgain(), saveFigure(payload),
  * saveDrawing(drawing, width), figure(payload, width) -> {data_url, description}, picture(drawing) -> {data_url}, useOff(bool).
  */
 export function turnView(turn, sheet, actions) {
@@ -525,7 +526,7 @@ export function turnView(turn, sheet, actions) {
     // Sheets of before kept one word for three different things.
     if (s === "OnlyThought" || (s === "PassiveBypassed" && !turn.assistant_reply?.trim() && turn.thinking?.trim())) return "status_thought";
     if (s === "NotUsed" || (s === "PassiveBypassed" && turn.process_log?.some((l) => l.startsWith("Backpacks for this question")))) return "status_unused";
-    return s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? (sheet.could_use ? "status_before" : "status_none") : s?.CompilerTruncated ? "status_cut" : null;
+    return s === "OffUnassisted" ? "status_off" : s === "PassiveBypassed" ? "status_none" : s?.CompilerTruncated ? "status_cut" : null;
   }
 
   /** The whole question as text, for a note or a message. */
@@ -605,9 +606,9 @@ export function turnView(turn, sheet, actions) {
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
       slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer"), ...otherAnswer(s)]
-        : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : "noExplanation")),
+        : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : commands.length ? "byCommand" : "noExplanation")),
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
-      slots.check.replaceChildren(!s.commands.length ? aloneCheck(s.check) : numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
+      slots.check.replaceChildren(!s.commands.length ? aloneCheck(s.check, s.can_check && (() => actions.check())) : numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));
     }
     if (packs.length) {
       slots.logic.replaceChildren(...logicResult(s));

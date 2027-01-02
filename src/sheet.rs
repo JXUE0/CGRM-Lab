@@ -41,8 +41,8 @@ pub struct Sheet {
     /// Why some command may not be what the question asks for: its place, and a key that the window translates.
     pub doubts: Vec<(usize, &'static str)>,
     pub edited: bool,
-    /// The model answered alone, and Lab would now offer it a backpack for the same question.
-    pub could_use: bool,
+    /// The model answered alone, and the person can have CGRM check it.
+    pub can_check: bool,
     /// The text tells results of CGRM, and there is no command behind it.
     pub invented: bool,
     /// What the model chose in a solid and the question doesn't say: the place of the command, and the path in it.
@@ -87,7 +87,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         agreement: None,
         doubts,
         edited: false,
-        could_use: false,
+        can_check: false,
         invented: alone && claims_cgrm(reply),
         supposed: Vec::new(),
     }
@@ -158,7 +158,7 @@ pub fn history(registry: &ModuleRegistry, turns: &[StoredTurn]) -> Vec<ChatMsg> 
         let off = t.compare_off_reply.as_ref().filter(|_| t.compare_use_off_in_context);
         let mut content = off.unwrap_or(&t.assistant_reply).clone();
         if content.trim().is_empty() {
-            content = "(CGRM calculated it. I wrote no explanation.)".into();
+            content = format!("(CGRM gave the answer: {}.)", in_words(&run(registry, &commands_of(t), "", "")));
         }
         if commands_of(t).is_empty() && claims_cgrm(&content) {
             content = "(I answered this alone, and CGRM made nothing for it.)".into();
@@ -171,12 +171,30 @@ pub fn history(registry: &ModuleRegistry, turns: &[StoredTurn]) -> Vec<ChatMsg> 
     out
 }
 
+/// The results of a turn in words, for whoever has no sheet to see them in.
+pub fn told(registry: &ModuleRegistry, trace: &[TraceStep]) -> String {
+    let commands: Vec<Value> = trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)).filter(|(_, r)| r["ok"] == true).map(|(c, _)| c.clone()).collect();
+    in_words(&run(registry, &commands, "", ""))
+}
+
+/// A value with the digits that its margin leaves, or with six.
+fn tidy(v: f64, err: f64) -> String {
+    let size = if err > 0.0 { err } else { v.abs() * 1e-4 };
+    let places = if size > 0.0 { 1 - size.log10().floor() as i32 } else { 0 };
+    if !(-4..=12).contains(&places) {
+        return format!("{v:.4e}");
+    }
+    let text = format!("{v:.*}", places.max(0) as usize);
+    if err > 0.0 || !text.contains('.') { text } else { text.trim_end_matches('0').trim_end_matches('.').to_string() }
+}
+
 /// The results of a sheet as a person would say them. A model that got the JSON of a sound wrote the JSON of a symphony
 /// that nobody had made.
 fn in_words(sheet: &Sheet) -> String {
     let number = |q: &Value| {
-        let err = q["err_rss"].as_f64().filter(|e| *e > 0.0).map_or(String::new(), |e| format!(" ± {e}"));
-        q["value"].as_f64().map(|v| format!("{v}{err}{}", q["unit"].as_str().map_or(String::new(), |u| format!(" {u}"))))
+        let margin = q["err_rss"].as_f64().filter(|e| *e > 0.0).unwrap_or(0.0);
+        let err = if margin > 0.0 { format!(" ± {}", tidy(margin, margin)) } else { String::new() };
+        q["value"].as_f64().map(|v| format!("{}{err}{}", tidy(v, margin), q["unit"].as_str().map_or(String::new(), |u| format!(" {u}"))))
     };
     let mut out = Vec::new();
     for ((command, result), view) in sheet.commands.iter().zip(&sheet.results).zip(&sheet.views) {

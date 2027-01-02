@@ -9,6 +9,7 @@ mod check;
 mod commands;
 mod coprocessor;
 mod figure;
+mod formulas;
 mod format;
 #[cfg(test)]
 mod live;
@@ -24,6 +25,7 @@ mod sci_module;
 mod sheet;
 mod solid_pack;
 mod storage;
+mod table;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,9 +39,9 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::canvas_dsl::{encode_png_rgba, render_canvas_with_labels, CanvasLabel};
-use crate::coprocessor::ModuleRegistry;
+use crate::coprocessor::{ModuleRegistry, RoutingMode};
 use crate::llm_client::EndpointConfig;
-use crate::orchestrator::{explain_again, run_compare, run_turn_with, ProgressEvent, TurnStatus};
+use crate::orchestrator::{check_answer, explain_again, run_compare, run_turn_with, ProgressEvent, TurnStatus};
 use crate::proxy_bridge::{ProxyHandle, ProxyTelemetryEvent, SharedProxyState};
 use crate::sheet::Sheet;
 use crate::storage::{
@@ -353,7 +355,7 @@ async fn open_turn_cmd(state: State<'_, AppState>, session_id: String, turn_inde
     tauri::async_runtime::spawn_blocking(move || {
         let mut sheet = sheet::open(&registry, &session, turn_index)?;
         let turn = &session.turns[turn_index];
-        sheet.could_use = turn.status == TurnStatus::PassiveBypassed && !registry.active_ids_for_prompt(&turn.user_prompt, &toggles).is_empty();
+        sheet.can_check = turn.status == TurnStatus::PassiveBypassed && toggles.mode != RoutingMode::Off && !turn.assistant_reply.trim().is_empty() && turn.compare_off_reply.is_none();
         Ok(sheet)
     })
         .await
@@ -696,7 +698,8 @@ fn rewrite_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: Stri
         let rewritten = sheet::open(&registry, &session, turn_index).and_then(|now| {
             let history = sheet::history(&registry, &session.turns[..turn_index]);
             let prompt = &session.turns[turn_index].user_prompt;
-            explain_again(&cfg.endpoint, &history, prompt, &now.commands, &now.results, &cancel, |ev| emit_progress(&app, ev))
+            let changed = now.edited || !session.turns[turn_index].assistant_reply.trim().is_empty();
+            explain_again(&cfg.endpoint, &history, prompt, &now.commands, &now.results, changed, &cancel, |ev| emit_progress(&app, ev))
         });
         let state = app.state::<AppState>();
         let saved = rewritten.and_then(|done| {
@@ -706,10 +709,46 @@ fn rewrite_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: Stri
             with_session(&state, &session_id, |sess| {
                 let turn = sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")?;
                 let old = (std::mem::replace(&mut turn.assistant_reply, done.content), std::mem::replace(&mut turn.number_check, check));
-                turn.first_reply.get_or_insert(old);
+                // The first explanation takes the place of none.
+                if !old.0.trim().is_empty() {
+                    turn.first_reply.get_or_insert(old);
+                }
                 turn.usage.add(&done.usage);
                 turn.llm_ms += done.latency_ms;
                 turn.rounds += 1;
+                let _ = save_session(sess);
+                Ok(sess.clone())
+            })
+        });
+        emit_done(&app, saved);
+    });
+    Ok(())
+}
+
+/// Checks with CGRM an answer that the model gave alone. Only a button of the person does it.
+#[tauri::command]
+fn check_turn_cmd(app: AppHandle, state: State<'_, AppState>, session_id: String, turn_index: usize) -> Result<(), String> {
+    let session = session_copy(&state, &session_id)?;
+    let cfg = state.config.lock().unwrap().clone();
+    if cfg.endpoint.model.trim().is_empty() {
+        return Err(local_models::NO_MODEL.into());
+    }
+    let old = session.turns.get(turn_index).cloned().ok_or("This question is no longer in the sheet.")?;
+    let cancel = next_cancel_flag(&state);
+    let registry = Arc::clone(&state.registry);
+
+    thread::spawn(move || {
+        let history = sheet::history(&registry, &session.turns[..turn_index]);
+        let checked = check_answer(&cfg.endpoint, &history, &old.user_prompt, &old.assistant_reply, &cfg.toggles, &registry, &cancel, |ev| emit_progress(&app, ev));
+        let state = app.state::<AppState>();
+        let saved = checked.and_then(|out| {
+            let mut turn = StoredTurn::new(old.user_prompt.clone(), out);
+            turn.usage.add(&old.usage);
+            turn.llm_ms += old.llm_ms;
+            turn.rounds += old.rounds;
+            turn.process_log.splice(0..0, old.process_log);
+            with_session(&state, &session_id, |sess| {
+                *sess.turns.get_mut(turn_index).ok_or("This question is no longer in the sheet.")? = turn;
                 let _ = save_session(sess);
                 Ok(sess.clone())
             })
@@ -760,6 +799,7 @@ fn main() {
             edit_turn_cmd,
             calculate_cmd,
             rewrite_turn_cmd,
+            check_turn_cmd,
             render_canvas_preview,
             export_canvas_png_cmd,
             render_figure_cmd,

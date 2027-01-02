@@ -176,7 +176,9 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     let told = scan(end);
     let of_engine = || told.iter().zip(&check.marks).filter(|(_, (_, source))| *source == Source::Engine).map(|(w, _)| w);
     let cut = |w: &Written| known.iter().any(|k| w.matches(k)) && !known.iter().any(|k| w.is_rounded(k));
-    let mut same: Vec<String> = of_engine().filter(|w| !cut(w)).map(|w| w.digits.clone()).collect();
+    // A 9.8 that the text only compares with is a constant of CGRM and no result of it, and the 0 of a graph is no result.
+    let result_of = |w: &&Written| !w.is_zero() && known.iter().any(|k| w.matches(k));
+    let mut same: Vec<String> = of_engine().filter(result_of).filter(|w| !cut(w)).map(|w| w.digits.clone()).collect();
     let own: Vec<String> = check.unmatched.iter().cloned().chain(of_engine().filter(|w| cut(w)).map(|w| w.text.clone())).collect();
     let all = values_of(result);
     let main: Vec<(f64, Option<&str>)> = all.iter().copied().filter(|(v, _)| !given(*v)).collect();
@@ -490,6 +492,16 @@ mod tests {
         // Small whole numbers, which have no mark of their own in the text.
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 13.0})), Agreement::Checked);
         assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 15.0})), Agreement::Differs);
+    }
+
+    #[test]
+    fn a_constant_that_the_text_mentions_is_no_result() {
+        // Qwen3.5 4B got 10.1 from the data of a pendulum, and CGRM 9.71. The sheet said that CGRM got 9.8 too.
+        let g = json!({"ok": true, "kind": "dual", "value": 9.7074, "unit": "m/s^2", "err_rss": 0.1413, "bound_vars": {"g": {"value": 9.7074, "unit": "m/s^2", "err_rss": 0.1413}}});
+        let fit = json!({"ok": true, "kind": "fit", "bound_vars": {"f_slope": {"value": 4.0668, "unit": "s^2/m"}, "f_intercept": {"value": 0.0021, "unit": "s^2"}}});
+        let commands = [json!({"op": "eval", "code": "f = fit_line(L, T**2)"}), json!({"op": "eval", "code": "g = 4*pi**2/f_slope"})];
+        let agreed = agree("**Conclusión:** la precisión es del 3%, y $10.1$ está cerca de $9.8$. La recta sale del punto (0,0).", &commands, &[fit, g], "Ajusta una recta a T**2 frente a L y calcula g", false);
+        assert_eq!((agreed.state, agreed.same.len()), (Agreement::Differs, 0), "{agreed:?}");
     }
 
     #[test]
