@@ -547,6 +547,13 @@ pub fn meant(formula: &str, question: &str, columns: &[Column]) -> String {
             }
         }
     }
+    // The letters that a book has for two constants
+    for (letter, name, about) in [("R", "R_gas", &["gas", "moles", "mol"][..]), ("e", "e_charge", &["electrons", "electrones", "photoelectric", "fotoeléctrico", "planck"][..])] {
+        let given = question.contains(&format!("{letter} ="));
+        if !named(letter) && !given && has_word(question, about) && formula.split_once('=').is_some_and(|(left, _)| left.trim() != letter) {
+            out = law::renamed(&out, letter, name);
+        }
+    }
     // One list with no name of its own is the data of the example.
     if let [only] = columns {
         for name in ["data", "datos", "x"].iter().filter(|n| !named(n)) {

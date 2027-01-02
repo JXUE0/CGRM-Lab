@@ -563,13 +563,13 @@ mod tests {
         assert_eq!(with(2.46, line, "g = 4*pi**2/f_slope", &asked.replace("péndulo", "péndulo en la Luna")), None);
         let ten = asked.replace("una oscilación", "diez oscilaciones");
         assert_eq!(with(10.0, line, "g = 4*pi**2*100/f_slope", &ten), None);
-        assert_eq!(with(10.0, line, "g = 4*pi**2/f_slope", asked), None);
-        assert_eq!(with(1.0, line, "g = 2/f_slope", &asked.replace("péndulo", "péndulo físico")), None);
+        assert_eq!(with(10.0, line, "g = 4*pi**2/f_slope", asked), Some("doubt_far_g"));
+        assert_eq!(with(1.0, line, "g = 2/f_slope", &asked.replace("péndulo", "péndulo físico")), Some("doubt_far_g"));
         // The same numbers as if they were of a fall, which has another constant
         let fall = "Una bola cae desde el reposo. Ajusta una recta a T**2 frente a L y calcula g.";
-        assert_eq!(with(1.0, line, "g = 2/f_slope", fall), None);
+        assert_eq!(with(1.0, line, "g = 2/f_slope", fall), Some("doubt_far_g"));
         assert_eq!(with(1.0, line, "g = 1/f_slope", fall), Some("doubt_fall"));
-        assert_eq!(with(1.0, "f = fit_line(T**2, L)", "g = 2*f_slope", fall), None);
+        assert_eq!(with(1.0, "f = fit_line(T**2, L)", "g = 2*f_slope", fall), Some("doubt_far_g"));
         assert_eq!(with(1.0, line, "g = 1/f_slope", &fall.replace("cae", "cae por una rampa")), None);
     }
 

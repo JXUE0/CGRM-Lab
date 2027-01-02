@@ -1215,6 +1215,14 @@ fn draw_curve(work: &Work, turn: &mut Turn, text: &str, round: usize, on_event: 
                 let celsius = ["°C", "ºC", "degC", "℃"].iter().any(|u| work.routed.contains(u));
                 for command in more {
                     let (mut command, mut result) = calculated(registry, turn, command, on_event);
+                    // 25.2 mg and not 0.0000252 kg, and a time in the ms of the plot
+                    if let Some(u) = result["unit"].as_str().filter(|u| command["op"] == "eval" && *u != "K" && *u != "degC") {
+                        let own = unit.iter().chain(values.iter().filter_map(|c| c.unit.as_ref())).find(|own| same_kind(own, u));
+                        if let Some(own) = own.filter(|own| *own != u) {
+                            command["in"] = json!(own);
+                            (command, result) = calculated(registry, turn, command, on_event);
+                        }
+                    }
                     // A question in °C wants its temperatures so. Under 200 K it is a difference.
                     if celsius && command["op"] == "eval" && result["unit"] == "K" && result["value"].as_f64().is_some_and(|v| v > 200.0) {
                         command["in"] = json!("degC");
@@ -2642,10 +2650,15 @@ mod tests {
         assert!((value(&out) - 15.0).abs() < 1e-9 && out.figure.is_some() && asked.len() == 1, "{} {:?}", value(&out), out.process_log);
         let dose = "Tomo 80 mg de una medicina, y cada 6 horas queda la mitad en la sangre. Dibuja la cantidad durante 24 horas. ¿Cuánta queda a las 10 horas?";
         let (out, asked) = planned(dose, vec!["<cgrm>m0 = 80 mg; th = 6 h; curve(m0*0.5**(t/th), t, 0, 24 h); at(10 h)"]);
-        assert!(out.figure.is_some() && asked.len() == 1 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("25.19"), "{} {:?}", value(&out), out.process_log);
+        assert!(out.figure.is_some() && asked.len() == 1 && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("25.198 mg"), "{} {:?}", value(&out), out.process_log);
         let power = "A 12 V battery has 2 ohm inside. Plot the power that it gives to a resistor, for resistors from 0.5 ohm to 10 ohm. Which resistor gets the most power?";
         let (out, asked) = planned(power, vec!["<cgrm>V = 12 V; curve(V**2/R, R, 0.5, 10); maximum()", "<cgrm>V = 12 V; r = 2 ohm; curve(V**2*R/(R + r)**2, R, 0.5, 10); maximum()"]);
         assert!((value(&out) - 2.0).abs() < 1e-3 && asked.len() == 2, "{} {:?}", value(&out), out.process_log);
+        let bx = |root: &str| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{root}}}]</cgrm>"#);
+        let asks = "Haz en 3D una caja abierta por arriba, de 80 x 50 x 40 mm por fuera, con paredes y fondo de 3 mm. ¿Cuántos cm3 de material lleva?";
+        let good = r#"{"op":"subtract","children":[{"op":"box","size":[80,40,50]},{"op":"box","size":[74,40,44],"translate":[0,3,0]}]}"#;
+        let (out, asked) = planned(asks, vec![&bx(r#"{"op":"subtract","children":[{"op":"box","size":[80,50,40]},{"op":"box","size":[74,44,36],"translate":[2,2,2]}]}"#), &bx(good)]);
+        assert!(asked.len() == 2 && out.process_log.join(" ").contains(good) && crate::sheet::told(&ModuleRegistry::default_scientific(), &out.trace).contains("volume 39.5"), "{:?}", out.process_log);
         let hum = "Haz dos segundos de un zumbido de 50 Hz con su tercer armónico a la mitad de volumen. ¿Qué frecuencia tiene ese armónico?";
         let bad = r#"<cgrm>[{"op":"audio","duration_s":2,"tone":{"from_hz":50,"to_hz":150}}]</cgrm>"#;
         let good = r#"<cgrm>[{"op":"audio","duration_s":2,"math_code":"s = 0.5*sin(tau*50*t) + 0.25*sin(tau*150*t); l = s; r = s"}]</cgrm>"#;
@@ -2660,7 +2673,7 @@ mod tests {
     fn a_hole_on_the_edge_is_doubted() {
         let slab = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"subtract","children":[{{"op":"box","size":[90,6,60]}},{{"op":"box","size":[20,20,20],"translate":[{x},0,0]}}]}}}}]</cgrm>"#);
         let (out, asked) = planned("Haz en 3D una losa de 90 x 60 x 6 mm con un agujero cuadrado de 20 mm de lado que la atraviesa en el centro. ¿Qué volumen tiene en cm3?", vec![&slab(45.0), &slab(0.0)]);
-        assert!(asked.len() == 2 && out.reply.is_empty() && asked[1].contains("on the edge of its piece"), "{:?}", out.process_log);
+        assert!(asked.len() == 2 && out.reply.is_empty() && asked[1].contains("on the edge of its piece or beyond"), "{:?}", out.process_log);
     }
 
     #[test]
@@ -2677,12 +2690,12 @@ mod tests {
     fn a_piece_with_other_sizes_is_asked_for_again() {
         let table = |x: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"union","children":[{{"op":"box","size":[80,5,50]}},{{"op":"box","size":[5,40,5],"translate":[{x},-22.5,22.5]}},{{"op":"box","size":[5,40,5],"translate":[-{x},-22.5,-22.5]}}]}}}}]</cgrm>"#);
         let (out, asked) = planned("Haz en 3D una mesa: un tablero de 80 x 50 mm y 5 mm de grueso, con dos patas de 5 x 5 mm y 40 mm de alto en las esquinas. ¿Cuántos cm3 lleva?", vec![&table(40.0), &table(37.5)]);
-        assert!(asked.len() == 2 && asked[1].contains(r#"part 2 at the edge of part 1 and not beyond has "translate":[37.5,-22.5,22.5]"#), "{:?}", out.process_log);
+        assert!(asked.len() == 2 && out.process_log.join(" ").contains(r#"part 2 at the edge of part 1 and not beyond has "translate":[37.5,-22.5,22.5]"#), "{:?}", out.process_log);
         // A post whose middle is where its end goes. The model copies the place that Lab worked out.
         let post = |y: f64| format!(r#"<cgrm>[{{"op":"solid","material":"pla","root":{{"op":"union","children":[{{"op":"box","size":[60,5,60]}},{{"op":"cylinder","diameter":20,"height":50,"translate":[0,{y},0]}}]}}}}]</cgrm>"#);
         let question = "Make in 3D a round post 20 mm wide and 50 mm tall standing on the middle of a square plate of 60 x 60 x 5 mm. What is the volume of the whole thing in cm3?";
         let (out, asked) = planned(question, vec![&post(25.0), &post(27.5)]);
-        assert!(asked.len() == 2 && asked[1].contains(r#"part 2 on part 1 has "translate":[0,27.5,0]"#) && out.reply.is_empty(), "{:?}", out.process_log);
+        assert!(asked.len() == 2 && out.process_log.join(" ").contains(r#"part 2 on part 1 has "translate":[0,27.5,0]"#) && out.reply.is_empty(), "{:?}", out.process_log);
         // If it insists, the number is the one of the model alone, and the piece stays in doubt.
         let (out, asked) = planned(question, vec![&post(25.0), &post(25.0), "33.71 cm3"]);
         assert_eq!((asked.len(), out.reply.as_str()), (3, "33.71 cm3"), "{:?}", out.process_log);

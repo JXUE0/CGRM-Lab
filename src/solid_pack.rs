@@ -81,7 +81,7 @@ impl Backpack for SolidPack {
     }
 
     fn doubt(&self, command: &Value, result: &Value, question: &str) -> Option<Doubt> {
-        doubt(command, question).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
+        walls(&command["root"], question).or_else(|| doubt(command, question)).or_else(|| through(&command["root"], question)).or_else(|| wrong_size(&command["root"], result, question))
     }
 
     fn run(&self, command: &Value) -> Result<Answer, Refusal> {
@@ -187,7 +187,8 @@ fn doubt(command: &Value, question: &str) -> Option<Doubt> {
     let mut command = command.clone();
     long_form(&mut command);
     let (mut materials, mut takes_out, mut through) = (Vec::new(), false, None);
-    look(&command, &mut materials, &mut takes_out, &mut through);
+    let edge = ["slot", "notch", "groove", "ranura", "muesca"].into_iter().any(word);
+    look(&command, &mut materials, &mut takes_out, &mut through, edge);
 
     if let Some(hollow) = HOLLOW.iter().find(|w| word(w)).filter(|_| !takes_out) {
         let text = format!("The question has something hollow (\"{hollow}\"), and no \"subtract\" takes anything out: take the hole or the inside out of its piece.");
@@ -275,6 +276,42 @@ fn extent(n: &Value) -> Option<([f64; 3], [f64; 3])> {
     Some(([0, 1, 2].map(|i| n["translate"][i].as_f64().unwrap_or(0.0)), size))
 }
 
+/// A hollow box whose walls don't measure what the question says. Lab works out the inner one.
+fn walls(root: &Value, question: &str) -> Option<Doubt> {
+    let low = question.to_lowercase();
+    let [long, deep, tall] = sizes(question)[..] else { return None };
+    let at = ["pared", "wall"].iter().find_map(|w| low.find(w))?;
+    // "con paredes y fondo de 3 mm", or "with 3 mm walls"
+    let number = |words: Vec<&str>| words.windows(2).find(|w| w[1].trim_end_matches([',', '.', '?']) == "mm").and_then(|w| w[0].parse::<f64>().ok());
+    let wall = number(low[at..].split_whitespace().take(8).collect()).or_else(|| {
+        let before: Vec<&str> = low[..at].split_whitespace().collect();
+        number(before[before.len().saturating_sub(2)..].to_vec())
+    })?;
+    if wall <= 0.0 || 2.0 * wall >= long.min(deep).min(tall) || !["box", "caja"].iter().any(|w| low.contains(w)) {
+        return None;
+    }
+    let open = ["abierta", "sin tapa", "open", "no lid", "without a lid"].iter().any(|w| low.contains(w));
+    let inner = if open { [long - 2.0 * wall, tall, deep - 2.0 * wall] } else { [long - 2.0 * wall, tall - 2.0 * wall, deep - 2.0 * wall] };
+    let up = if open { wall } else { 0.0 };
+    // What is left of the outer box, whichever way round the model has it.
+    let want = long * deep * tall - if open { inner[0] * (tall - wall) * inner[2] } else { inner.iter().product::<f64>() };
+    let left = || {
+        let [outer, hole] = root["children"].as_array()?.as_slice() else { return None };
+        let ((a, big), (b, small)) = (extent(outer)?, extent(hole)?);
+        let cut: f64 = (0..3).map(|k| ((a[k] + big[k] / 2.0).min(b[k] + small[k] / 2.0) - (a[k] - big[k] / 2.0).max(b[k] - small[k] / 2.0)).max(0.0)).product();
+        let even = (0..3).filter(|k| (a[*k] - b[*k]).abs() < 1e-6).count() >= 2;
+        (root["op"] == "subtract" && even).then(|| big.iter().product::<f64>() - cut)
+    };
+    if root["op"] == "shell" || left().is_some_and(|v: f64| (v - want).abs() < 0.005 * want) {
+        return None;
+    }
+    let text = format!(
+        "The walls of this box don't measure {wall} mm. I worked it out, so write this root: {{\"op\":\"subtract\",\"children\":[{{\"op\":\"box\",\"size\":[{long},{tall},{deep}]}},{{\"op\":\"box\",\"size\":[{},{},{}],\"translate\":[0,{up},0]}}]}}",
+        inner[0], inner[1], inner[2]
+    );
+    Some(Doubt { key: "doubt_walls", text })
+}
+
 /// Parts that go through each other where one should stand on the other. Small models put the middle of a part where
 /// its end goes, and with the right place written out they copy it.
 fn through(root: &Value, question: &str) -> Option<Doubt> {
@@ -324,23 +361,23 @@ fn through(root: &Value, question: &str) -> Option<Doubt> {
 }
 
 /// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.
-fn look(node: &Value, materials: &mut Vec<String>, takes_out: &mut bool, halfway: &mut Option<String>) {
+fn look(node: &Value, materials: &mut Vec<String>, takes_out: &mut bool, halfway: &mut Option<String>, edge: bool) {
     match node {
-        Value::Array(items) => items.iter().for_each(|n| look(n, materials, takes_out, halfway)),
+        Value::Array(items) => items.iter().for_each(|n| look(n, materials, takes_out, halfway, edge)),
         Value::Object(fields) => {
             materials.extend(node["material"].as_str().map(str::to_string));
             *takes_out |= matches!(node["op"].as_str(), Some("subtract" | "shell"));
             if node["op"] == "subtract" && halfway.is_none() {
-                *halfway = stops_halfway(&node["children"]);
+                *halfway = stops_halfway(&node["children"], edge);
             }
-            fields.values().for_each(|n| look(n, materials, takes_out, halfway));
+            fields.values().for_each(|n| look(n, materials, takes_out, halfway, edge));
         }
         _ => {}
     }
 }
 
 /// Only for upright pieces and holes, which is how small models write them.
-fn stops_halfway(children: &Value) -> Option<String> {
+fn stops_halfway(children: &Value, edge: bool) -> Option<String> {
     let turned = |n: &Value| n["rotate_deg"].as_array().is_some_and(|r| r.iter().any(|v| v.as_f64() != Some(0.0)));
     let ends = |n: &Value| {
         let tall = n["height"].as_f64().or(n["size"][1].as_f64())?;
@@ -353,10 +390,10 @@ fn stops_halfway(children: &Value) -> Option<String> {
     let half = |n: &Value, axis: usize| n["size"][axis].as_f64().or(n["diameter"].as_f64()).or(n["radius"].as_f64().map(|r| 2.0 * r)).map(|s| s / 2.0);
     let at = |n: &Value, axis: usize| n["translate"][axis].as_f64().unwrap_or(0.0);
     let corner = holes.iter().filter(|h| !turned(h) && !turned(piece)).any(|h| {
-        [0, 2].iter().any(|axis| half(piece, *axis).is_some_and(|s| at(h, *axis) != 0.0 && ((at(h, *axis) - at(piece, *axis)).abs() - s).abs() < 1e-6))
+        [0, 2].iter().any(|axis| half(piece, *axis).is_some_and(|s| at(h, *axis) != 0.0 && (at(h, *axis) - at(piece, *axis)).abs() > s - 1e-6))
     });
-    if corner {
-        return Some("The center of a hole is on the edge of its piece, so it comes out of its side. Every part is already centered in 0: a hole in the middle has no translate, and one near an edge goes inside by its own half.".to_string());
+    if corner && !edge {
+        return Some("The center of a hole is on the edge of its piece or beyond, so it comes out of its side. Every part is already centered in 0: a hole in the middle has no translate, and one near an edge goes inside by its own half.".to_string());
     }
     holes.iter().filter(|h| h["op"] == "cylinder" || h["op"] == "box").find_map(|h| {
         let (from, to) = ends(h)?;

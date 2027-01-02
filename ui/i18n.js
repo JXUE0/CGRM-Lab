@@ -330,6 +330,7 @@ const WORDS = {
   doubt_light: ["The formula uses the speed of light, and your question is about sound.", "La fórmula usa la velocidad de la luz, y tu pregunta es sobre sonido."],
   doubt_glide: ["The sound doesn't go between the frequencies of your question. See where it starts and where it ends.", "El sonido no va entre las frecuencias de tu pregunta. Mira dónde empieza y dónde acaba."],
   doubt_far_g: ["This g is far from the one of the Earth, so the law of the model may be wrong.", "Esta g está lejos de la de la Tierra, así que la ley del modelo puede estar mal."],
+  doubt_walls: ["The walls of the box don't measure what the question says.", "Las paredes de la caja no miden lo que dice la pregunta."],
   doubt_through: ["Two parts of the piece go through each other, or one sticks out.", "Dos partes de la pieza se atraviesan, o una sobresale."],
   doubt_tones: ["A frequency of the question isn't in the sound.", "Una frecuencia de la pregunta no está en el sonido."],
   doubt_gravity: ["What the model calls g doesn't have the unit of an acceleration, so its formula is wrong.", "Lo que el modelo llama g no tiene unidad de aceleración, así que su fórmula está mal."],
