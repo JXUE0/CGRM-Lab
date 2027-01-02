@@ -6,6 +6,7 @@
 //! `tests/fresh.json` is the exam. Each question has one answer that the model can give with backpacks or without them
 //! (CGRM_LIVE_BACKPACKS=off), so a person marks the replies. Once Lab is changed because of it, it is no exam any more,
 //! and another set takes its place: `tests/fresh2.json` was written after the first one was marked, before the change was measured.
+//! `tests/fresh3.json` is for the version where the model answers first.
 //!
 //! CGRM_LIVE_URL=http://127.0.0.1:8080/v1 cargo test --release -- --ignored --nocapture real_model
 
