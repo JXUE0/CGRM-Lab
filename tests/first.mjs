@@ -27,7 +27,7 @@ const ollama = createServer((req, res) => {
       const line = (o) => res.write(JSON.stringify(o) + "\n");
       line({ status: "pulling manifest" });
       for (let i = 0; i <= 20; i++) {
-        line({ status: "pulling 60e05f210007", digest: "sha256:60e05f210007", total: 4.7e9, completed: i * 2.35e8 });
+        line({ status: "pulling 60e05f210007", digest: "sha256:60e05f210007", total: 4e9, completed: i * 2e8 });
         await pause(200);
         if (res.destroyed) return;
       }
@@ -36,8 +36,8 @@ const ollama = createServer((req, res) => {
       line({ status: "success" });
       return res.end();
     }
-    const first = !JSON.parse(body).messages.at(-1).content.includes("<res>");
-    const text = first ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "The street can be wet for another reason.";
+    const { messages } = JSON.parse(body);
+    const text = messages[0].role === "system" ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "No. The street can be wet for another reason.";
     res.setHeader("Content-Type", "text/event-stream");
     res.end(`data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\ndata: [DONE]\n\n`);
   });
@@ -57,9 +57,8 @@ const catalogue = createServer((req, res) => {
   req.on("end", () => {
     if (req.url !== "/v1/chat/completions") return res.writeHead(404).end("{}");
     const { model, messages, stream, max_tokens } = JSON.parse(body);
-    const plans = messages.at(-1).content.includes("Only plan it, and don't answer yet");
     sent.push(model);
-    if (!plans) room.push(max_tokens);
+    room.push(max_tokens);
     if (model !== running) {
       const error = { code: "model_not_found", message: `No running session found for model '${model}'`, param: "model", type: "invalid_request_error" };
       return res.writeHead(404).end(JSON.stringify({ error }));
@@ -67,18 +66,13 @@ const catalogue = createServer((req, res) => {
     if (!stream) return res.end(JSON.stringify({ choices: [{ message: { content: "ok" } }] }));
     res.setHeader("Content-Type", "text/event-stream");
     const line = (choice) => res.write(`data: ${JSON.stringify({ choices: [choice] })}\n\n`);
-    if (plans) {
-      line({ delta: { content: "See what each statement says." }, finish_reason: "stop" });
-      return res.end("data: [DONE]\n\n");
-    }
     if (thinks) {
       thinks--;
       line({ delta: { reasoning_content: "The user says that it rains. ".repeat(40) + "So I need the command entails." } });
       line({ delta: {}, finish_reason: "length" });
       return res.end("data: [DONE]\n\n");
     }
-    const first = !messages.at(-1).content.includes("<res>");
-    const text = first ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "The street can be wet for another reason.";
+    const text = messages[0].role === "system" ? '<cgrm>[{"op":"entails","premises":["rains -> wet","wet"],"conclusion":"rains"}]</cgrm>' : "No. The street can be wet for another reason.";
     line({ delta: { content: text }, finish_reason: "stop" });
     res.end("data: [DONE]\n\n");
   });
@@ -117,9 +111,9 @@ try {
   await look("21-offer");
   assert.ok(!asked.includes("/api/pull"), "nothing is downloaded without the button");
   await click("#setup button", "Download it");
-  await until("how far it is", "/[1-9][\\d.]* of 4\\.7 GB/.test(document.querySelector('#progressText')?.textContent)");
+  await until("how far it is", "/[1-9][\\d.]* of 4\\.0 GB/.test(document.querySelector('#progressText')?.textContent)");
   await look("22-download");
-  await until("the model", "document.querySelector('#model').className === 'online' && document.querySelector('#modelText').textContent === 'qwen2.5-coder:7b'");
+  await until("the model", "document.querySelector('#model').className === 'online' && document.querySelector('#modelText').textContent === 'qwen3.5:4b'");
   assert.doesNotMatch(await page(), /Lab needs a model|One download|Downloading/);
 
   await click(".example", "Did it rain?");
@@ -138,7 +132,7 @@ try {
   }
   assert.ok(!existsSync(unpacked));
   console.log(`Kept: ${readdirSync(join(home, "cgrm-lab"))}`);
-  assert.equal(JSON.parse(readFileSync(join(home, "cgrm-lab", "config.json"), "utf8")).endpoint.model, "qwen2.5-coder:7b");
+  assert.equal(JSON.parse(readFileSync(join(home, "cgrm-lab", "config.json"), "utf8")).endpoint.model, "qwen3.5:4b");
   await pause(2000);
 
   app = open(exe, home);
@@ -224,11 +218,11 @@ try {
     assert.ok(steps.length >= 3 && steps.every((s) => !/\b(the|model|round|question|backpacks?)\b/i.test(s)), steps.join("\n"));
     assert.match(steps.join("\n"), /se quedó sin espacio mientras pensaba/);
     assert.doesNotMatch(await page(), /no necesitó ninguna mochila/);
-    assert.match(await copied("Copiar el razonamiento"), /^See what each statement says\.\nThe user says that it rains\.[^]*the command entails\./);
+    assert.match(await copied("Copiar el razonamiento"), /^The user says that it rains\.[^]*the command entails\./);
     const whole = await copied("Copiar la hoja");
     assert.ok(whole.startsWith(rain), whole);
     if (times === 1) {
-      assert.equal(await copied("Copiar la respuesta"), "The street can be wet for another reason.");
+      assert.equal(await copied("Copiar la respuesta"), "No. The street can be wet for another reason.");
       assert.match(await copied("Copiar las órdenes"), /^\{.*"op":"entails".*\}\n/);
       assert.match(whole, /No se deduce[^]*another reason/);
     }

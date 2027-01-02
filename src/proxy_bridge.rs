@@ -447,7 +447,10 @@ fn handle_client(
         Ok(out) => {
             // The other app has no sheet that says it.
             let reply = match (&out.status, out.reply.is_empty()) {
-                (_, false) => out.reply.clone(),
+                (_, false) => match out.answered.as_ref().filter(|a| !a.corrected).and_then(|a| a.revision.as_ref()) {
+                    Some(second) => format!("{}\n\n{second}", out.reply),
+                    None => out.reply.clone(),
+                },
                 (TurnStatus::CgrmUsed(_), true) => "The model wrote no explanation. CGRM did calculate: see x_cgrm_backpack.".into(),
                 (_, true) => "The model thought until it ran out of space, and wrote no answer.".into(),
             };
@@ -620,16 +623,14 @@ mod tests {
                         auth_c.lock().unwrap().push(line.to_string());
                     }
                 }
-                // The plan has no command to run, and the next question is still the first one.
-                let idx = if req.contains("Only plan it, and don't answer yet") {
-                    1
-                } else {
+                // Alone first, and then its commands.
+                let idx = {
                     let mut st = step.lock().unwrap();
                     let cur = *st;
                     *st += 1;
                     cur
                 };
-                let resp = if idx == 0 {
+                let resp = if idx == 1 {
                     let body = json!({
                         "choices": [{"message": {"role": "assistant", "content": r#"<cgrm>[{"op":"eval","code":"2+2"},{"op":"canvas","code":"c=circle(x,y,0,0,0.4); r=c; g=c; b=0.2"}]</cgrm>"#}}],
                         "usage": {"prompt_tokens": 30, "completion_tokens": 20, "total_tokens": 50}
@@ -684,7 +685,7 @@ mod tests {
 
         let ev = rx.recv().expect("telemetry event");
         assert!(ev.cgrm_used);
-        assert_eq!(ev.total_tokens, 68 + 118, "the plan, the commands and the answer");
+        assert_eq!(ev.total_tokens, 68 + 50, "the answer and the commands");
 
         handle.stop();
     }

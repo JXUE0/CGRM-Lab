@@ -202,6 +202,37 @@ function headline(sheet, question) {
   return resultBlock(warned.length ? "unknown" : "holds", line.text, [by, line.bends && bendText(line), ...warned].filter(Boolean).join(" "), line.unit);
 }
 
+const madeByPack = (view) => ["solid", "audio", "picture"].includes(view?.pack);
+
+/**
+ * The answer that the model gave before CGRM ran, in one of three ways: checked, not the same, or not checked. What
+ * CGRM gives goes in the large block only when both agree, because its commands can be wrong too.
+ */
+function standing(sheet, turn, top) {
+  const a = sheet.agreement;
+  if (!a || sheet.edited || sheet.invented) return top ? [top] : [];
+  const gives = top?.querySelector("strong")?.textContent;
+  const made = sheet.views.some(madeByPack);
+  // A piece or a sound is a result of its own, whatever the numbers of the text.
+  const piece = made ? [top] : [];
+  if (a.state === "checked") {
+    if (!top || made) return [resultBlock("holds.words", t("isChecked"), t("isCheckedWhy")), ...piece];
+    const note = top.querySelector("span") || top.appendChild(h("span"));
+    note.prepend(h("b", `${t("isChecked")}.`), " ", t("isCheckedWhy"), " ");
+    return [top];
+  }
+  if (a.state === "differs") {
+    const { revision, corrected } = turn.answered || {};
+    const then = revision ? t(corrected ? "differsChanged" : "differsKept") : "";
+    return [resultBlock("fails.words", t("differs"), [gives && !made ? t("differsGives", gives) : t("differsSome"), t("differsWhy"), then].filter(Boolean).join(" ")), ...piece];
+  }
+  if (a.state === "part") {
+    const words = [a.same.length ? t("partSame", a.same.join(", ")) : "", a.own.length ? t("partOwn", a.own.join(", ")) : "", sheet.doubts?.length ? t("partDoubt") : ""];
+    return [resultBlock("unknown.words", t("isPart"), words.filter(Boolean).join(" ")), ...piece];
+  }
+  return [resultBlock("unknown.words", t("isUnchecked"), gives && !made ? t("isUncheckedGives", gives) : t("isUncheckedWhy")), ...piece];
+}
+
 const section = (title, button, ...rest) => h("section", h("h2", title, button), rest);
 
 /**
@@ -468,6 +499,15 @@ export function turnView(turn, sheet, actions) {
       side(t("withCgrm"), turn.assistant_reply, turn.number_check, turn.usage, false));
   }
 
+  /** What the model said of a result that isn't the one of its answer, or the answer that it gave before changing it. */
+  function otherAnswer(s) {
+    const { first: alone, revision, corrected } = turn.answered || {};
+    if (!revision || turn.first_reply || s.edited) return [];
+    return corrected
+      ? [h("details", h("summary", t("firstAnswer")), explanation(alone))]
+      : [section(t("secondLook"), null, explanation(revision))];
+  }
+
   function statusOf() {
     const s = turn.status;
     // Sheets of before kept one word for three different things.
@@ -546,13 +586,13 @@ export function turnView(turn, sheet, actions) {
 
   function show(s) {
     now = s;
-    const top = headline(s, turn.user_prompt);
-    const rest = (s.doubts || []).filter(([, d]) => !top?.textContent.includes(t(d)));
-    slots.headline.replaceChildren(top || "", rest.length
+    const tops = standing(s, turn, headline(s, turn.user_prompt));
+    const rest = (s.doubts || []).filter(([, d]) => !tops.some((top) => top.textContent.includes(t(d))));
+    slots.headline.replaceChildren(...tops, rest.length
       ? section(t("doubts"), null, h("ul.warnings", rest.map(([, d]) => h("li", t(d))))) : "");
     if (!compared) {
       const reply = turn.assistant_reply?.trim();
-      slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer")]
+      slots.text.replaceChildren(...(reply ? [explanation(reply, s.check?.marks, before), copyButton(reply, "copyAnswer"), ...otherAnswer(s)]
         : [h("p.note", t(statusOf() === "status_thought" ? "noAnswer" : "noExplanation")),
           commands.length ? h("button.link", { type: "button", onclick: () => actions.rewrite() }, t("writeIt")) : ""]));
       slots.check.replaceChildren(!s.commands.length ? aloneCheck(s.check) : numberCheck(reply && s.check, before, () => actions.rewrite(), s.edited && verdicts(s.results) !== explained, s.doubts?.length > 0));

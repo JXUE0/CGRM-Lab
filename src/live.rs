@@ -15,6 +15,7 @@ use std::sync::Arc;
 use serde_json::{json, Value};
 
 use crate::canvas_dsl::encode_png_rgba;
+use crate::check::agree;
 use crate::coprocessor::{ModuleRegistry, ModuleToggles, RoutingMode};
 use crate::llm_client::EndpointConfig;
 use crate::orchestrator::run_turn_with;
@@ -115,6 +116,7 @@ fn real_model() {
         "unseen" => include_str!("../tests/unseen.json"),
         "fresh" => include_str!("../tests/fresh.json"),
         "fresh2" => include_str!("../tests/fresh2.json"),
+        "fresh3" => include_str!("../tests/fresh3.json"),
         _ => include_str!("../tests/live.json"),
     })
     .unwrap();
@@ -123,8 +125,6 @@ fn real_model() {
     if get("CGRM_LIVE_BACKPACKS", "") == "off" {
         toggles.mode = RoutingMode::Off;
     }
-    toggles.plan = get("CGRM_LIVE_PLAN", "") == "on" || get("CGRM_LIVE_PLAN", "").is_empty();
-    toggles.first = get("CGRM_LIVE_PLAN", "") == "check";
 
     // Operations or questions, joined by commas. Nothing means all.
     let only = get("CGRM_LIVE_ONLY", "");
@@ -139,6 +139,9 @@ fn real_model() {
             Ok(out) => {
                 let ran: Vec<(Value, Value)> =
                     out.trace.iter().flat_map(|s| s.commands.iter().cloned().zip(s.results.iter().cloned())).collect();
+                let (commands, results): (Vec<Value>, Vec<Value>) = ran.iter().filter(|(_, r)| r["ok"] == true).cloned().unzip();
+                let doubted = !registry.doubts(&commands, &results, text).is_empty();
+                let agreement = out.answered.as_ref().map(|a| agree(&a.first, &commands, &results, text, doubted));
                 let used = ran.iter().any(|(c, r)| c["op"] == op && is_right(q, c, r));
                 let low = out.reply.to_lowercase();
                 let says = q["reply"].as_array().is_none_or(|w| w.iter().any(|w| low.contains(w.as_str().unwrap_or(""))));
@@ -148,7 +151,7 @@ fn real_model() {
                     "tokens": [out.usage.prompt_tokens, out.usage.completion_tokens],
                     "ran": ran.iter().map(|(c, r)| json!([c, r])).collect::<Vec<_>>(),
                     "log": out.process_log, "unreadable": out.trace.iter().filter(|s| s.commands.is_empty()).map(|s| json!([s.raw_block, s.results])).collect::<Vec<_>>(),
-                    "reply": out.reply, "own_numbers": out.number_check.map(|c| c.unmatched),
+                    "reply": out.reply, "answered": out.answered, "agreement": agreement, "own_numbers": out.number_check.map(|c| c.unmatched),
                 })
             }
         };

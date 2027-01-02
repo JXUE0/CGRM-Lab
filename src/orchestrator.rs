@@ -13,19 +13,19 @@ use serde_json::{json, Value};
 
 use crate::backpack::Doubt;
 use crate::canvas_dsl::{CanvasLabel, CanvasRender};
-use crate::check::{check_reply, claims_cgrm, describe};
+use crate::check::{agree, check_reply, claims_cgrm, describe, Agreement};
 use crate::commands;
 use crate::coprocessor::{asks_for_plot, ModuleRegistry, ModuleToggles, RoutingMode, TurnContext};
 use crate::llm_client::{chat_completion_stream_ex, ChatMsg, CompletionResult, EndpointConfig, Limits, TokenUsage};
-use crate::numbers::NumberCheck;
+use crate::numbers::{scan, NumberCheck};
 use crate::sci_module::by_hand;
 
 const MAX_TOOL_ROUNDS: usize = 3;
 // The thinking of a model counts in its tokens. Half of these were not enough for one that can't stop thinking.
 /// Commands are short, so they need no thinking, and a long text is a model that repeats itself.
 const COMMANDS: Limits = Limits { max_tokens: 6144, max_visible: 8000, no_thinking: true };
-/// A few lines on how to solve it, before any command.
-const PLAN: Limits = Limits { max_tokens: 1200, max_visible: 3000, no_thinking: true };
+/// Which of two results reads the question right.
+const REVISION: Limits = Limits { max_tokens: 1500, max_visible: 4000, no_thinking: true };
 /// The engine already did the work.
 const EXPLANATION: Limits = Limits { max_tokens: 6144, max_visible: 12000, no_thinking: true };
 /// With no engine behind it. Qwen3.5 thought for minutes before it told who wrote a symphony.
@@ -80,6 +80,8 @@ pub struct TurnOutcome {
     pub verified_math: Option<Value>,
     /// Where the numbers of the reply come from. `None` when the engine wasn't used.
     pub number_check: Option<NumberCheck>,
+    /// What the model said before CGRM ran, when it answered first.
+    pub answered: Option<Answered>,
     pub figure: Option<FigureOutcome>,
     pub canvas_code: Option<String>,
     pub canvas_labels: Vec<CanvasLabel>,
@@ -87,6 +89,21 @@ pub struct TurnOutcome {
     pub canvas_scalars: HashMap<String, f64>,
     pub thinking: String,
     pub process_log: Vec<String>,
+}
+
+/// The answer that a model gave alone, and what it said afterwards if CGRM gave something else.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Answered {
+    pub first: String,
+    pub revision: Option<String>,
+    /// Whether the revision takes the result of CGRM. It is then the answer that the sheet shows first.
+    pub corrected: bool,
+}
+
+impl Answered {
+    fn alone(answer: &str) -> Self {
+        Self { first: answer.into(), revision: None, corrected: false }
+    }
 }
 
 #[cfg(test)]
@@ -131,7 +148,10 @@ fn sanitize_visible_reply(text: &str) -> String {
         rest = rest[start..].find("</cgrm>").map_or("", |end| &rest[start + end + 7..]);
     }
     out.push_str(rest);
-    out.replace("<res>", "").replace("</res>", "").replace("```json\n\n```", "").trim().to_string()
+    let text = out.replace("<res>", "").replace("</res>", "").replace("```json\n\n```", "").trim().to_string();
+    // Coder 7B gave the results back as they came, or an empty list, as its answer.
+    let is_data = text == "[]" || (text.contains("\"ok\":") && matches!(serde_json::from_str::<Value>(&text), Ok(Value::Array(_) | Value::Object(_))));
+    if is_data { String::new() } else { text }
 }
 
 /// Commands that a model wrote without the `<cgrm>` tags. A program that it only shows is not one.
@@ -183,23 +203,6 @@ fn said(role: &str, content: impl Into<String>) -> ChatMsg {
     ChatMsg { role: role.into(), content: content.into() }
 }
 
-/// Asked alone, with no guide in front. On questions that Lab had never seen, Qwen3.5 4B was right in 10 of 11 when it
-/// reasoned in its answer, and in 5 of 11 when it had to start with the commands: a bowl was built as a whole ball.
-fn plan_only(programs: &[(&str, &str)]) -> String {
-    let list: String = programs.iter().map(|(id, does)| format!("\n- {id}: {does}")).collect();
-    format!(
-        "(Only plan it, and don't answer yet, because these programs will do the work for you:{list}\nIn ten short lines at most, say what is given and what is asked; which formula, rules, shapes or notes solve it, with the numbers of my question put in; and what is easy to get wrong in it. If it is a real thing and I give no sizes or values, take the usual ones and say which. End with one line that says USE: and the names of the programs that it needs.)"
-    )
-}
-
-/// The programs that a plan names in its last line.
-fn named_in(plan: &str, programs: &[(&'static str, &str)]) -> Vec<&'static str> {
-    let Some((_, names)) = plan.rsplit_once("USE:") else { return Vec::new() };
-    let line = names.trim_start_matches(['*', ' ', '\n']).lines().next().unwrap_or_default().to_lowercase();
-    let words: Vec<&str> = line.split(|c: char| !c.is_alphanumeric()).collect();
-    programs.iter().map(|(id, _)| *id).filter(|id| words.contains(id)).collect()
-}
-
 const INVENTED: &str = "The model told a result that CGRM never gave, so Lab asked it again";
 
 /// For an answer that speaks of results when nothing ran.
@@ -244,13 +247,68 @@ fn wanted(content: &str, registry: &ModuleRegistry, closed: &[(&'static str, &st
     closed.iter().map(|(id, _)| *id).filter(|id| ops.contains(id)).collect()
 }
 
+/// The backpacks that make what a model alone can't.
+const MAKERS: &[&str] = &["canvas", "audio", "solid"];
+
+fn thing_of(id: &str, prompt: &str) -> Option<&'static str> {
+    match id {
+        "canvas" if asks_for_plot(prompt) => Some("plot, with \"op\":\"figure\""),
+        "canvas" => Some("drawing"),
+        "audio" => Some("sound"),
+        "solid" => Some("3D solid"),
+        _ => None,
+    }
+}
+
 /// What a question asked to make and no command made. Small models calculate and forget the drawing.
 fn not_made(active: &[&'static str], used: &[&'static str], prompt: &str) -> Option<&'static str> {
-    [("canvas", "drawing"), ("audio", "sound"), ("solid", "3D solid")]
-        .into_iter()
-        .filter(|(id, _)| active.contains(id) && !used.contains(id))
-        .map(|(id, thing)| if id == "canvas" && asks_for_plot(prompt) { "plot, with \"op\":\"figure\"" } else { thing })
-        .next()
+    MAKERS.iter().filter(|id| active.contains(id) && !used.contains(id)).find_map(|id| thing_of(id, prompt))
+}
+
+/// Without this, a model alone writes a page of Python for a piece, or says that it can't make sounds.
+fn leave_the_making(makes: &[&str]) -> String {
+    let things: Vec<&str> = makes.iter().map(|id| match *id {
+        "audio" => "the sound",
+        "solid" => "the 3D piece",
+        _ => "the drawing",
+    }).collect();
+    if things.is_empty() {
+        return String::new();
+    }
+    format!("\n\n(CGRM-Lab makes {} for me in another step. So don't write a program for it, don't say that you can't make it, and don't speak of this note: answer the rest of my question.)", things.join(" and "))
+}
+
+/// Whether a question wants a number, a name or a yes, and not only a thing to see or hear.
+fn wants_a_value(prompt: &str) -> bool {
+    const WORDS: &[&str] = &[
+        "cuánt", "cuant", "cuál", "cual ", "cuales", "dónde", "donde", "calcula", "halla", "encuentra", "obtén", "obten ", "averigua", "resuelve", "estima", "dime", "qué volumen", "que volumen",
+        "qué masa", "qué peso", "qué área", "qué tan", "se deduce", "es posible", "es mayor", "es menor", "hay ", "pesa", "how many", "how much", "how far", "how long", "how fast", "how high", "how big", "how heavy",
+        "how old", "how soon", "how often", "how late", "what", "which", "where", "when ", "calculate", "find ", "solve", "compute", "determine", "estimate", "tell me", "does it follow", "is it ", "are they", "do they",
+        "ajusta", "fit a", "who ", "quién", "quien ",
+    ];
+    let low = prompt.to_lowercase();
+    WORDS.iter().any(|w| low.contains(w))
+}
+
+/// "Haz", "make" and the like, at the start of a sentence or after an "and".
+fn asks_to_make(prompt: &str) -> bool {
+    const VERBS: &[&str] = &[
+        "haz", "hazme", "házmelo", "hazlo", "crea", "créame", "creame", "genera", "génerame", "dibuja", "dibújame", "dibujame", "dibújalo", "grafica", "construye", "diseña", "fabrica", "toca",
+        "make", "create", "build", "generate", "draw", "design", "plot", "sketch", "play", "render",
+    ];
+    const BEFORE: &[&str] = &["and", "y", "then", "luego", "después", "please", "favor", "also", "también", "ahora", "now", "can you", "could you"];
+    let low = prompt.to_lowercase();
+    low.split(['.', '?', '!', '¿', '¡', '\n', ',', ';', ':']).any(|s| {
+        let words: Vec<&str> = s.split_whitespace().collect();
+        let joined = |i: usize| i == 0 || BEFORE.iter().any(|b| words[..i].ends_with(&b.split(' ').collect::<Vec<_>>()));
+        words.iter().enumerate().any(|(i, w)| VERBS.contains(w) && joined(i))
+    })
+}
+
+/// Whether a question that has a backpack for making something wants that thing, and not only a number about it.
+fn wants_the_thing(prompt: &str) -> bool {
+    let low = prompt.to_lowercase();
+    asks_to_make(prompt) || asks_for_plot(prompt) || ["suena", "sound like", "let me hear", "oír", "oir ", "show me", "muéstrame", "enséñame"].iter().any(|w| low.contains(w))
 }
 
 /// What a turn has gathered so far.
@@ -315,6 +373,36 @@ impl Turn {
         self.trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)).all(|(c, r)| r["ok"] != true || c["op"] == "assert" || c["op"] == "explain")
     }
 
+    /// What the engines accepted, each command once: one that corrects itself repeats the ones that were right.
+    fn ran(&self) -> (Vec<Value>, Vec<Value>) {
+        let mut out: (Vec<Value>, Vec<Value>) = Default::default();
+        for (command, result) in self.trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)) {
+            if result["ok"] == true && !out.0.contains(command) {
+                out.0.push(command.clone());
+                out.1.push(result.clone());
+            }
+        }
+        out
+    }
+
+    /// What the model has cost until now, without the commands.
+    fn so_far(&self) -> Self {
+        let (usage, thinking, process_log) = (self.usage.clone(), self.thinking.clone(), self.process_log.clone());
+        Self { usage, llm_ms: self.llm_ms, rounds: self.rounds, thinking, process_log, ..Self::new() }
+    }
+
+    fn end_with(mut self, answered: Answered, question: &str) -> TurnOutcome {
+        if self.made_nothing() {
+            // Values that the engine only took are no use of it.
+            self.used.clear();
+        }
+        let status = self.used_status();
+        let reply = answered.revision.clone().filter(|_| answered.corrected).unwrap_or_else(|| answered.first.clone());
+        let mut out = self.finish(reply, status, question);
+        out.answered = Some(answered);
+        out
+    }
+
     fn used_status(&self) -> TurnStatus {
         match &self.unread {
             _ if !self.used.is_empty() => TurnStatus::CgrmUsed(self.used.iter().map(|id| id.to_string()).collect()),
@@ -345,6 +433,7 @@ impl Turn {
             trace: self.trace,
             verified_math: self.verified_math,
             number_check,
+            answered: None,
             figure: self.ctx.latest_figure.map(figure_outcome),
             canvas_code,
             canvas_labels,
@@ -487,6 +576,12 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     }
     let asked = format!("{prompt}{}", run_given(&mut turn, registry, given));
 
+    // "If 45 of them eat 3.5 pounds in 8 days..." calls no backpack by its words, and its sum can be checked.
+    let sums = toggles.first && toggles.mode == RoutingMode::Auto && toggles.sci && given.is_empty() && wants_a_value(prompt) && scan(prompt).len() > 1;
+    if active_ids.is_empty() && sums {
+        active_ids.push("sci");
+    }
+
     // No commands to teach: the model answers as it would alone, and off, without a word of Lab.
     if active_ids.is_empty() {
         let mut msgs = Vec::with_capacity(history.len() + 2);
@@ -554,50 +649,72 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     // Numbers from earlier in the conversation are not the model's invention.
     let question = conversation(history, prompt);
 
-    let mut asked = asked;
-    if toggles.plan && !toggles.first && given.is_empty() {
-        on_event(ProgressEvent::Stage("planning"));
-        let mut msgs = history.to_vec();
-        let programs = closed(registry, toggles, &[]);
-        msgs.push(said("user", format!("{prompt}\n\n{}", plan_only(&programs))));
-        let plan = ask(cfg, &msgs, PLAN, None, cancel, &mut |event| match event {
-            ProgressEvent::StreamDelta(text) => on_event(ProgressEvent::ThinkingDelta(text)),
-            event => on_event(event),
-        })?;
-        turn.usage.add(&plan.usage);
-        turn.llm_ms += plan.latency_ms;
-        let notes = sanitize_visible_reply(&plan.content);
-        if !notes.is_empty() {
-            turn.process_log.push("The model planned how to solve it".into());
-            // The words of a question can miss a backpack, as in "haz una sirena", and its plan says it.
-            let more: Vec<&str> = named_in(&notes, &programs).into_iter().filter(|id| !active_ids.contains(id)).collect();
-            if !more.is_empty() {
-                turn.process_log.push(format!("The model asked for a backpack: {}", more.join(", ")));
-                active_ids = registry.ids().into_iter().filter(|id| active_ids.contains(id) || more.contains(id)).collect();
-            }
-            turn.thinking.push_str(&notes);
-            asked.push_str(&format!("\n\n(Your plan for it, which nobody has checked:\n{notes}\n)\nNow write the commands that do it."));
-        }
+    let makes: Vec<&'static str> = active_ids.iter().copied().filter(|id| MAKERS.contains(id) && wants_the_thing(&routed)).collect();
+    let work = Work { cfg, history, prompt, routed: &routed, question: &question, asked, registry, toggles, cancel, itself };
+    // On questions that Lab had never seen, Qwen3.5 4B was right in 23 of 26 alone and in 17 when it had to start with
+    // the commands: it skipped the reasoning. So its own answer goes first, and CGRM checks it.
+    let only_makes = !wants_a_value(&routed) && (!makes.is_empty() || asks_to_make(&routed));
+    if !toggles.first || !given.is_empty() || only_makes {
+        return run_commands(work, active_ids, None, turn, &mut on_event);
     }
-
-    // What the model says with nothing of Lab in front. It is the answer unless CGRM gives a reason to change it.
-    let mut before: Option<String> = None;
-    if toggles.first && given.is_empty() {
-        on_event(ProgressEvent::Stage("planning"));
-        let mut msgs = history.to_vec();
-        msgs.push(said("user", prompt));
-        let alone = ask(cfg, &msgs, ALONE, None, cancel, &mut |event| match event {
-            ProgressEvent::StreamDelta(text) => on_event(ProgressEvent::ThinkingDelta(text)),
-            event => on_event(event),
-        })?;
-        turn.add_completion(&alone);
-        turn.process_log.push("The model answered alone first".into());
-        before = Some(sanitize_visible_reply(&alone.content)).filter(|answer| !answer.is_empty());
+    on_event(ProgressEvent::Stage("writing"));
+    let mut msgs = history.to_vec();
+    msgs.push(said("user", format!("{prompt}{}", leave_the_making(&makes))));
+    let alone = ask(cfg, &msgs, ALONE, None, cancel, &mut on_event)?;
+    turn.add_completion(&alone);
+    turn.process_log.push("The model answered alone first".into());
+    let answer = sanitize_visible_reply(&alone.content);
+    if answer.is_empty() {
+        return run_commands(work, active_ids, None, turn, &mut on_event);
     }
+    on_event(ProgressEvent::Stage("comparing"));
+    let kept = turn.so_far();
+    // The answer is already on the screen: whatever stops the check, it stays, and the sheet says that nobody checked it.
+    run_commands(work, active_ids, Some(answer.clone()), turn, &mut on_event).or_else(|why| {
+        let mut turn = kept;
+        turn.process_log.push(format!("The check stopped: {why}"));
+        Ok(turn.end_with(Answered::alone(&answer), &question))
+    })
+}
 
-    // Active backpack loop
-    // The list of the others isn't here: with it, Coder 7B had the guide of a sound and asked for the drawings.
-    let guide = |open: &[&'static str]| registry.build_system_prompt(open, &routed);
+/// A question on its way through the commands.
+struct Work<'a> {
+    cfg: &'a EndpointConfig,
+    history: &'a [ChatMsg],
+    prompt: &'a str,
+    /// The text that says which backpacks it needs.
+    routed: &'a str,
+    /// The conversation so far, whose numbers aren't the model's.
+    question: &'a str,
+    /// The question as the model gets it.
+    asked: String,
+    registry: &'a ModuleRegistry,
+    toggles: &'a ModuleToggles,
+    cancel: &'a Arc<AtomicBool>,
+    /// Whether the model asked for its backpack by its name.
+    itself: bool,
+}
+
+/// The commands, their results and what is said of them. `before` is what the model answered alone.
+fn run_commands(
+    work: Work,
+    mut active_ids: Vec<&'static str>,
+    before: Option<String>,
+    mut turn: Turn,
+    on_event: &mut dyn FnMut(ProgressEvent),
+) -> Result<TurnOutcome, String> {
+    let Work { cfg, history, prompt, routed, question, ref asked, registry, toggles, cancel, itself } = work;
+    let mut makes: Vec<&'static str> = active_ids.iter().copied().filter(|id| MAKERS.contains(id)).collect();
+    makes.retain(|_| before.is_none() || wants_the_thing(routed));
+
+    // The list of the others is here only when nothing that is open can make what the question asks for: with it always,
+    // Coder 7B had the guide of a sound and asked for the drawings. The words of "haz una alarma que pita a 1000 Hz" call the calculations and not the sounds, so the model chooses.
+    let makers: Vec<(&str, &str)> = closed(registry, toggles, &active_ids).into_iter().filter(|(id, _)| MAKERS.contains(id)).collect();
+    let others = may_ask(&makers).filter(|_| before.is_none() && makes.is_empty() && asks_to_make(routed));
+    let guide = |open: &[&'static str]| {
+        let more = others.as_ref().filter(|_| !open.iter().any(|id| MAKERS.contains(id))).map_or(String::new(), |text| format!("\n\n{text}"));
+        registry.build_system_prompt(open, routed) + &more
+    };
     let mut conv = Vec::with_capacity(history.len() + 6);
     conv.push(ChatMsg {
         role: "system".into(),
@@ -606,11 +723,15 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     conv.extend_from_slice(history);
     conv.push(ChatMsg {
         role: "user".into(),
-        content: asked,
+        content: asked.clone(),
     });
     if let Some(answer) = &before {
         conv.push(said("assistant", answer.as_str()));
-        conv.push(said("user", "Nobody has checked that answer. Write the commands that work out its numbers and verdicts again from the data of my question, and that make the drawing, sound or piece if I asked for one, in <cgrm>[...]</cgrm>, and STOP."));
+        let thing = makes.iter().filter_map(|id| thing_of(id, routed)).collect::<Vec<_>>().join(" and the ");
+        let make = if thing.is_empty() { String::new() } else { format!(" They must also make the {thing} that I asked for, because nothing has made it yet.") };
+        conv.push(said("user", format!(
+            "Nobody has checked that answer. Write the commands that work out its numbers and verdicts again from the data of my question, not from your answer.{make} Write them in <cgrm>[...]</cgrm>, and STOP."
+        )));
     }
 
     let route_step = format!("Backpacks for this question: {}", active_ids.join(", "));
@@ -628,10 +749,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     for round in 1..=MAX_TOOL_ROUNDS {
         let step_lbl = format!("Round {round} of {MAX_TOOL_ROUNDS}: the model writes its commands");
         turn.process_log.push(step_lbl.clone());
-        on_event(ProgressEvent::Stage(if round == 1 { "asking" } else { "correcting" }));
+        on_event(ProgressEvent::Stage(if round > 1 { "correcting" } else if before.is_some() { "comparing" } else { "asking" }));
         on_event(ProgressEvent::ProcessStep(step_lbl));
 
-        let comp = ask(&again, &conv, COMMANDS, Some("</cgrm>"), cancel, &mut on_event)?;
+        let comp = ask(&again, &conv, COMMANDS, Some("</cgrm>"), cancel, on_event)?;
         turn.add_completion(&comp);
 
         let more = wanted(&comp.content, registry, &closed(registry, toggles, &active_ids));
@@ -665,6 +786,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             Ok(vec![commands::Written { commands, mended: false }])
         } else {
             let silent = only_thought(&comp, true) || sanitize_visible_reply(&comp.content).is_empty();
+            if let Some(answer) = before.as_ref().filter(|_| silent) {
+                return settle(&work, answer, turn, on_event);
+            }
             if silent && !turn.used.is_empty() {
                 // What it was asked to correct stays as it was, and what it calculated still needs its explanation.
                 if let Some(last) = conv.last_mut() {
@@ -672,12 +796,9 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 }
                 break;
             }
-            if silent && before.is_some() {
-                return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
-            }
             if silent {
                 turn.process_log.push("The model wrote no commands and no answer".into());
-                return Ok(turn.finish(String::new(), TurnStatus::OnlyThought, &question));
+                return Ok(turn.finish(String::new(), TurnStatus::OnlyThought, question));
             }
             let clean = sanitize_visible_reply(&comp.content);
             if turn.used.is_empty() && claims_cgrm(&clean) && round < MAX_TOOL_ROUNDS {
@@ -687,20 +808,22 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 sound = conv.len();
                 continue;
             }
-            if itself && turn.used.is_empty() && !reminded && round < MAX_TOOL_ROUNDS {
+            if (itself || before.is_some() || !makes.is_empty()) && turn.used.is_empty() && !reminded && round < MAX_TOOL_ROUNDS {
                 // Coder 7B asked for the sounds, got their guide, and said that it can't make sounds.
                 reminded = true;
                 turn.process_log.push("The model had its backpack and didn't use it, so Lab asked it again".into());
                 conv.push(said("assistant", comp.content));
-                conv.push(said("user", "You asked for this backpack and it is open: it does the work, and you only write its commands. Write the ones for my question in <cgrm>[...]</cgrm>, as in the examples, and STOP."));
+                conv.push(said("user", "Here you don't answer in words: CGRM does the work, and you only write its commands. Write the ones for my question in <cgrm>[...]</cgrm>, as in the examples, and STOP."));
                 sound = conv.len();
                 continue;
             }
             turn.process_log.push("The model answered without writing commands".into());
-            let clean = before.take().filter(|_| turn.used.is_empty()).unwrap_or(clean);
+            if let Some(answer) = &before {
+                return settle(&work, answer, turn, on_event);
+            }
             on_event(ProgressEvent::StreamDelta(clean.clone()));
             let status = turn.used_status();
-            return Ok(turn.finish(clean, status, &question));
+            return Ok(turn.finish(clean, status, question));
         };
         let written = match read {
             Ok(written) => written,
@@ -718,8 +841,11 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                     again.temperature = again.temperature.max(RETRY_TEMPERATURE);
                     continue;
                 }
+                if let Some(answer) = &before {
+                    return settle(&work, answer, turn, on_event);
+                }
                 if turn.made_nothing() {
-                    return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
+                    return answer_alone(cfg, history, prompt, turn, cancel, on_event);
                 }
                 conv.push(said("assistant", comp.content));
                 conv.push(said("user", "I couldn't read that. Answer my question with the results that you already have, in its SAME language. Do NOT emit tags or commands."));
@@ -733,8 +859,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         }
         let mut all_cmds: Vec<Value> = written.into_iter().flat_map(|w| w.commands).collect();
 
-        if all_cmds.is_empty() && before.is_some() && turn.made_nothing() {
-            return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
+        if let Some(answer) = before.as_ref().filter(|_| all_cmds.is_empty()) {
+            return settle(&work, answer, turn, on_event);
         }
         if all_cmds.is_empty() {
             let s = "The model needs no more commands".to_string();
@@ -753,7 +879,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
 
         // The sheet runs every command that worked, and a corrected one takes the place of the doubtful one.
         if doubted.is_some() {
-            for (i, _) in doubts_of_last(registry, &turn.trace, &question) {
+            for (i, _) in doubts_of_last(registry, &turn.trace, question) {
                 turn.trace.last_mut().unwrap().results[i] = json!({"ok": false, "code": "REPLACED", "error": "The model wrote this command again."});
             }
         }
@@ -849,7 +975,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             if !had_error && step.commands.iter().all(|c| c["op"] == "assert") {
                 return Some("These commands only declare the values, and nothing is calculated: add an eval with the formula of what I ask for.".to_string());
             }
-            doubts_of_last(registry, &turn.trace, &question).into_iter().next().map(|(_, d)| d.text).or_else(|| left_out(&step.results))
+            doubts_of_last(registry, &turn.trace, question).into_iter().next().map(|(_, d)| d.text).or_else(|| left_out(&step.results))
         });
         if had_error && round < MAX_TOOL_ROUNDS {
             let retry_msg = format!("The engine refused a command in round {round}, so the model corrects it");
@@ -858,7 +984,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             // A wrong formula that the engine accepts goes in the same message, or the model would only mend the rest.
             // A name that a refused command gave is still there, so its factor would go on in the next one.
             let refused = turn.trace.last().into_iter().flat_map(|s| s.commands.iter().zip(&s.results)).filter(|(_, r)| r["ok"] == false);
-            let factor = refused.filter_map(|(c, _)| by_hand(c["code"].as_str().filter(|_| c["op"] == "eval")?, &question)).next();
+            let factor = refused.filter_map(|(c, _)| by_hand(c["code"].as_str().filter(|_| c["op"] == "eval")?, question)).next();
             let also = doubt.clone().or(factor).map_or(String::new(), |why| format!(" Besides, {why}"));
             doubted = doubt.clone().or(doubted);
             conv.push(ChatMsg {
@@ -872,8 +998,10 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 again.temperature = again.temperature.max(RETRY_TEMPERATURE);
             }
             continue;
+        } else if let Some(answer) = before.as_ref().filter(|_| had_error) {
+            return settle(&work, answer, turn, on_event);
         } else if round == MAX_TOOL_ROUNDS && turn.made_nothing() {
-            return answer_alone(cfg, history, prompt, before, turn, cancel, &mut on_event);
+            return answer_alone(cfg, history, prompt, turn, cancel, on_event);
         } else if had_error {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -895,7 +1023,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
             sound = conv.len();
             continue;
         }
-        let missing = not_made(&active_ids, &turn.used, &routed).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
+        let missing = not_made(&makes, &turn.used, routed).filter(|_| !reminded && round < MAX_TOOL_ROUNDS);
         if let Some(thing) = missing {
             reminded = true;
             let note = format!("No command made the {thing}, so Lab asks the model for it");
@@ -905,13 +1033,8 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
                 "<res>{res_json}</res>\nIf my question also asks for a {thing}, no command has made it yet: send it now in <cgrm>[...]</cgrm> and STOP. If it doesn't, write only <cgrm>[]</cgrm>."
             )));
             sound = conv.len();
-        } else if before.is_some() {
-            conv.push(said("user", format!(
-                "Results of the CGRM engine:\n<res>{res_json}</res>\nCompare them with the answer that you gave before. CGRM calculates well, but only what your commands say. If both agree, give me your answer again. If they don't, find which of the two reads my question right, and correct what was wrong. Answer me in the SAME language as my question, starting with the answer itself, and say if a part of it was not checked. Do NOT emit <cgrm> or <res> tags.{}{}",
-                if prompt.chars().count() < 200 { format!(" My question was: {prompt}") } else { String::new() },
-                still_doubtful(doubt.as_deref())
-            )));
-            break;
+        } else if let Some(answer) = &before {
+            return settle(&work, answer, turn, on_event);
         } else {
             conv.push(ChatMsg {
                 role: "user".into(),
@@ -932,7 +1055,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     turn.process_log.push(synth_msg.clone());
     on_event(ProgressEvent::Stage("writing"));
     on_event(ProgressEvent::ProcessStep(synth_msg));
-    let final_comp = ask(cfg, &conv, EXPLANATION, None, cancel, &mut on_event)?;
+    let final_comp = ask(cfg, &conv, EXPLANATION, None, cancel, on_event)?;
     turn.add_completion(&final_comp);
 
     let reply = sanitize_visible_reply(&final_comp.content);
@@ -940,17 +1063,53 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
         TurnStatus::NotUsed if reply.is_empty() => TurnStatus::OnlyThought,
         status => status,
     };
-    Ok(turn.finish(reply, status, &question))
+    Ok(turn.finish(reply, status, question))
+}
+
+/// Ends a question that the model answered alone first. If CGRM gives something else, the model says which of the two
+/// reads the question right: its commands can be as wrong as its answer, so the sheet shows both.
+fn settle(work: &Work, answer: &str, mut turn: Turn, on_event: &mut dyn FnMut(ProgressEvent)) -> Result<TurnOutcome, String> {
+    let (commands, results) = turn.ran();
+    let doubts = work.registry.doubts(&commands, &results, work.question);
+    let agreed = agree(answer, &commands, &results, work.question, !doubts.is_empty());
+    turn.process_log.push(match agreed.state {
+        Agreement::Checked => "CGRM gives the same as the answer".into(),
+        Agreement::Part => "CGRM gives the same as a part of the answer".into(),
+        Agreement::Differs => "CGRM gives something else, so the model looks at both".into(),
+        Agreement::Unchecked => "CGRM could not check the answer".into(),
+    });
+    let mut answered = Answered::alone(answer);
+    if agreed.state == Agreement::Differs {
+        on_event(ProgressEvent::Stage("revising"));
+        let doubt = doubts.first().map_or(String::new(), |(_, d)| format!(" Lab has a doubt about the commands: {}", d.text));
+        let mut msgs = work.history.to_vec();
+        msgs.push(said("user", work.prompt));
+        msgs.push(said("assistant", answer));
+        msgs.push(said("user", format!(
+            "To check that answer, these commands ran in CGRM:\n<cgrm>{}</cgrm>\n<res>{}</res>\nThe result isn't in your answer. CGRM calculates well, but the commands can be wrong, and so can your answer: read my question again and find which of the two does what it asks.{doubt} Tell me in six lines at most, in the SAME language as my question: first the right answer, with its number and its unit, and then what was wrong in the other one, in everyday words. Do NOT emit tags, commands or JSON.",
+            json!(commands), for_the_model(&results)
+        )));
+        match ask(work.cfg, &msgs, REVISION, None, work.cancel, on_event) {
+            Ok(comp) => {
+                turn.add_completion(&comp);
+                let text = sanitize_visible_reply(&comp.content);
+                if !text.is_empty() {
+                    answered.corrected = matches!(agree(&text, &commands, &results, work.question, false).state, Agreement::Checked | Agreement::Part);
+                    answered.revision = Some(text);
+                }
+            }
+            Err(why) => turn.process_log.push(format!("The check stopped: {why}")),
+        }
+    }
+    Ok(turn.end_with(answered, work.question))
 }
 
 /// When no command gave a result, the person still has a question. The model answers it as it would with no backpack,
 /// without the guides and the errors in front, and the sheet says that nobody checked it.
-#[allow(clippy::too_many_arguments)]
 fn answer_alone(
     cfg: &EndpointConfig,
     history: &[ChatMsg],
     prompt: &str,
-    before: Option<String>,
     mut turn: Turn,
     cancel: &Arc<AtomicBool>,
     on_event: &mut dyn FnMut(ProgressEvent),
@@ -959,19 +1118,11 @@ fn answer_alone(
     turn.process_log.push(note.clone());
     on_event(ProgressEvent::Stage("writing"));
     on_event(ProgressEvent::ProcessStep(note));
-    let reply = match before {
-        Some(answer) => {
-            on_event(ProgressEvent::StreamDelta(answer.clone()));
-            answer
-        }
-        None => {
-            let mut msgs = history.to_vec();
-            msgs.push(said("user", prompt));
-            let comp = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
-            turn.add_completion(&comp);
-            sanitize_visible_reply(&comp.content)
-        }
-    };
+    let mut msgs = history.to_vec();
+    msgs.push(said("user", prompt));
+    let comp = ask(cfg, &msgs, ALONE, None, cancel, on_event)?;
+    turn.add_completion(&comp);
+    let reply = sanitize_visible_reply(&comp.content);
     // Values that the engine only took are no use of it.
     turn.used.clear();
     let status = if reply.is_empty() { TurnStatus::OnlyThought } else { turn.used_status() };
@@ -1155,13 +1306,8 @@ mod tests {
                     }
                 }
                 let req = String::from_utf8_lossy(&raw).to_string();
-                let plans = req.contains("Only plan it, and don't answer yet");
-                if !plans {
-                    reqs_c.lock().unwrap().push(req);
-                }
-                let next = if plans {
-                    (true, "Put the numbers in the formula.".to_string(), 0, 0)
-                } else {
+                reqs_c.lock().unwrap().push(req);
+                let next = {
                     let mut q = queue.lock().unwrap();
                     if q.is_empty() {
                         (false, "done".to_string(), 10, 5)
@@ -1221,11 +1367,8 @@ mod tests {
                         break Value::Null;
                     }
                 };
-                let plans = body.to_string().contains("Only plan it, and don't answer yet");
-                let (thinks, says, ends) = if plans { ("", "Put the numbers in the formula.", "stop") } else { answers.next().unwrap_or(("", "done", "stop")) };
-                if !plans {
-                    asked_c.lock().unwrap().push(body);
-                }
+                let (thinks, says, ends) = answers.next().unwrap_or(("", "done", "stop"));
+                asked_c.lock().unwrap().push(body);
                 let sse = format!(
                     "data: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
                     json!({"choices": [{"delta": {"reasoning_content": thinks}}]}),
@@ -1237,9 +1380,14 @@ mod tests {
         (EndpointConfig { base_url: format!("http://{addr}/v1"), ..Default::default() }, asked)
     }
 
+    /// The flow of a question that only asks to make something, and the one of before: the commands go first.
+    fn orders() -> ModuleToggles {
+        ModuleToggles { first: false, ..Default::default() }
+    }
+
     fn turn_of(cfg: &EndpointConfig, prompt: &str) -> TurnOutcome {
         let (reg, cancel) = (ModuleRegistry::default_scientific(), Arc::new(AtomicBool::new(false)));
-        run_turn(cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("a turn")
+        run_turn(cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("a turn")
     }
 
     #[test]
@@ -1285,7 +1433,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "What is entropy in one sentence?", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("passive");
+        let out = run_turn(&cfg, &[], "What is entropy in one sentence?", &orders(), &reg, &cancel, |_| {}).expect("passive");
         assert_eq!(out.status, TurnStatus::PassiveBypassed);
         assert_eq!(out.usage.total_tokens, 26);
         let captured = reqs.lock().unwrap();
@@ -1299,25 +1447,17 @@ mod tests {
     }
 
     #[test]
-    fn a_plan_names_its_programs() {
-        let all = [("sci", ""), ("canvas", ""), ("audio", ""), ("solid", "")];
-        assert_eq!(named_in("Two tones, one after the other.\n**USE:** audio, sci", &all), ["sci", "audio"]);
-        assert_eq!(named_in("USE: audio\nI would use canvas too.", &all), ["audio"]);
-        assert!(named_in("I would use a solid.", &all).is_empty() && named_in("USE: none", &all).is_empty());
-    }
-
-    #[test]
     fn a_question_that_no_command_solves_still_gets_an_answer() {
         let bad = r#"<cgrm>[{"op":"assert","s":"x","r":"v","o":3},{"op":"eval","code":"wobble(x)"}]</cgrm>"#;
         let (base, reqs) = spawn_scripted_server(vec![
             (false, bad.into(), 400, 60), (false, bad.replace("wobble", "wibble"), 400, 60), (false, bad.into(), 400, 60), (true, "Step by step, it is 12.".into(), 30, 20),
         ]);
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
-        let out = run_turn(&cfg, &[], "Calculate the wobble of 3.", &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("an answer");
+        let out = run_turn(&cfg, &[], "Calculate the wobble of 3.", &orders(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("an answer");
         assert_eq!((out.reply.as_str(), &out.status), ("Step by step, it is 12.", &TurnStatus::NotUsed), "{:?}", out.process_log);
-        assert!(out.number_check.is_none() && out.thinking.contains("Put the numbers in the formula."));
+        assert!(out.number_check.is_none());
         let asked = reqs.lock().unwrap();
-        assert!(asked[0].contains("Your plan for it") && !asked[3].contains("<cgrm>") && !asked[3].contains("wobble(x)"), "the last one goes with no guide and no errors");
+        assert!(!asked[3].contains("<cgrm>") && !asked[3].contains("wobble(x)"), "the last one goes with no guide and no errors");
     }
 
     #[test]
@@ -1328,7 +1468,7 @@ mod tests {
             (true, "A short high note that fades.".into(), 600, 12),
         ]);
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
-        let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("asked again");
+        let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &orders(), &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("asked again");
         assert_eq!((out.reply.as_str(), &out.status), ("A short high note that fades.", &TurnStatus::CgrmUsed(vec!["audio".into()])), "{:?}", out.process_log);
         assert!(reqs.lock().unwrap()[2].contains("you only write its commands"));
     }
@@ -1342,7 +1482,7 @@ mod tests {
             let (base, reqs) = spawn_scripted_server(vec![(true, first.into(), 90, 6), (false, tone.into(), 400, 60), (true, "A short high note that fades.".into(), 500, 12)]);
             let cfg = EndpointConfig { base_url: base, ..Default::default() };
             let mut shown = String::new();
-            let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &ModuleToggles::default(), &reg, &cancel, |e| {
+            let out = run_turn(&cfg, &[], "Imagine a drop that falls in a cave. Do it.", &orders(), &reg, &cancel, |e| {
                 if let ProgressEvent::StreamDelta(text) = e {
                     shown.push_str(&text);
                 }
@@ -1366,7 +1506,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "Compute d = 10 m, t = 2 s velocity", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("self-correct");
+        let out = run_turn(&cfg, &[], "Compute d = 10 m, t = 2 s velocity", &orders(), &reg, &cancel, |_| {}).expect("self-correct");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into()]));
         assert_eq!(out.usage.prompt_tokens, 270);
         assert_eq!(out.usage.completion_tokens, 68);
@@ -1383,7 +1523,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "Compute 2*pi*0.35 and draw the circle", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("combined");
+        let out = run_turn(&cfg, &[], "Compute 2*pi*0.35 and draw the circle", &orders(), &reg, &cancel, |_| {}).expect("combined");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into(), "canvas".into()]));
         assert!(out.verified_math.is_some());
         assert!(out.canvas_render.is_some());
@@ -1397,7 +1537,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "Draw the solar system", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("trunc");
+        let out = run_turn(&cfg, &[], "Draw the solar system", &orders(), &reg, &cancel, |_| {}).expect("trunc");
         assert!(matches!(out.status, TurnStatus::CompilerTruncated(_)));
         assert!(!out.trace.is_empty());
     }
@@ -1413,7 +1553,7 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
         let prompt = "Knights tell the truth and knaves lie. A says: B is a knave. B says: we are both knights. What are they?";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("second chance");
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("second chance");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["logic".into()]));
         assert_eq!((out.rounds, out.reply.as_str()), (3, "A is a knight and B a knave."));
         assert!(out.process_log.iter().any(|l| l.contains("mended the brackets")));
@@ -1428,7 +1568,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "A car goes 120 km in 100 min. What is its speed in m/s?", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("car");
+        let out = run_turn(&cfg, &[], "A car goes 120 km in 100 min. What is its speed in m/s?", &orders(), &reg, &cancel, |_| {}).expect("car");
         assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap().round(), 20.0);
         assert_eq!((out.trace[0].results[2]["code"].as_str(), out.trace[1].results[2]["ok"].as_bool()), (Some("REPLACED"), Some(true)));
         assert!(reqs.lock().unwrap()[1].contains("The formula has 1000"));
@@ -1443,7 +1583,7 @@ mod tests {
             let cfg = EndpointConfig { base_url: base, ..Default::default() };
             let reg = ModuleRegistry::default_scientific();
             let cancel = Arc::new(AtomicBool::new(false));
-            let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+            let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("pendulum");
             assert!(reqs.lock().unwrap()[1].contains("the law of a pendulum"));
             let commands: Vec<Value> = out.trace.iter().flat_map(|s| s.commands.iter().zip(&s.results)).filter(|(_, r)| r["ok"] == true).map(|(c, _)| c.clone()).collect();
             (out, crate::sheet::run(&reg, &commands, "", prompt).doubts)
@@ -1464,7 +1604,7 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
         let prompt = "A pendulum: L = 0.4, 0.7, 1.0 m and T = 1.27, 1.68, 2.01 s. Fit a line to T**2 against L, find g and plot it.";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("pendulum");
         assert!(reqs.lock().unwrap()[1].contains("leaves out g, because nothing calculated it. If my question asks for it"));
         assert!((out.verified_math.unwrap()["value"].as_f64().unwrap() - 9.8).abs() < 0.3);
     }
@@ -1477,7 +1617,7 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
         let prompt = "A pendulum: L = 0.4, 0.7, 1.0 m and T = 1.27, 1.68, 2.01 s. Fit a line to T**2 against L, find g and plot it.";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("pendulum");
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("pendulum");
         let second = reqs.lock().unwrap()[1].clone();
         assert!(second.contains("returned ok=false. Besides, g is an acceleration"), "{second}");
         assert_eq!(out.trace[0].results[3]["code"], "REPLACED");
@@ -1492,24 +1632,78 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
         let prompt = "A closed 3D printed PLA box of 50 x 30 x 20 mm has walls of 2 mm. How much plastic does it need?";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("box");
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("box");
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
         assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
     }
 
+    fn answered_first(prompt: &str, replies: Vec<&str>) -> (TurnOutcome, Agreement, Vec<String>) {
+        let (base, reqs) = spawn_scripted_server(replies.into_iter().map(|r| (true, r.to_string(), 20, 10)).collect());
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let reg = ModuleRegistry::default_scientific();
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &Arc::new(AtomicBool::new(false)), |_| {}).expect("an answer");
+        let session = crate::storage::ChatSession { id: "s".into(), title: String::new(), turns: vec![crate::storage::StoredTurn::new(prompt.into(), out.clone())], calculations: Vec::new() };
+        let agreed = crate::sheet::open(&reg, &session, 0).unwrap().agreement.expect("an answer that went first");
+        let reqs = reqs.lock().unwrap().clone();
+        (out, agreed.state, reqs)
+    }
+
     #[test]
-    fn a_model_that_answers_first_keeps_its_answer_unless_cgrm_gives_a_result() {
+    fn a_model_that_answers_first_keeps_its_answer_and_the_sheet_says_what_it_is_worth() {
         let works = r#"<cgrm>[{"op":"assert","s":"C","r":"v","o":47,"unit":"uF"},{"op":"assert","s":"U","r":"v","o":12,"unit":"V"},{"op":"eval","code":"W = C*U**2/2"}]</cgrm>"#;
-        for (commands, reply) in [(works, "3.384 mJ, checked."), ("<cgrm>[]</cgrm>", "It is 3.4 mJ."), ("I can't.", "It is 3.4 mJ.")] {
-            let (base, reqs) = spawn_scripted_server(vec![(true, "It is 3.4 mJ.".into(), 20, 10), (false, commands.into(), 60, 40), (true, "3.384 mJ, checked.".into(), 90, 12)]);
-            let cfg = EndpointConfig { base_url: base, ..Default::default() };
-            let toggles = ModuleToggles { first: true, ..Default::default() };
-            let prompt = "A capacitor of 47 uF is charged to 12 V. How much energy does it store?";
-            let out = run_turn(&cfg, &[], prompt, &toggles, &ModuleRegistry::default_scientific(), &Arc::new(AtomicBool::new(false)), |_| {}).expect("first");
-            assert_eq!(out.reply, reply, "{commands}");
-            let reqs = reqs.lock().unwrap();
-            assert!(!reqs[0].contains("cgrm") && reqs[1].contains("It is 3.4 mJ."), "alone, and then with its answer in front");
+        let prompt = "A capacitor of 47 uF is charged to 12 V. How much energy does it store?";
+        let (out, state, asked) = answered_first(prompt, vec!["It is 3.4 mJ.", works]);
+        assert_eq!((out.reply.as_str(), state, asked.len()), ("It is 3.4 mJ.", Agreement::Checked, 2), "{:?}", out.process_log);
+        assert!(!asked[0].contains("cgrm") && asked[1].contains("It is 3.4 mJ.") && asked[1].contains("Nobody has checked that answer"), "alone, and then with its answer in front");
+
+        // The result of CGRM is the answer only if the model says so, and the sheet keeps the other one.
+        let (out, state, asked) = answered_first(prompt, vec!["It is 6.8 mJ.", works, "It is 3.384 mJ. I forgot the half."]);
+        assert_eq!((out.reply.as_str(), state), ("It is 3.384 mJ. I forgot the half.", Agreement::Differs));
+        assert!(asked[2].contains("The result isn't in your answer") && !asked[2].contains("Nobody has checked"));
+        assert_eq!(out.answered.map(|a| (a.first, a.corrected)), Some(("It is 6.8 mJ.".into(), true)));
+        let (out, state, _) = answered_first(prompt, vec!["It is 6.8 mJ.", works, "It is 6.8 mJ. The commands halve it twice."]);
+        assert_eq!((out.reply.as_str(), state), ("It is 6.8 mJ.", Agreement::Differs));
+        assert_eq!(out.answered.map(|a| (a.revision.is_some(), a.corrected)), Some((true, false)));
+
+        for nothing in [vec!["It is 3.4 mJ.", "<cgrm>[]</cgrm>"], vec!["It is 3.4 mJ.", "I can't.", "I can't."]] {
+            let (out, state, _) = answered_first(prompt, nothing);
+            assert_eq!((out.reply.as_str(), state, out.status), ("It is 3.4 mJ.", Agreement::Unchecked, TurnStatus::NotUsed));
+        }
+    }
+
+    #[test]
+    fn a_question_that_also_asks_for_a_thing_gets_it() {
+        let cube = r#"<cgrm>[{"op":"solid","material":"pla","root":{"op":"box","size":[20,20,20]}}]</cgrm>"#;
+        let (out, state, asked) = answered_first("Haz en 3D un cubo de 20 mm de lado. ¿Qué volumen tiene, en cm3?", vec!["Tiene **8.00 cm³**.", "No puedo hacer piezas.", cube]);
+        assert_eq!((state, &out.status), (Agreement::Checked, &TurnStatus::CgrmUsed(vec!["solid".into()])), "{:?}", out.process_log);
+        assert!(asked[0].contains("makes the 3D piece for me in another step") && asked[1].contains("must also make the 3D solid"));
+    }
+
+    #[test]
+    fn stopping_the_check_keeps_the_answer() {
+        let (base, _) = spawn_scripted_server(vec![(true, "It is 3.4 mJ.".into(), 20, 10)]);
+        let cfg = EndpointConfig { base_url: base, ..Default::default() };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let stop = Arc::clone(&cancel);
+        let prompt = "A capacitor of 47 uF is charged to 12 V. How much energy does it store?";
+        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &ModuleRegistry::default_scientific(), &cancel, |e| {
+            stop.fetch_or(matches!(e, ProgressEvent::Stage("comparing")), Ordering::Relaxed);
+        })
+        .expect("the answer stays");
+        assert_eq!((out.reply.as_str(), out.status), ("It is 3.4 mJ.", TurnStatus::NotUsed));
+    }
+
+    #[test]
+    fn what_a_question_wants() {
+        for only_makes in ["Haz una alarma que pita a 1000 Hz un cuarto de segundo", "Make a 3D mug with a handle.", "Dibuja una casa con un árbol.", "Make the sound of three knocks on a wooden door."] {
+            assert!(asks_to_make(only_makes) && !wants_a_value(only_makes), "{only_makes}");
+        }
+        for both in ["Haz en 3D una caja cerrada y hueca. ¿Cuánto material lleva?", "Plot y = x*exp(-x/2). Where is its highest point?", "Fit a line, find g and plot it."] {
+            assert!(asks_to_make(both) && wants_a_value(both), "{both}");
+        }
+        for value in ["An ambulance at 1000 Hz comes at 30 m/s. What frequency do I hear?", "How do you make bread rise? What is it?", "¿Cuánto pesa una placa de 60 x 40 x 8 mm?"] {
+            assert!(!asks_to_make(value) && wants_a_value(value), "{value}");
         }
     }
 
@@ -1522,7 +1716,7 @@ mod tests {
             let cfg = EndpointConfig { base_url: base, ..Default::default() };
             let reg = ModuleRegistry::default_scientific();
             let cancel = Arc::new(AtomicBool::new(false));
-            let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("plot");
+            let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("plot");
             assert_eq!((out.figure.is_some(), out.rounds, out.reply.as_str()), (drawn, 3, "Listo."));
         }
     }
@@ -1559,7 +1753,7 @@ mod tests {
         let cfg1 = EndpointConfig { base_url: base1, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out1 = run_turn(&cfg1, &[], "Calculate 2+2", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("empty tag");
+        let out1 = run_turn(&cfg1, &[], "Calculate 2+2", &orders(), &reg, &cancel, |_| {}).expect("empty tag");
         assert!(matches!(out1.status, TurnStatus::CompilerTruncated(_)));
 
         // 2. Combined turn must return canvas_scalars so export/reload reproduces exact SHA-256
@@ -1568,7 +1762,7 @@ mod tests {
             (true, "Done.".into(), 70, 5),
         ]);
         let cfg2 = EndpointConfig { base_url: base2, ..Default::default() };
-        let out2 = run_turn(&cfg2, &[], "Compute 0.35 and draw circle", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("scalars");
+        let out2 = run_turn(&cfg2, &[], "Compute 0.35 and draw circle", &orders(), &reg, &cancel, |_| {}).expect("scalars");
         assert!((out2.canvas_scalars["rad"] - 0.35).abs() < 1e-12);
     }
 
@@ -1584,7 +1778,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "Compute 6 * 7", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("fallback");
+        let out = run_turn(&cfg, &[], "Compute 6 * 7", &orders(), &reg, &cancel, |_| {}).expect("fallback");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["sci".into()]));
         assert_eq!(out.reply, "The exact verified answer is 42.");
         assert_eq!(out.verified_math.unwrap()["value"].as_f64().unwrap(), 42.0);
@@ -1601,7 +1795,7 @@ mod tests {
         let cancel = Arc::new(AtomicBool::new(false));
         let mut live = 0;
         let prompt = "Fit a line and plot it: x = 1, 2, 3, 4 s; y = 2.1, 3.9, 6.2, 7.8 m";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |ev| {
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |ev| {
             live += usize::from(matches!(ev, ProgressEvent::LiveFigure(_)));
         })
         .expect("figure turn");
@@ -1631,7 +1825,7 @@ mod tests {
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
         let prompt = "Is this argument valid? If it rains the street is wet. The street is wet. So it rained.";
-        let out = run_turn(&cfg, &[], prompt, &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("logic turn");
+        let out = run_turn(&cfg, &[], prompt, &orders(), &reg, &cancel, |_| {}).expect("logic turn");
         assert_eq!(out.status, TurnStatus::CgrmUsed(vec!["logic".into()]));
         assert_eq!(out.trace.len(), 2);
         assert_eq!(out.trace[1].results[0]["verdict"], "does_not_follow");
@@ -1650,7 +1844,7 @@ mod tests {
         let cfg = EndpointConfig { base_url: base, ..Default::default() };
         let reg = ModuleRegistry::default_scientific();
         let cancel = Arc::new(AtomicBool::new(false));
-        let out = run_turn(&cfg, &[], "Compute d = 10 m", &ModuleToggles::default(), &reg, &cancel, |_| {}).expect("assert only");
+        let out = run_turn(&cfg, &[], "Compute d = 10 m", &orders(), &reg, &cancel, |_| {}).expect("assert only");
         assert!(out.verified_math.is_none());
         assert_eq!(out.number_check.unwrap().from_question, 1);
     }

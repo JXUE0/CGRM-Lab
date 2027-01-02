@@ -65,7 +65,7 @@ struct Unit {
 pub struct Written {
     pub text: String,
     /// The digits alone, without sign, exponent or unit.
-    digits: String,
+    pub digits: String,
     readings: Vec<(f64, f64)>,
     /// The values between the commas, in case they are a list.
     parts: Vec<f64>,
@@ -93,6 +93,11 @@ impl Written {
             let short = value - shown;
             short.abs() <= step / 2.0 + slack || (short >= -slack && short < step)
         })
+    }
+
+    /// Whether both are written with a unit of the same quantity, or both with none.
+    pub fn same_kind(&self, other: &Written) -> bool {
+        self.unit.as_ref().map(|u| u.dims) == other.unit.as_ref().map(|u| u.dims)
     }
 
     pub fn matches(&self, known: &Known) -> bool {

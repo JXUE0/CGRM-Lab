@@ -198,7 +198,14 @@ fn doubt(command: &Value, question: &str) -> Option<Doubt> {
         let text = format!("The material {wrong} is not in the question, which says {}.", named.join(", "));
         return Some(Doubt { key: "doubt_material", text });
     }
-    through.map(|text| Doubt { key: "doubt_halfway", text })
+    through.map(|text| {
+        // Coder 7B and Qwen3.5 4B moved the inside of a closed box by its wall, as if a piece started in its corner.
+        if ["closed", "cerrada", "cerrado"].into_iter().any(word) {
+            let text = "My question says closed, and the inside comes out on one side. Every box and cylinder is already centered in 0, so a closed piece takes its inside out with no translate: the same center, and two walls less in each size.".to_string();
+            return Doubt { key: "doubt_closed", text };
+        }
+        Doubt { key: "doubt_halfway", text }
+    })
 }
 
 /// Goes through a command: its materials, whether it takes something out, and the first hole that stops halfway.

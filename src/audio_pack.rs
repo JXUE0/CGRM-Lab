@@ -10,7 +10,7 @@ const WORDS: &[&str] = &[
     "sound", "sonido", "audio", "melody", "melodía", "melodia", "chord", "acorde", "listen", "escuchar", "doppler",
     "beat frequency", "beats per second", "batido", "pulsaciones", "synth", "sintetiza", "musical", "música", "musica",
     "overtone", "armónico", "armonico", "tuning fork", "diapasón", "diapason", " tone ", " tono ", "440 hz", ".wav",
-    " sonar", "suene", "campana", "guitar", "piano", "violin", "violín", "suenan juntos",
+    " sonar", "suene", "campana", "alarma", "sirena", "pitido", "que pita", "beeps", "siren ", "an alarm that", "knocks on", "guitar", "piano", "violin", "violín", "suenan juntos",
 ];
 
 /// How people ask for the sound of a thing, without the word.

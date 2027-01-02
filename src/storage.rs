@@ -12,7 +12,7 @@ use crate::canvas_dsl::{encode_png_rgba, CanvasLabel};
 use crate::coprocessor::ModuleToggles;
 use crate::llm_client::{EndpointConfig, TokenUsage};
 use crate::numbers::NumberCheck;
-use crate::orchestrator::{TraceStep, TurnOutcome, TurnStatus};
+use crate::orchestrator::{Answered, TraceStep, TurnOutcome, TurnStatus};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -81,6 +81,9 @@ pub struct StoredTurn {
     /// The first explanation and its check, when the model wrote another for the changes.
     #[serde(default)]
     pub first_reply: Option<(String, Option<NumberCheck>)>,
+    /// What the model said before CGRM ran, when it answered first.
+    #[serde(default)]
+    pub answered: Option<Answered>,
 }
 
 impl StoredTurn {
@@ -112,6 +115,7 @@ impl StoredTurn {
             compare_off_check: None,
             edited: None,
             first_reply: None,
+            answered: out.answered,
         }
     }
 }
@@ -345,6 +349,7 @@ mod tests {
                 compare_off_check: None,
                 edited: None,
                 first_reply: None,
+                answered: None,
             }],
             calculations: Vec::new(),
         };

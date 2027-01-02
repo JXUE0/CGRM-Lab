@@ -1,5 +1,5 @@
 import { known, language, modelError, setLanguage, t } from "./i18n.js";
-import { h, ownCalculations, turnView } from "./sheet.js";
+import { explanation, h, ownCalculations, turnView } from "./sheet.js";
 import { isCloud, orderModels, originOf, plain } from "./text.js";
 
 const core = window.__TAURI__?.core;
@@ -181,7 +181,7 @@ function start() {
 
 // ---------------------------------------------------------------- The first model
 
-const OFFERED = { name: "Qwen2.5 Coder 7B", size: "4.7 GB" };
+const OFFERED = { name: "Qwen3.5 4B", size: "4.0 GB" };
 const gigas = (bytes) => (bytes / 1e9).toFixed(1);
 
 const address = (url) => url.replace(/^https?:\/\//, "").replace(/\/v1\/?$/, "");
@@ -397,16 +397,19 @@ async function newSheet() {
 // ---------------------------------------------------------------- Asking
 
 function liveView() {
-  const { prompt, stage, text, thought, off, picture } = state.live;
+  const { prompt, stage, text, thought, off, picture, checking } = state.live;
   const words = thought.split(/\s+/).length;
-  const tail = (x) => h("p.writing", plain(x));
+  // Once CGRM checks the answer, the person can already read it as it stays.
+  const tail = (x) => (checking && !off ? explanation(x) : h("p.writing", plain(x)));
+  const now = h("p.stage", { role: "status" }, known(`stage_${stage}`) ? t(`stage_${stage}`) : t("stage_asking"));
   return h("div.sheet.plain.live", { id: "live" }, h("header", h("h1", { className: prompt.length > 140 ? "long" : "" }, prompt)),
     h("div.col",
-      h("p.stage", { role: "status" }, known(`stage_${stage}`) ? t(`stage_${stage}`) : t("stage_asking")),
+      checking ? null : now,
       // Commands are short: more than this is a model that thinks, and the person sees that it goes on.
       words > 80 && !text ? h("p.note", t("thinkingNow", words)) : null,
       picture ? h("div.picture", h("img", { src: picture, alt: "" })) : null,
-      off ? h("div.pair", h("div", h("h2", t("withoutCgrm")), tail(off)), h("div", h("h2", t("withCgrm")), tail(text))) : text ? tail(text) : null));
+      off ? h("div.pair", h("div", h("h2", t("withoutCgrm")), tail(off)), h("div", h("h2", t("withCgrm")), tail(text))) : text ? tail(text) : null,
+      checking ? h("div.check", h("p", t("checkingNow")), now) : null));
 }
 
 let liveFrame = 0;
@@ -518,7 +521,7 @@ function finish(result) {
 }
 
 function drawBusy() {
-  $("ask").textContent = t(state.live ? "stop" : "ask");
+  $("ask").textContent = t(state.live?.checking ? "skipCheck" : state.live ? "stop" : "ask");
   $("compare").disabled = !!state.live;
 }
 
@@ -545,8 +548,14 @@ async function listen() {
   const on = (name, work) => events?.listen(name, ({ payload }) => (state.live || !name.startsWith("turn") ? work(payload) : null));
   const set = (change) => (Object.assign(state.live, change), drawLive());
   await Promise.all([
-    on("turn:stage", ({ key }) => set({ stage: key })),
-    on("turn:thinking", ({ text }) => set({ thought: state.live.thought + text })),
+    on("turn:stage", ({ key }) => {
+      // Only an answer that is already on the screen gets compared or revised.
+      const checking = state.live.checking || key === "comparing";
+      set({ stage: key, checking, text: key === "revising" ? `${state.live.text}\n\n` : state.live.text });
+      drawBusy();
+    }),
+    // While CGRM checks, nothing shows the thoughts, and drawing again would take away what the person selects.
+    on("turn:thinking", ({ text }) => (state.live.checking ? null : set({ thought: state.live.thought + text }))),
     on("turn:delta", ({ text }) => set({ text: state.live.text + text })),
     on("turn:compare_delta", ({ is_on, text }) => set(is_on ? { text: state.live.text + text } : { off: state.live.off + text })),
     on("turn:live_picture", ({ data_url }) => set({ picture: data_url })),

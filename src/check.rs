@@ -1,8 +1,9 @@
 //! What an answer is worth after the engine has run: which of its numbers come from a calculation.
 
+use serde::Serialize;
 use serde_json::Value;
 
-use crate::numbers::{compare, is_in, literals, scan, Known, NumberCheck};
+use crate::numbers::{compare, is_in, literals, scan, Known, NumberCheck, Source};
 use crate::orchestrator::TraceStep;
 
 /// Keys of a result that hold a quantity in the unit of that result.
@@ -101,6 +102,176 @@ pub fn claims_cgrm(text: &str) -> bool {
     shape || low.split(['.', '\n', ';']).any(|s| claims(&format!(" {} ", s.trim())))
 }
 
+/// What CGRM says of an answer that the model gave before it ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Agreement {
+    /// The numbers or the verdict of its conclusion come out of the commands too.
+    Checked,
+    /// Only some of them, or the commands are in doubt.
+    Part,
+    /// The commands give something else.
+    Differs,
+    /// Nothing ran, or what ran can't be compared with the text. It never looks checked.
+    Unchecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Agreed {
+    pub state: Agreement,
+    /// The numbers of the conclusion that CGRM gives too, as the text writes them.
+    pub same: Vec<String>,
+    /// The ones that it doesn't.
+    pub own: Vec<String>,
+}
+
+/// Compares the conclusion of an answer with what the commands gave. `doubted` is a doubt of Lab about the commands.
+pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str, doubted: bool) -> Agreed {
+    let counts = |c: &Value| matches!(c["op"].as_str(), Some(op) if !["assert", "explain", "figure", "canvas", "query", "state"].contains(&op));
+    let ran: Vec<(&Value, &Value)> = commands.iter().zip(results).filter(|(c, r)| r["ok"] == true && counts(c)).collect();
+    let of = |state: Agreement| Agreed { state, same: Vec::new(), own: Vec::new() };
+    // The last calculation or verdict is the one that answers, also when a piece or a sound comes after it.
+    let decides = |(_, r): &&(&Value, &Value)| r["kind"] == "logic" || !values_of(r).is_empty();
+    let Some((last, result)) = ran.iter().rev().find(decides).or(ran.last()).copied() else { return of(Agreement::Unchecked) };
+    let sure = |state: Agreement| if doubted && state == Agreement::Checked { Agreement::Part } else { state };
+    let end = conclusion(answer);
+    if let Some(same) = same_verdict(answer, end, last, result) {
+        return of(sure(if same { Agreement::Checked } else { Agreement::Differs }));
+    }
+    if result["kind"] == "logic" {
+        return of(Agreement::Unchecked);
+    }
+
+    // A value that the model gave to the commands, and that the question doesn't have, proves nothing when it comes back.
+    let asked = scan(question);
+    let typed = |c: &Value, v: f64| {
+        let in_code = |code: &str| literals(code).iter().any(|(_, x)| *x == v) || code_is(code, v);
+        c["o"].as_f64() == Some(v) || (c["op"] == "eval" && c["code"].as_str().is_some_and(in_code))
+    };
+    let given = |v: f64| commands.iter().any(|c| typed(c, v) && !is_in(&asked, v, c["unit"].as_str()));
+    let mut known = Vec::new();
+    ran.iter().for_each(|(_, r)| collect(r, None, &mut known));
+    known.retain(|k| !given(k.value));
+    let check = compare(end, &known, &asked);
+    let mut same: Vec<String> = check.marks.iter().filter(|(_, s)| *s == Source::Engine).map(|(text, _)| text.clone()).collect();
+    let own = check.unmatched;
+    let main: Vec<(f64, Option<&str>)> = values_of(result).into_iter().filter(|(v, _)| !given(*v)).collect();
+    let told = scan(end);
+    let found = main.iter().find_map(|(v, unit)| {
+        let known = Known::engine(*v, *unit);
+        let w = told.iter().find(|w| w.matches(&known))?;
+        Some((w, asked.iter().any(|q| q.same_kind(w) && q.matches(&known))))
+    });
+    // A small whole number, such as 13 days, isn't worth a mark in the text, and here it is the answer.
+    if let Some((w, _)) = found {
+        if !same.contains(&w.digits) {
+            same.push(w.digits.clone());
+        }
+    }
+    let state = match (found, main.is_empty(), same.is_empty(), own.is_empty()) {
+        // The question has that number too, so finding it in the answer says little.
+        (Some((_, true)), ..) => Agreement::Part,
+        (Some(_), _, _, true) => Agreement::Checked,
+        (Some(_), ..) => Agreement::Part,
+        (None, true, false, true) => Agreement::Checked,
+        (None, _, false, _) => Agreement::Part,
+        (None, false, true, _) | (None, true, true, false) if !known.is_empty() => Agreement::Differs,
+        _ => Agreement::Unchecked,
+    };
+    Agreed { state: sure(state), same, own }
+}
+
+/// The quantities that a calculation gives back: its value, or the ones of the names that it defines.
+fn values_of(result: &Value) -> Vec<(f64, Option<&str>)> {
+    let one = |q: &Value| q["value"].as_f64();
+    if let Some(beats) = result["beats_per_second"].as_f64() {
+        return vec![(beats, None)];
+    }
+    let named: Vec<(f64, Option<&str>)> = result["bound_vars"].as_object().into_iter().flatten().filter_map(|(_, q)| Some((one(q)?, q["unit"].as_str()))).collect();
+    if named.is_empty() { one(result).map(|v| (v, result["unit"].as_str())).into_iter().collect() } else { named }
+}
+
+/// Whether a formula is only a number, such as the `23` that a model copies from its own answer.
+fn code_is(code: &str, v: f64) -> bool {
+    code.rsplit('=').next().and_then(|c| c.trim().parse::<f64>().ok()) == Some(v)
+}
+
+/// The paragraph that closes an answer: the last one with a number, without the notes that small models add.
+fn conclusion(answer: &str) -> &str {
+    const NOTES: &[&str] = &["note", "nota", "warning", "advertencia", "aviso", "assum", "check", "verifica", "comprob"];
+    let is_note = |p: &str| {
+        let start = p.trim_start_matches(|c: char| !c.is_alphabetic()).to_lowercase();
+        NOTES.iter().any(|n| start.starts_with(n))
+    };
+    let paragraphs: Vec<&str> = answer.split("\n\n").map(str::trim).filter(|p| !p.is_empty()).collect();
+    let numbers = |p: &&&str| !scan(p).is_empty() && !is_note(p);
+    // "**54.45 cm³**" near the end is the answer, also with an explanation after it.
+    let bold = |p: &&&str| p.split("**").skip(1).step_by(2).any(|b| b.chars().any(|c| c.is_ascii_digit())) || p.contains("\\boxed");
+    paragraphs.iter().rev().filter(numbers).take(3).find(bold).or_else(|| paragraphs.iter().rev().find(numbers)).or(paragraphs.last()).copied().unwrap_or_default()
+}
+
+/// Whether the text says the verdict of a logic command, or nothing when it can't be told.
+fn same_verdict(answer: &str, end: &str, command: &Value, result: &Value) -> Option<bool> {
+    match result["verdict"].as_str()? {
+        "follows" | "always_true" | "equivalent" | "derived" => Some(says_yes(answer, end)?),
+        "does_not_follow" | "not_always" | "not_equivalent" | "not_derived" => Some(!says_yes(answer, end)?),
+        "shortest_path" => {
+            let path: Vec<&str> = result["path"].as_array()?.iter().filter_map(Value::as_str).collect();
+            let edges = command["edges"].as_array()?;
+            let mut names: Vec<&str> = edges.iter().flat_map(|e| e.as_array().into_iter().flatten().take(2)).filter_map(Value::as_str).collect();
+            names.sort_unstable();
+            names.dedup();
+            let told = in_order(answer, &names, path.len())?;
+            Some(told.windows(path.len()).any(|w| w == path))
+        }
+        "one_solution" => {
+            let solution = result["solutions"][0].as_object().or(result["solution"].as_object())?;
+            let mut places: Vec<(&str, i64)> = solution.iter().map(|(name, v)| Some((name.as_str(), v.as_i64().or_else(|| v.as_str()?.parse().ok())?))).collect::<Option<_>>()?;
+            places.sort_by_key(|(_, at)| *at);
+            if places.windows(2).any(|w| w[0].1 == w[1].1) {
+                return None;
+            }
+            let order: Vec<&str> = places.iter().map(|(name, _)| *name).collect();
+            let mut names = order.clone();
+            names.sort_unstable();
+            let told = in_order(answer, &names, order.len())?;
+            (told.len() == order.len()).then(|| told == order)
+        }
+        _ => None,
+    }
+}
+
+/// The names of a list in the order in which a text says them, in its last paragraph with at least `n` of them.
+fn in_order<'a>(text: &str, names: &[&'a str], n: usize) -> Option<Vec<&'a str>> {
+    // "a" is a word, and "A" a place.
+    let is = |n: &str, w: &str| if n.len() == 1 { n == w } else { n.eq_ignore_ascii_case(w) };
+    let told = |p: &str| p.split(|c: char| !(c.is_alphanumeric() || c == '_')).filter_map(|w| names.iter().find(|n| is(n, w)).copied()).collect::<Vec<_>>();
+    text.split("\n\n").map(told).filter(|t| t.len() >= n).last()
+}
+
+/// Whether an answer to a yes-or-no question says yes. Nothing when its start and its end disagree.
+fn says_yes(answer: &str, end: &str) -> Option<bool> {
+    const NO: &[&str] = &[
+        "no se deduce", "no se sigue", "no se puede", "no podemos", "no necesariamente", "no es necesariamente", "no es válid", "not follow", "doesn't follow", "not necessarily", "cannot", "can't",
+        "not valid", "is invalid", "no es siempre", "not always", "not equivalent", "no son equivalentes", "no son iguales",
+    ];
+    const YES: &[&str] = &["se deduce", "se sigue", "follows", "is valid", "es válid", "siempre es", "always true", "are equivalent", "son equivalentes", "son iguales"];
+    let first = answer.split(|c: char| !c.is_alphabetic()).find(|w| !w.is_empty())?.to_lowercase();
+    let start = match first.as_str() {
+        "sí" | "si" | "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    };
+    let last = [end, answer.trim().rsplit("\n\n").next().unwrap_or_default()].iter().rev().find_map(|text| {
+        let low = text.to_lowercase();
+        if NO.iter().any(|w| low.contains(w)) { Some(false) } else { YES.iter().any(|w| low.contains(w)).then_some(true) }
+    });
+    match (start, last) {
+        (Some(a), Some(b)) if a != b => None,
+        (a, b) => a.or(b),
+    }
+}
+
 /// The outcome in one line, for the process log.
 pub fn describe(check: &NumberCheck) -> String {
     let matched = check.from_engine + check.from_question;
@@ -126,6 +297,61 @@ mod tests {
         let commands = commands.as_array().unwrap().clone();
         let results = commands.iter().map(|c| engine.execute_json(&c.to_string())).collect();
         TraceStep { round: 1, raw_block: String::new(), commands, results, kernel_ms: 0.0 }
+    }
+
+    /// The state of an answer against one calculation, after the values of the question.
+    fn standing(question: &str, answer: &str, code: &str, result: Value) -> Agreement {
+        let commands = [json!({"op": "assert", "s": "x", "r": "v", "o": 12.5}), json!({"op": "eval", "code": code})];
+        agree(answer, &commands, &[json!({"ok": true}), result], question, false).state
+    }
+
+    #[test]
+    fn an_answer_is_checked_only_by_what_was_calculated() {
+        let volume = || json!({"ok": true, "kind": "scalar", "value": 54.4543, "unit": "cm^3"});
+        let asked = "A ring of 12.5 mm and 6 holes. What is its volume?";
+        let of = |answer: &str| standing(asked, answer, "x*pi", volume());
+        assert_eq!(of("First, 12.5 times 3.\n\nThe volume is **54.45 cm³**."), Agreement::Checked);
+        assert_eq!(of("The volume is **61.2 cm³**."), Agreement::Differs);
+        assert_eq!(of("The volume is 54.45 cm³ and it weighs 147.3 g."), Agreement::Part);
+        assert_eq!(of("About **54.45 cm³**.\n\nNote: with 3.14 it is 54.43."), Agreement::Checked);
+        // The right number in the middle doesn't save a wrong end.
+        assert_eq!(of("It looks like 54.45 cm³.\n\nBut with the holes it is **48.2 cm³**."), Agreement::Differs);
+        // The model copies its answer into the command, or gives back a value of the question.
+        assert_eq!(standing(asked, "It is **61.2 cm³**.", "61.2", json!({"ok": true, "value": 61.2})), Agreement::Unchecked);
+        assert_eq!(standing(asked, "There are 6.", "x/2", json!({"ok": true, "value": 6.0})), Agreement::Part);
+        // Small whole numbers, which have no mark of their own in the text.
+        assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 13.0})), Agreement::Checked);
+        assert_eq!(standing("How many days?", "So it takes **13 days**.", "x+1", json!({"ok": true, "value": 15.0})), Agreement::Differs);
+    }
+
+    #[test]
+    fn nothing_that_ran_is_never_checked() {
+        let none = |commands: &[Value], results: &[Value]| agree("It is 42.5 m.", commands, results, "How far?", false).state;
+        assert_eq!(none(&[], &[]), Agreement::Unchecked);
+        assert_eq!(none(&[json!({"op": "assert", "s": "d", "o": 42.5})], &[json!({"ok": true, "value": 42.5})]), Agreement::Unchecked);
+        assert_eq!(none(&[json!({"op": "eval", "code": "d"})], &[json!({"ok": false, "error": "no d"})]), Agreement::Unchecked);
+        let (c, r) = ([json!({"op": "eval", "code": "a*b"})], [json!({"ok": true, "value": 42.5, "unit": "m"})]);
+        assert_eq!(none(&c, &r), Agreement::Checked);
+        assert_eq!(agree("It is 42.5 m.", &c, &r, "How far?", true).state, Agreement::Part, "a doubt about the formula");
+    }
+
+    #[test]
+    fn a_verdict_is_compared_as_a_verdict() {
+        let logic = |answer: &str, command: Value, result: Value| agree(answer, &[command], &[result], "Does it follow?", false).state;
+        let entails = |answer: &str, verdict: &str| logic(answer, json!({"op": "entails"}), json!({"ok": true, "kind": "logic", "verdict": verdict}));
+        assert_eq!(entails("No. The street can be wet for another reason.", "does_not_follow"), Agreement::Checked);
+        assert_eq!(entails("**Sí**, se deduce.", "follows"), Agreement::Checked);
+        assert_eq!(entails("Sí, se deduce.", "does_not_follow"), Agreement::Differs);
+        assert_eq!(entails("The argument is not valid.", "does_not_follow"), Agreement::Checked);
+        assert_eq!(entails("Yes, it seems so at first.\n\nBut it does not follow.", "follows"), Agreement::Unchecked, "the text says both");
+        assert_eq!(entails("It depends.", "possible"), Agreement::Unchecked);
+        let order = |answer: &str| logic(answer, json!({"op": "csp"}), json!({"ok": true, "kind": "logic", "verdict": "one_solution", "solution": {"Ana": "2", "Leo": "1", "Eva": "3"}}));
+        assert_eq!(order("The order is Leo, Ana, Eva."), Agreement::Checked);
+        assert_eq!(order("The order is Ana, Leo, Eva."), Agreement::Differs);
+        assert_eq!(order("Leo is the first."), Agreement::Unchecked);
+        let route = |answer: &str| logic(answer, json!({"op": "route", "edges": [["A", "B", 4], ["B", "D", 9], ["A", "D", 20]]}), json!({"ok": true, "kind": "logic", "verdict": "shortest_path", "path": ["A", "B", "D"], "length": "13"}));
+        assert_eq!(route("Go A, B, D: 13 km."), Agreement::Checked);
+        assert_eq!(route("Go straight from A to D, and then from D to A."), Agreement::Differs);
     }
 
     #[test]

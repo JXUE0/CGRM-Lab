@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 use crate::backpack::View;
 use crate::canvas_dsl::CanvasLabel;
-use crate::check::{check_reply, claims_cgrm};
+use crate::check::{agree, check_reply, claims_cgrm, Agreed};
 use crate::coprocessor::{ModuleRegistry, TurnContext};
 use crate::llm_client::ChatMsg;
 use crate::numbers::NumberCheck;
@@ -36,6 +36,8 @@ pub struct Sheet {
     pub drawing: Option<Drawing>,
     /// The numbers of the explanation against the results as they are now.
     pub check: Option<NumberCheck>,
+    /// What CGRM says of the answer that the model gave before it ran. Nothing in a sheet where it ran first.
+    pub agreement: Option<Agreed>,
     /// Why some command may not be what the question asks for: its place, and a key that the window translates.
     pub doubts: Vec<(usize, &'static str)>,
     pub edited: bool,
@@ -82,6 +84,7 @@ pub fn run(registry: &ModuleRegistry, commands: &[Value], reply: &str, question:
         figure: ctx.latest_figure.map(|(payload, _)| payload),
         drawing: ctx.latest_canvas.map(|(code, labels, render)| Drawing { code, labels, scalars: ctx.scalars, warnings: render.warnings }),
         check,
+        agreement: None,
         doubts,
         edited: false,
         could_use: false,
@@ -127,6 +130,9 @@ pub fn open(registry: &ModuleRegistry, session: &ChatSession, turn: usize) -> Re
     let t = session.turns.get(turn).ok_or("This question is no longer in the sheet.")?;
     let mut sheet = run(registry, &commands_of(t), &t.assistant_reply, &question_of(session, turn));
     sheet.edited = t.edited.is_some();
+    // An explanation written again speaks of the results, so it can't be checked against them.
+    let first = t.answered.as_ref().filter(|_| t.first_reply.is_none());
+    sheet.agreement = first.map(|a| agree(&a.first, &sheet.commands, &sheet.results, &question_of(session, turn), !sheet.doubts.is_empty()));
     let solids = |t: &StoredTurn| commands_of(t).into_iter().filter(|c| c["op"] == "solid").collect::<Vec<_>>();
     let before: Vec<Value> = session.turns[..turn].iter().flat_map(solids).collect();
     let earlier = session.turns[..turn].iter().map(|t| t.user_prompt.as_str()).collect::<Vec<_>>().join("\n");

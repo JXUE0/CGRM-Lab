@@ -23,7 +23,7 @@ This is the CGRM to open and use. [CGRM](https://github.com/Xue-Studios/CGRM) is
 
 1. **Download** `CGRM-Lab.exe` and open it. It is one file, with nothing to unpack or install.
 2. **The first time**, Windows may say that it protected your PC, because the program isn't signed yet. Press **More info** and then **Run anyway**.
-3. **Your model.** Lab looks for the ones on your computer. If there are several, you press the one to use, and Lab checks that it answers. If there is none, it tells you what to install, and a button downloads a good one of 4.7 GB.
+3. **Your model.** Lab looks for the ones on your computer. If there are several, you press the one to use, and Lab checks that it answers. If there is none, it tells you what to install, and a button downloads a good one of 4.0 GB.
 
 Then press one of the eight examples. Your question becomes a sheet with the result, the data that you can change, and the explanation of the model.
 

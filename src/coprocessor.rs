@@ -37,11 +37,8 @@ pub struct ModuleToggles {
     /// The other backpacks, by id. One that isn't here is on, as in the settings saved before it existed.
     #[serde(default)]
     pub packs: BTreeMap<String, bool>,
-    /// The model says how it would solve the question before it writes commands.
+    /// The model answers alone first, and CGRM checks that answer afterwards.
     #[serde(default = "yes")]
-    pub plan: bool,
-    /// The model answers alone first, and CGRM only checks that answer. It takes the place of the plan.
-    #[serde(default)]
     pub first: bool,
 }
 
@@ -56,8 +53,7 @@ impl Default for ModuleToggles {
             canvas: true,
             mode: RoutingMode::Auto,
             packs: BTreeMap::new(),
-            plan: true,
-            first: false,
+            first: true,
         }
     }
 }
