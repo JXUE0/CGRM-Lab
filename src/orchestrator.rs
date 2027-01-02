@@ -311,6 +311,16 @@ fn asks_to_make(prompt: &str) -> bool {
     })
 }
 
+/// "I want a steel cube that I can hold in my hand" and "What do two tones of 300 and 306 Hz sound like?" ask for the thing
+/// itself. `has_maker` is whether a backpack that makes things is open for the question.
+fn only_wants_a_thing(prompt: &str, has_maker: bool) -> bool {
+    let low = prompt.to_lowercase();
+    let why = ["why", "por qué", "explain", "explica", "how do", "cómo func", "como func"].iter().any(|w| low.contains(w));
+    let heard = low.contains("sound like") || low.contains("sounds like");
+    let rest = if heard { low.replace("what do", "").replace("what would", "") } else { low };
+    !wants_a_value(&rest) && (asks_to_make(prompt) || (has_maker && !why))
+}
+
 /// Whether a question that has a backpack for making something wants that thing, and not only a number about it.
 fn wants_the_thing(prompt: &str) -> bool {
     let low = prompt.to_lowercase();
@@ -661,7 +671,7 @@ pub fn run_turn_with<F: FnMut(ProgressEvent)>(
     let work = Work { cfg, history, prompt, routed: &routed, question: &question, asked, registry, toggles, cancel, itself };
     // On questions that Lab had never seen, Qwen3.5 4B was right in 23 of 26 alone and in 17 when it had to start with
     // the commands: it skipped the reasoning. So its own answer goes first, and CGRM checks it.
-    let only_makes = !wants_a_value(&routed) && (!makes.is_empty() || asks_to_make(&routed));
+    let only_makes = only_wants_a_thing(&routed, active_ids.iter().any(|id| ["audio", "solid"].contains(id)) || !makes.is_empty());
     if !toggles.first || !given.is_empty() || only_makes {
         return run_commands(work, active_ids, None, turn, &mut on_event);
     }
@@ -1654,6 +1664,17 @@ mod tests {
         assert!(reqs.lock().unwrap()[2].contains("One doubt is left"));
         let sheet = crate::sheet::run(&reg, &out.trace[0].commands, &out.reply, prompt);
         assert_eq!(sheet.doubts, [(0, "doubt_hollow")]);
+    }
+
+    #[test]
+    fn what_only_asks_for_a_thing_is_made_at_once() {
+        for asks in ["I want a plain steel cube of 16 mm that I can hold in my hand.", "What do two tones of 300 Hz and 306 Hz sound like together? Make the sound for 5 s.", "Cae una gota en una cueva. Quiero sentirlo con los oídos, no leerlo.", "Haz un taburete."] {
+            assert!(only_wants_a_thing(asks, true), "{asks}");
+        }
+        for asks in ["Make a cube of 20 mm. What is its volume?", "Why does a hollow cylinder roll slower?", "What do two tones of 300 Hz and 306 Hz sound like, and how many beats are there?", "¿Cuánto pesa un cubo de acero de 16 mm?"] {
+            assert!(!only_wants_a_thing(asks, true), "{asks}");
+        }
+        assert!(!only_wants_a_thing("Tell a story about the sea.", false));
     }
 
     #[test]

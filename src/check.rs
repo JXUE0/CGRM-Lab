@@ -178,8 +178,9 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
         // Coder 7B gave 2.194 to CGRM and asked for it back.
         return of(Agreement::Unchecked);
     }
+    let given_back = |v: f64, unit: Option<&str>| Known { loose: if result["kind"] == "solid" { 1e-3 } else { 0.0 }, ..Known::engine(v, unit) };
     let found = main.iter().find_map(|(v, unit)| {
-        let known = Known::engine(*v, *unit);
+        let known = given_back(*v, *unit);
         // A 0 alone is where things start, and "0.00 mm²" is a result.
         let w = told.iter().find(|w| w.is_rounded(&known) && (*v != 0.0 || w.is_worth_comparing()))?;
         Some((w, asked.iter().any(|q| q.same_kind(w) && q.matches(&known))))
@@ -197,7 +198,7 @@ pub fn agree(answer: &str, commands: &[Value], results: &[Value], question: &str
     // "35.7 % is left, so 64.3 % is lost", when CGRM only got the 35.7: a step is checked, and the end isn't.
     if found.is_none() && same.is_empty() && !main.is_empty() {
         let steps = scan(answer);
-        let step = |(v, unit): &(f64, Option<&str>)| steps.iter().find(|w| w.is_worth_comparing() && *v != 0.0 && w.is_rounded(&Known::engine(*v, *unit))).map(|w| w.digits.clone());
+        let step = |(v, unit): &(f64, Option<&str>)| steps.iter().find(|w| w.is_worth_comparing() && *v != 0.0 && w.is_rounded(&given_back(*v, *unit))).map(|w| w.digits.clone());
         let same: Vec<String> = main.iter().filter_map(step).collect();
         if !same.is_empty() {
             return Agreed { state: Agreement::Part, same, own };
@@ -253,6 +254,10 @@ fn values_of(result: &Value) -> Vec<(f64, Option<&str>)> {
     let one = |q: &Value| q["value"].as_f64();
     if let Some(beats) = result["beats_per_second"].as_f64() {
         return vec![(beats, None)];
+    }
+    if result["kind"] == "solid" {
+        // The weight depends on the density that each one takes, and the volume tells whether the piece is the same.
+        return ["volume", "mass"].iter().filter_map(|name| Some((one(&result[*name])?, result[*name]["unit"].as_str()))).collect();
     }
     let named: Vec<(f64, Option<&str>)> = result["bound_vars"].as_object().into_iter().flatten().filter_map(|(_, q)| Some((one(q)?, q["unit"].as_str()))).collect();
     if named.is_empty() { one(result).map(|v| (v, result["unit"].as_str())).into_iter().collect() } else { named }
@@ -448,6 +453,11 @@ mod tests {
         let lake = |answer: &str| standing("How many percent of the fish has it lost?", answer, "100*a*b*c", left());
         assert_eq!(lake("$$100\\% - 35.7\\% = 64.3\\%$$\n\nIt has lost **64.3%**."), Agreement::Part);
         assert_eq!((lake("It is **35.7 %**."), lake("It is **36.9 %**.")), (Agreement::Checked, Agreement::Differs));
+        // The same piece with another density.
+        let rod = json!({"ok": true, "kind": "solid", "volume": {"value": 15.71, "unit": "cm^3"}, "mass": {"value": 124.6, "unit": "g"}});
+        let rod = |answer: &str| agree(answer, &[json!({"op": "solid"})], &[rod.clone()], "What is its mass?", false).state;
+        assert_eq!(rod("V = 15.708 cm³.\n\nThe mass is **123.3 grams**."), Agreement::Part);
+        assert_eq!((rod("The mass is **124.6 g**."), rod("The mass is **61.2 g**.")), (Agreement::Checked, Agreement::Differs));
         // The commands speak of something else: another plate, other notes, or seconds squared for minutes.
         let plate = |size: Value| {
             let root = json!({"op": "subtract", "children": [{"op": "box", "size": size}, {"op": "cylinder", "diameter": 8, "height": 10}]});
